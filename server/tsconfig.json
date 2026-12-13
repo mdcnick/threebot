@@ -16,5 +16,5 @@
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["*.mts", "routes/*.mts", "../shared/*.mts", "../shared/i18n/*.mts", "../shared/i18n/locales/*.mts", "../scripts/*.mts"]
+  "include": ["*.mts", "routes/*.mts", "liz-handoff/*.mts", "../shared/*.mts", "../shared/i18n/*.mts", "../shared/i18n/locales/*.mts", "../scripts/*.mts"]
 }
