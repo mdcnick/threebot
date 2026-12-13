@@ -100,6 +100,20 @@ export function createDatabase(dbPath: string) {
     );
     CREATE INDEX IF NOT EXISTS idx_routine_history_task_at ON routine_history (task_id, at DESC);
 
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      delivery_id TEXT NOT NULL UNIQUE,
+      bot_slug TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      event TEXT,
+      thread_id TEXT NOT NULL,
+      run_id TEXT,
+      receipt_mode TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      claimed_at INTEGER NOT NULL,
+      PRIMARY KEY (bot_slug, idempotency_key)
+    );
+
     CREATE TABLE IF NOT EXISTS audit_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       at TEXT NOT NULL,
@@ -354,7 +368,42 @@ export function createDatabase(dbPath: string) {
     db.prepare("UPDATE feedback_proposals SET status = 'dismissed', updated_at = ? WHERE status = 'pending'").run(updatedAt);
   }
 
+  function webhookDelivery(slug: string, key: string) {
+    return db.prepare(`SELECT delivery_id AS deliveryId, thread_id AS threadId, run_id AS runId,
+      status, claimed_at AS claimedAt FROM webhook_deliveries WHERE bot_slug=? AND idempotency_key=?`)
+      .get(slug, key) as { deliveryId: string; threadId: string; runId: string | null; status: string; claimedAt: number } | undefined;
+  }
+
+  function claimWebhook(input: {
+    slug: string; key: string; deliveryId: string; threadId: string; event: string | null; mode: string;
+  }) {
+    const { slug, key, deliveryId, threadId, event, mode } = input;
+    return transaction(() => {
+      const old = webhookDelivery(slug, key);
+      const now = Date.now();
+      if (!old) {
+        db.prepare(`INSERT INTO webhook_deliveries
+          (delivery_id, bot_slug, idempotency_key, event, thread_id, receipt_mode, status, created_at, claimed_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`).run(deliveryId, slug, key, event, threadId, mode, now, now);
+        return { duplicate: false, deliveryId, threadId, runId: null };
+      }
+      // Keep the T3 command ID after a timeout or a gateway restart.
+      if (old.status === "ok" || (old.status === "pending" && now - old.claimedAt < 60_000)) {
+        return { duplicate: true, ...old };
+      }
+      db.prepare("UPDATE webhook_deliveries SET status='pending', claimed_at=? WHERE delivery_id=?")
+        .run(now, old.deliveryId);
+      return { duplicate: false, ...old };
+    });
+  }
+
+  function finishWebhook(deliveryId: string, runId: string | null, status: "ok" | "error") {
+    db.prepare("UPDATE webhook_deliveries SET run_id=?, status=? WHERE delivery_id=? AND status='pending'")
+      .run(runId, status, deliveryId);
+  }
+
   return {
+    webhookDelivery, claimWebhook, finishWebhook,
     raw: db,
     transaction,
     getMeta,

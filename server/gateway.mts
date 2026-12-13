@@ -449,6 +449,8 @@ const authRoutes = createAuthRoutes({
   limiter: auth.loginLimiter, getLocale: settingsStore.resolveLocale,
 });
 const webhookRoutes = createWebhookRoutes({
+  webhookSecret: process.env.THREEBOT_WEBHOOK_SECRET || undefined,
+  db, getBot: botWorkspace.getBot, dispatch: environmentPool.dispatch,
   webhookToken: process.env.THREEBOT_WEBHOOK_TOKEN?.trim() || undefined,
   authed: auth.authed, runRoutine: (id) => t3Adapter.call("scheduledTasks.runNow", { id }), recordAudit, send,
 });
