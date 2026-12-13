@@ -100,7 +100,7 @@ import { createThreadLinkResolver } from "./thread-link.mts";
 import { createThreadMeta, createThreadPreviews } from "./thread-meta.mts";
 import { withTimeout } from "./timeout.mts";
 import { createVault } from "./vault.mts";
-import { handleMcpHttp } from "./vault-mcp.mts";
+import { handleMcpHttp, parseMcpAllowedIps } from "./vault-mcp.mts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const resolveThreadLink = createThreadLinkResolver();
@@ -435,6 +435,11 @@ const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices
   appDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
   settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, draftTools: reviewTools(actions), recordAudit,
 });
+
+const botMcpHttp = {
+  tools: botTools, resolveAuth: botWorkspace.resolveMcpAuth, readBody,
+  allowedIps: parseMcpAllowedIps(process.env.THREEBOT_BOT_MCP_ALLOWED_IPS),
+};
 
 const serveStatic = createStaticServer(cfg.staticDir);
 const checkOrigin = (req: http.IncomingMessage) => sameOriginRequest(req, auth.originPolicy);
@@ -839,7 +844,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, version, ...(secondaryProfile ? { profile: profileId } : {}) });
     }
     if (auth.publicPortClosed(req)) {
-      if (p === "/mcp/bot" && !req.headers["cf-ray"]) return await handleMcpHttp(req, res, { tools: botTools, resolveAuth: botWorkspace.resolveMcpAuth, readBody });
+      if (p === "/mcp/bot" && !req.headers["cf-ray"]) return await handleMcpHttp(req, res, botMcpHttp);
       if ((p === "/mcp/executor" || p === "/mcp/executor/") && !req.headers["cf-ray"] && (await executorLabOn())) {
         if (await executorProxyRoutes.handle(req, res, url)) return;
       }
@@ -855,7 +860,7 @@ const server = http.createServer(async (req, res) => {
     if (await authRoutes.handle(req, res, url)) return;
     if (await botMessageRoutes.handle(req, res, url)) return;
     if (await webhookRoutes.handle(req, res, url)) return;
-    if (p === "/mcp/bot") return await handleMcpHttp(req, res, { tools: botTools, resolveAuth: botWorkspace.resolveMcpAuth, readBody });
+    if (p === "/mcp/bot") return await handleMcpHttp(req, res, botMcpHttp);
     if (p === "/mcp/executor" || p === "/mcp/executor/") {
       if (!(await executorLabOn())) return send(res, 404, { error: "Executor is a Labs feature. Turn it on in Settings → Labs." });
       if (await executorProxyRoutes.handle(req, res, url)) return;

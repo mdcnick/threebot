@@ -6,6 +6,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { promises as fs } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isIP, SocketAddress } from "node:net";
 import path from "node:path";
 import { CONTACT_FIELDS, repeatedValues, matchesSite, siteDomain, type Vault } from "./vault.mts";
 
@@ -340,26 +341,42 @@ export function bearerMatches(header: unknown, expected: string | null | undefin
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/**
- * HTTP handler for /mcp/bot. Only local processes with the bearer may call it; requests that came
- * through the Cloudflare tunnel (which also arrive from 127.0.0.1) carry forwarding headers and are refused.
- */
+function normalizeIp(address: string) {
+  if (address.includes("%")) return "";
+  switch (isIP(address)) {
+    case 4: return address;
+    case 6: return new SocketAddress({ address, family: "ipv6" }).address.replace(/^::ffff:(?=\d+\.)/, "");
+    default: return "";
+  }
+}
+
+export function parseMcpAllowedIps(value = "") {
+  return new Set(value.split(",").map(ip => normalizeIp(ip.trim())).filter(Boolean));
+}
+
+/** Only direct connections can use /mcp/bot. A local proxy can also have a loopback address. */
 export async function handleMcpHttp(
   req: IncomingMessage,
   res: ServerResponse,
-  { tools, resolveAuth, readBody }: { tools: Pick<BotTools, "handleRpc">; resolveAuth: (token: string) => Promise<McpAuth | null>; readBody: (req: IncomingMessage, limit: number) => Promise<unknown> },
+  { tools, resolveAuth, readBody, allowedIps }: {
+    tools: Pick<BotTools, "handleRpc">;
+    resolveAuth: (token: string) => Promise<McpAuth | null>;
+    readBody: (req: IncomingMessage, limit: number) => Promise<unknown>;
+    allowedIps?: ReadonlySet<string>;
+  },
 ) {
   const sendJson = (status: number, body: unknown, headers: Record<string, string> = {}) => {
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
     res.end(body === undefined ? "" : JSON.stringify(body));
   };
-  const viaTunnel = req.headers["cf-ray"] || req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.headers["cf-access-jwt-assertion"];
+  const viaTunnel = ["cf-ray", "cf-connecting-ip", "x-forwarded-for", "cf-access-jwt-assertion"]
+    .some(name => req.headers[name] !== undefined);
   const remote = req.socket.remoteAddress ?? "";
   const local = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
-  if (viaTunnel || !local) return sendJson(403, { error: "The Bot tool server only accepts local requests." });
+  if (viaTunnel || (!local && !allowedIps?.has(normalizeIp(remote)))) return sendJson(403, { error: "The Bot tool server only accepts local requests." });
   const raw = /^Bearer\s+(.+)$/iu.exec(String(req.headers.authorization ?? ""))?.[1]?.trim();
   const auth = raw ? await resolveAuth(raw).catch(() => null) : null;
-  if (!auth) return sendJson(401, { error: "unauthorized" }, { "www-authenticate": "Bearer" });
+  if (!auth || (!local && (auth.legacy || !auth.botSlug))) return sendJson(401, { error: "unauthorized" }, { "www-authenticate": "Bearer" });
   if (req.method !== "POST") return sendJson(405, { error: "Method not allowed" }, { allow: "POST" });
 
   let body: RpcMessage;
