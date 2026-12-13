@@ -1,0 +1,28 @@
+name: threebot-liz
+services:
+  receiver:
+    image: node@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+    user: "1000:1000"
+    command: [node, /receiver.mts]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - path: ./receiver.env
+        format: raw
+    volumes:
+      - ./receiver.mts:/receiver.mts:ro
+      - ./history.json:/run/history.json:ro
+    networks:
+      handoff:
+        ipv4_address: 172.30.0.10
+        aliases: [omb-liz-receiver]
+      gateway: {}
+networks:
+  handoff:
+    external: true
+    name: omb-liz-handoff-private
+  gateway:
+    external: true
+    name: threebot-private
