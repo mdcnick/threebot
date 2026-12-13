@@ -86,6 +86,7 @@ import { createUpdateRoutes } from "./routes/updates.mts";
 import { createUsageDashboardRoutes } from "./routes/usage-dashboard.mts";
 import { createVaultRoutes } from "./routes/vault.mts";
 import { createVoiceRoutes } from "./routes/voice.mts";
+import { createBotMessageRoutes } from "./routes/bot-messages.mts";
 import { createWebhookRoutes } from "./routes/webhooks.mts";
 import { sandboxConfig } from "./sandbox.mts";
 import { createGatewaySecretMasker, createServerRevealStore } from "./secret-mask.mts";
@@ -453,6 +454,11 @@ const webhookRoutes = createWebhookRoutes({
   db, getBot: botWorkspace.getBot, dispatch: environmentPool.dispatch,
   webhookToken: process.env.THREEBOT_WEBHOOK_TOKEN?.trim() || undefined,
   authed: auth.authed, runRoutine: (id) => t3Adapter.call("scheduledTasks.runNow", { id }), recordAudit, send,
+});
+const botMessageRoutes = createBotMessageRoutes({
+  db, getBot: botWorkspace.getBot, environmentPool, launchDefaults,
+  tokens: process.env.THREEBOT_BOT_API_TOKENS, token: process.env.THREEBOT_BOT_API_TOKEN,
+  authed: auth.authed, recordAudit, send,
 });
 const clusterPeerRoutes = createClusterPeerRoutes({
   nodeSync, recordAudit,
@@ -847,6 +853,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 403, { error: "cross-site request refused" });
     }
     if (await authRoutes.handle(req, res, url)) return;
+    if (await botMessageRoutes.handle(req, res, url)) return;
     if (await webhookRoutes.handle(req, res, url)) return;
     if (p === "/mcp/bot") return await handleMcpHttp(req, res, { tools: botTools, resolveAuth: botWorkspace.resolveMcpAuth, readBody });
     if (p === "/mcp/executor" || p === "/mcp/executor/") {

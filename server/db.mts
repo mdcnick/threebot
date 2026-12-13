@@ -6,6 +6,15 @@ import { DatabaseSync } from "node:sqlite";
 
 export type SnapshotName = "rooms" | "projects";
 
+export type BotApiSession = {
+  botSlug: string;
+  sessionId: string;
+  threadId: string;
+  environmentId: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
 export type AuditEntry = {
   id: number;
   at: string;
@@ -100,6 +109,15 @@ export function createDatabase(dbPath: string) {
     );
     CREATE INDEX IF NOT EXISTS idx_routine_history_task_at ON routine_history (task_id, at DESC);
 
+    CREATE TABLE IF NOT EXISTS bot_api_sessions (
+      bot_slug TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      thread_id TEXT NOT NULL UNIQUE,
+      environment_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (bot_slug, session_id)
+    );
     CREATE TABLE IF NOT EXISTS webhook_deliveries (
       delivery_id TEXT NOT NULL UNIQUE,
       bot_slug TEXT NOT NULL,
@@ -368,6 +386,33 @@ export function createDatabase(dbPath: string) {
     db.prepare("UPDATE feedback_proposals SET status = 'dismissed', updated_at = ? WHERE status = 'pending'").run(updatedAt);
   }
 
+  const sessionQuery = `SELECT bot_slug AS botSlug, session_id AS sessionId, thread_id AS threadId,
+    environment_id AS environmentId, created_at AS createdAt, updated_at AS updatedAt
+    FROM bot_api_sessions WHERE bot_slug=? AND`;
+
+  function botApiSession(slug: string, sessionId: string) {
+    return db.prepare(`${sessionQuery} session_id=?`).get(slug, sessionId) as BotApiSession | undefined;
+  }
+
+  function botApiThread(slug: string, threadId: string) {
+    return db.prepare(`${sessionQuery} thread_id=?`).get(slug, threadId) as BotApiSession | undefined;
+  }
+
+  function insertBotApiSession(input: Omit<BotApiSession, "createdAt" | "updatedAt">) {
+    const { botSlug, sessionId, threadId, environmentId } = input;
+    const now = Date.now();
+    db.prepare(`INSERT INTO bot_api_sessions
+      (bot_slug, session_id, thread_id, environment_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(bot_slug, session_id) DO NOTHING`)
+      .run(botSlug, sessionId, threadId, environmentId, now, now);
+    return botApiSession(botSlug, sessionId)!;
+  }
+
+  function touchBotApiSession({ botSlug, sessionId }: BotApiSession) {
+    db.prepare("UPDATE bot_api_sessions SET updated_at=? WHERE bot_slug=? AND session_id=?")
+      .run(Date.now(), botSlug, sessionId);
+  }
+
   function webhookDelivery(slug: string, key: string) {
     return db.prepare(`SELECT delivery_id AS deliveryId, thread_id AS threadId, run_id AS runId,
       status, claimed_at AS claimedAt FROM webhook_deliveries WHERE bot_slug=? AND idempotency_key=?`)
@@ -403,6 +448,7 @@ export function createDatabase(dbPath: string) {
   }
 
   return {
+    botApiSession, botApiThread, insertBotApiSession, touchBotApiSession,
     webhookDelivery, claimWebhook, finishWebhook,
     raw: db,
     transaction,

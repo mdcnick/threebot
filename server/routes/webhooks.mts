@@ -5,22 +5,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import type { AuditInput, ThreebotDb } from "../db.mts";
 import type { Bot } from "../main-bot.mts";
 import type { EnvironmentPool } from "../environment-pool.mts";
-import { SLUG_RE } from "../gateway-http.mts";
-
-async function readPayload(req: IncomingMessage) {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += bytes.length;
-    if (size > 64 * 1024) {
-      req.resume();
-      return null;
-    }
-    chunks.push(bytes);
-  }
-  return Buffer.concat(chunks);
-}
+import { readPayload, SLUG_RE } from "../gateway-http.mts";
 
 function formatPayload(raw: Buffer, fallbackEvent?: string) {
   const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
