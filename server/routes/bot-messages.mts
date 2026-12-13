@@ -1,0 +1,207 @@
+import { randomUUID } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { AuditInput, BotApiSession, ThreebotDb } from "../db.mts";
+import type { EnvironmentPool } from "../environment-pool.mts";
+import { readPayload, SLUG_RE } from "../gateway-http.mts";
+import type { Bot } from "../main-bot.mts";
+import { pickReply, ROOM_RUN_OVER, type ReplyItem } from "../room-lines.mts";
+import { DEFAULT_SETTINGS } from "../rooms.mts";
+import { resolveMemberLaunch, type LaunchDefaults } from "../rooms-threads.mts";
+import { safeEqual } from "../safe-equal.mts";
+import { withTimeout } from "../timeout.mts";
+import { createRouter, type RouteContext, type SendFn } from "./router.mts";
+
+type ApiBot = Pick<Bot, "slug" | "name" | "projectId" | "workspaceRoot" | "mainThreadId" |
+  "environmentId" | "activeEnvironmentId" | "placements"> & { model?: unknown };
+type Projection = {
+  runs?: { id: string; userMessageId?: string; status: string }[];
+  turnItems?: (ReplyItem & { createdAt?: string; startedAt?: string | null })[];
+};
+
+function parseTokens(value: string) {
+  const tokens = new Map<string, string>();
+  if (value.startsWith("{")) {
+    try {
+      for (const [slug, token] of Object.entries(JSON.parse(value))) {
+        if (SLUG_RE.test(slug) && typeof token === "string" && token.trim()) tokens.set(slug, token.trim());
+      }
+    } catch {
+      // A malformed map must not enable the shared token.
+      return new Map<string, string>();
+    }
+  } else {
+    for (const pair of value.split(",")) {
+      const split = pair.indexOf("=");
+      const slug = pair.slice(0, split).trim();
+      const token = pair.slice(split + 1).trim();
+      if (split > 0 && SLUG_RE.test(slug) && token) tokens.set(slug, token);
+    }
+  }
+  return tokens;
+}
+
+function transcript({ turnItems }: Projection) {
+  return (turnItems ?? []).slice().sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0)).flatMap(item => {
+    const role = item.type === "user_message" || item.type === "user" ? "user"
+      : item.type === "assistant_message" || item.type === "assistant" ? "assistant" : null;
+    if (!role || typeof item.text !== "string" || !item.text.trim()) return [];
+    return [{ id: item.id ?? item.messageId, role, text: item.text,
+      createdAt: item.createdAt ?? item.startedAt ?? item.completedAt ?? item.updatedAt ?? null }];
+  });
+}
+
+export function createBotMessageRoutes({
+  db, getBot, environmentPool, launchDefaults, tokens, token, authed, recordAudit, send,
+}: {
+  db: ThreebotDb;
+  getBot: (slug: string) => Promise<ApiBot | null>;
+  environmentPool: Pick<EnvironmentPool, "call" | "dispatch">;
+  launchDefaults: () => Promise<LaunchDefaults>;
+  tokens?: string;
+  token?: string;
+  authed: (req: IncomingMessage) => Promise<boolean>;
+  recordAudit: (entry: AuditInput) => void;
+  send: SendFn;
+}) {
+  const router = createRouter();
+  const path = /^\/api\/bots\/(.*)\/messages$/;
+  const scoped = parseTokens(tokens?.trim() ?? "");
+  const fallback = tokens?.trim() ? undefined : token?.trim();
+  const pending = new Map<string, Promise<BotApiSession>>();
+
+  async function launch(bot: ApiBot, sessionId: string) {
+    const environmentId = bot.activeEnvironmentId ?? bot.environmentId;
+    const call = (tag: string, payload: object) => environmentPool.call(environmentId, tag, payload);
+    const { modelSelection } = await resolveMemberLaunch({
+      rpc: { call }, bot, settings: { ...DEFAULT_SETTINGS, lead: bot.slug }, defaults: await launchDefaults(),
+    });
+    const threadId = randomUUID();
+    await call("orchestration.launchThread", {
+      commandId: randomUUID(), threadId, projectId: bot.projectId, title: bot.name + " API",
+      modelSelection, runtimeMode: "approval-required", interactionMode: "default", workspaceStrategy: { type: "root" },
+    });
+    return db.insertBotApiSession({ botSlug: bot.slug, sessionId, threadId, environmentId });
+  }
+
+  function startSession(bot: ApiBot, sessionId: string) {
+    const key = bot.slug + ":" + sessionId;
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const task = launch(bot, sessionId).finally(() => pending.delete(key));
+    pending.set(key, task);
+    return task;
+  }
+
+  function read({ threadId, environmentId }: BotApiSession, timeoutMs?: number) {
+    return environmentPool.call<Projection>(environmentId, "orchestration.getThreadProjection", { threadId }, timeoutMs);
+  }
+
+  async function handle({ req, res, match, url }: RouteContext) {
+    const respond = (code: number, body: object) => send(res, code, body, { "cache-control": "no-store" });
+    let slug: string;
+    try { slug = decodeURIComponent(match![1]); } catch { slug = ""; }
+    if (!SLUG_RE.test(slug)) return respond(400, { error: "Invalid bot slug" });
+    const audit = { action: "bot-api.message", botSlug: slug };
+    const bearer = /^Bearer(?:\s+(.*))?$/i.exec(req.headers.authorization ?? "");
+    const expected = scoped.get(slug) ?? fallback;
+    const allowed = bearer ? expected && safeEqual(bearer[1]?.trim(), expected) : await authed(req);
+    if (!allowed) {
+      recordAudit({ ...audit, status: "denied" });
+      return respond(401, { error: "Unauthorized" });
+    }
+
+    const post = req.method === "POST";
+    let input: Record<string, unknown> = Object.fromEntries(url.searchParams);
+    if (post) {
+      const raw = await readPayload(req);
+      if (!raw) return respond(413, { error: "Payload exceeds 64 KiB" });
+      try {
+        input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+      } catch {
+        return respond(400, { error: "Invalid JSON" });
+      }
+      if (!input || typeof input !== "object" || Array.isArray(input)
+        || typeof input.message !== "string" || !input.message.trim()) {
+        return respond(400, { error: "Supply a nonempty message" });
+      }
+    }
+    const { thread, sessionId, wait, timeoutMs } = input;
+    if ((thread !== undefined && (typeof thread !== "string" || !thread.trim()))
+      || (sessionId !== undefined && (typeof sessionId !== "string" || !sessionId.trim()))
+      || (!post && !thread && !sessionId)) {
+      return respond(400, { error: "Supply a valid thread or sessionId" });
+    }
+    const bot = await getBot(slug);
+    if (!bot?.projectId || !bot.workspaceRoot) return respond(404, { error: "Bot not found" });
+    try {
+      let session = thread ? db.botApiThread(slug, thread) : db.botApiSession(slug, sessionId ?? "");
+      if (!session && post && !thread) session = await startSession(bot, sessionId ?? randomUUID());
+      if (!session || (sessionId && session.sessionId !== sessionId) || session.threadId === bot.mainThreadId
+        || Object.values(bot.placements ?? {}).some(p => p.mainThreadId === session.threadId)) {
+        return respond(404, { error: "Session not found" });
+      }
+      const { threadId, environmentId } = session;
+      const ids = { sessionId: session.sessionId, threadId };
+      if (!post) {
+        const projection = await read(session);
+        const messages = transcript(projection);
+        const reply = messages.findLast(item => item.role === "assistant")?.text ?? null;
+        db.touchBotApiSession(session);
+        return respond(200, { ok: true, status: projection.runs?.at(-1)?.status ?? "running", ...ids, reply, messages });
+      }
+
+      const messageId = randomUUID();
+      const receipt = await environmentPool.dispatch(environmentId, {
+        type: "message.dispatch", commandId: messageId, messageId, threadId, text: input.message,
+        attachments: [], createdBy: "user", creationSource: "server", dispatchMode: { type: "queue_after_active" },
+      }) as { runId?: string } | null;
+      let runId = receipt?.runId ?? null;
+      db.touchBotApiSession(session);
+      recordAudit({ ...audit, threadId, runId, status: "ok" });
+      if (wait !== true && wait !== 1 && wait !== "1") {
+        return respond(202, { ok: true, status: "running", ...ids, runId });
+      }
+
+      const limit = typeof timeoutMs === "number" ? Math.min(60_000, Math.max(1000, timeoutMs)) : 30_000;
+      const deadline = Date.now() + limit;
+      while (!res.destroyed && Date.now() < deadline) {
+        const left = Math.max(1, deadline - Date.now());
+        const projection = await withTimeout(read(session, left), left, "Projection timeout").catch(error => {
+          if (Date.now() >= deadline || (error instanceof Error && error.message === "Projection timeout")) return null;
+          throw error;
+        });
+        if (!projection || Date.now() >= deadline) break;
+        const run = projection.runs?.find(r => runId ? r.id === runId : r.userMessageId === messageId);
+        if (run) {
+          runId = run.id;
+          if (run.status === "completed") {
+            const reply = pickReply(projection.turnItems ?? [], runId)?.text ?? null;
+            return respond(200, { ok: true, status: "completed", reply, ...ids, runId });
+          }
+          if (ROOM_RUN_OVER.has(run.status) || run.status === "error") {
+            return respond(502, { error: "Bot run failed", ...ids, runId });
+          }
+        }
+        await sleep(Math.max(0, Math.min(250, deadline - Date.now())));
+      }
+      return respond(202, { ok: true, status: "running", reply: null, ...ids, runId });
+    } catch {
+      return respond(502, { error: "Bot request failed" });
+    }
+  }
+
+  router.get(path, handle);
+  router.post(path, handle);
+  return {
+    async handle(req: IncomingMessage, res: ServerResponse, url: URL) {
+      const raw = req.url?.split("?")[0];
+      if ((req.method === "POST" || req.method === "GET") && raw !== url.pathname
+        && (path.test(raw ?? "") || path.test(url.pathname))) {
+        send(res, 400, { error: "Invalid bot slug" });
+        return true;
+      }
+      return router.handle(req, res, url);
+    },
+  };
+}
