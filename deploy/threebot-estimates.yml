@@ -1,0 +1,30 @@
+services:
+  threebot-estimates:
+    image: ${THREEBOT_IMAGE:?}
+    user: "1000:1000"
+    command: ["node", "/estimate/estimate-service.mts"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./server:/estimate:ro
+      - ./crm.token:/run/secrets/crm.token:ro
+      - ./liz.token:/run/secrets/liz.token:ro
+      - ./data:/ledger
+    networks: [fieldcrm-integrations-private]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://threebot-estimates:3791/api/crm/estimate-sms/dry-run',{method:'POST',redirect:'error'}).then(r=>process.exit(r.status===401?0:1))",
+        ]
+      interval: 30s
+      start_interval: 2s
+      start_period: 10s
+      timeout: 5s
+networks:
+  fieldcrm-integrations-private:
+    external: true
