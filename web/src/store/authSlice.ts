@@ -275,6 +275,10 @@ export function applyServerConfig(cfg: any) {
   if (cfg.settings && typeof cfg.settings === "object") {
     patch.providerModelPreferences = cfg.settings.providerModelPreferences ?? {};
     patch.snoozePresets = cfg.settings.snoozePresets ?? [];
+    const rawDefault = cfg.settings.defaultModelSelection;
+    patch.t3DefaultModel = rawDefault && typeof rawDefault === "object" && typeof rawDefault.instanceId === "string" && typeof rawDefault.model === "string"
+      ? rawDefault
+      : null;
     patch.fallbackModel = cfg.settings.fallbackModelSelection ?? null;
     patch.threadGroups = { ...get().threadGroups, local: threadGroupsSetting(cfg.settings) };
     patch.promptSuggestions = promptSuggestionsSetting(cfg.settings);

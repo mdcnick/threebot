@@ -7,7 +7,7 @@ import type { ModelSelection, ProviderModel, ProviderOptionDescriptor, ProviderO
 export type SelectDescriptor = Extract<ProviderOptionDescriptor, { type: "select" }>;
 export type BooleanDescriptor = Extract<ProviderOptionDescriptor, { type: "boolean" }>;
 
-export const REASONING_SELECT_DESCRIPTOR_IDS: ReadonlySet<string> = new Set(["reasoningEffort", "effort", "reasoning", "variant", "thinking"]);
+export const REASONING_SELECT_DESCRIPTOR_IDS: ReadonlySet<string> = new Set(["reasoningEffort", "effort", "reasoning", "variant", "thinking", "thought_level"]);
 
 function rawSelectionValue(selections: ReadonlyArray<ProviderOptionSelection> | null | undefined, id: string) {
   return selections?.find((selection) => selection.id === id)?.value;
@@ -122,6 +122,18 @@ export function buildTraitsTriggerDisplay(input: {
       ) {
         speedLabel = ultrafastTier && currentValue === ultrafastTier.id ? "Ultrafast" : fastTier && currentValue === fastTier.id ? "Fast" : null;
         fastModeFallbackLabel = descriptor.options.find(({ id }) => id === currentValue)?.label ?? "Normal";
+        continue;
+      }
+    }
+    if (descriptor.id === "speed" && descriptor.type === "select") {
+      const selectedLabel = getProviderOptionCurrentLabel(descriptor);
+      if (selectedLabel === "Fast" || selectedLabel === "Ultrafast") {
+        speedLabel = selectedLabel;
+        fastModeFallbackLabel = selectedLabel;
+        continue;
+      }
+      if (descriptor.options.some(({ label }) => label === "Fast" || label === "Ultrafast")) {
+        fastModeFallbackLabel = selectedLabel ?? "Normal";
         continue;
       }
     }

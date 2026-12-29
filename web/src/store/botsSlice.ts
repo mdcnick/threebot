@@ -249,8 +249,9 @@ const FALLBACK_MODEL: ModelSelection = { instanceId: "codex", model: "gpt-6.1-so
 
 export function defaultModel(s = get()): ModelSelection | null {
   if (s.settings?.defaultModel) return s.settings.defaultModel;
-  if (s.providers.length === 0) return PREFERRED_MODEL;
+  if (s.providers.length === 0) return null;
   const available = (sel: ModelSelection) => s.providers.some((p) => p.instanceId === sel.instanceId && p.models.some((m) => m.slug === sel.model));
+  if (s.t3DefaultModel && available(s.t3DefaultModel)) return s.t3DefaultModel;
   if (available(PREFERRED_MODEL)) return PREFERRED_MODEL;
   if (available(FALLBACK_MODEL)) return FALLBACK_MODEL;
   const first = s.providers.find((p) => p.models.length > 0);

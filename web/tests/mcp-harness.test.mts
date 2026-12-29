@@ -26,14 +26,14 @@ const bundle = await buildOnce({
     load: (id) => id === '\0mcp-harness-tests' ? `
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
-      export { BotMcpSection } from ${JSON.stringify(`${src}components/McpServers.tsx`)}; export { AppsPane as McpServersPane } from ${JSON.stringify(`${src}components/AppsPane.tsx`)};
+      export { BotMcpSection, ServerEditor } from ${JSON.stringify(`${src}components/McpServers.tsx`)}; export { AppsPane as McpServersPane } from ${JSON.stringify(`${src}components/AppsPane.tsx`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};` : undefined }],
   ssr: { noExternal: true }, build: { ssr: 'virtual:mcp-harness-tests', write: false },
 });
 const testDir = await mkdtemp(join(tmpdir(), 'bot-mcp-harness-'));
 const testEntry = join(testDir, 'components.mjs');
 await writeFile(testEntry, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, BotMcpSection, McpServersPane, useApp } = await import(pathToFileURL(testEntry).href);
+const { createElement: h, act, createRoot, BotMcpSection, ServerEditor, McpServersPane, useApp } = await import(pathToFileURL(testEntry).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(testDir, { recursive: true }); });
 
 const PI_NOTE = "This Bot uses Pi. Servers configured here aren't passed to Pi. Configure them in .pi/mcp.json instead.";
@@ -291,6 +291,42 @@ test('BotMcpSection loads per-project Labs MCP Gateway status, icon, and sign-in
   await clickNode(signOutBtn);
   assert.deepEqual(requests.find((r) => r.url === '/api/mcp/gateway/sign-out'), { method: 'POST', url: '/api/mcp/gateway/sign-out', body: { name: 'work', projectId: 'p1' } });
   assert.ok(host.querySelector('[aria-label="Sign in to work"]'), 'row transitions back to Sign in after sign-out');
+});
+
+test('global and existing MCP editors do not offer Bot presets', async () => {
+  const props = { taken: [], onClose() {}, onSaved() {} };
+  await render(h(ServerEditor, { ...props, name: null }));
+  assert.doesNotMatch(document.body.textContent!, /Composio\.dev|Treg\.to/u);
+  await render(h(ServerEditor, { ...props, key: 'edit', name: 'docs', projectId: 'p1', server: lists.local.servers.docs }));
+  assert.doesNotMatch(document.body.textContent!, /Composio\.dev|Treg\.to/u);
+});
+
+test('Bot MCP presets only fill a blank draft and never contact a server', async () => {
+  await render(h(BotMcpSection, { bot: bot() }));
+  const requests: string[] = [];
+  globalThis.fetch = async (input) => { requests.push(String(input)); return json({}); };
+  const add = () => clickNode(host.querySelector('[aria-label="Add a custom MCP server for Alpha"]'));
+  const button = (label: string) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
+  const url = () => document.querySelector<HTMLInputElement>('input[placeholder="https://example.com/mcp"]')!;
+  const name = () => document.querySelector<HTMLInputElement>('input[placeholder="work-docs"]')!;
+  await add();
+  await clickNode(button('Composio.dev'));
+  assert.equal(name().value, 'composio');
+  assert.equal(url().value, '');
+  assert.equal(document.activeElement, url());
+  assert.equal(button('Verify & save')?.disabled, true);
+  assert.match(document.body.textContent!, /scoped MCP URL/u);
+  await clickNode(button('Cancel'));
+  await add();
+  await clickNode(button('Treg.to'));
+  assert.equal(name().value, 'treg');
+  assert.equal(url().value, 'https://treg.to/mcp/');
+  assert.match(document.body.textContent!, /OAuth.*spend/u);
+  await clickNode(button('Cancel'));
+  await add();
+  await clickNode(button('Add header'));
+  assert.equal(button('Treg.to'), undefined);
+  assert.deepEqual(requests, []);
 });
 
 test('BotMcpSection refreshes per-project gateway after saving a new Bot-only HTTP server so the user can sign in', async () => {

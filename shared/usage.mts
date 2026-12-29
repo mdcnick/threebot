@@ -235,6 +235,7 @@ const PROVIDER_DRIVER_NAMES: Readonly<Record<string, string>> = {
   "x-ai": "xAI",
   pi: "Pi",
   ollama: "Ollama",
+  acpregistry: "ACP Registry",
 };
 
 const PROVIDER_DRIVER_CANONICAL: Readonly<Record<string, string>> = {
@@ -253,6 +254,8 @@ const PROVIDER_DRIVER_CANONICAL: Readonly<Record<string, string>> = {
   "x-ai": "grok",
   pi: "pi",
   ollama: "ollama",
+  acpregistry: "acpRegistry",
+  "acp-registry": "acpRegistry",
 };
 
 function canonicalDriverKey(driver: string): string {
