@@ -25,6 +25,31 @@ test("the newest recognizable item wins, including attachments, questions and Bo
   assert.equal(latestPreview({ visibleTurnItems: [{ item: message(1, "assistant_message", { text: "wrapped" }) }] })!.text, "wrapped");
 });
 
+test("#555: a send to this same thread never previews as messaging another Bot", () => {
+  const self = "mcp:launch:d698d6";
+  // Career's chat runs on this gateway: elsewhere, the same id is another machine's thread.
+  const names = (id: string, environmentId: string) => id === self && environmentId === "local" ? "Career" : null;
+  const send = (input: Record<string, unknown>, extra: Partial<TurnItem> = {}) =>
+    message(2, "dynamic_tool", { status: "completed", toolName: "mcp__t3__t3_thread_send", input: JSON.stringify({ message: "Start the search", ...input }), ...extra });
+  const earlier = message(1, "assistant_message", { text: "On it" });
+  // By the item's own thread, or the thread the preview is for.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self }, { threadId: self })] }, names)!.text, "On it");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self })] }, names, self)!.text, "On it");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "local" })] }, names, self)!.text, "On it");
+  // The same id on another machine is another thread, never Career.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })] }, names, self, "env-gw")!.text, "Messaged another thread: Start the search");
+  // Until the gateway knows its own id, that same send may be to itself: never called "another thread".
+  const seen: { unsure?: boolean } = {};
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })] }, names, self, null, seen)!.text, "On it");
+  assert.equal(seen.unsure, true);
+  // This machine by its environment id: the gateway's own, or the remote machine the projection came from.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-gw" })] }, names, self, "env-gw")!.text, "On it");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })], environmentId: "env-mac" }, names, self, "env-gw")!.text, "On it");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-gw" })], environmentId: "env-mac" }, names, self, "env-gw")!.text, "Messaged Career: Start the search", "from a remote thread, the gateway's Career is another Bot");
+  // Another Bot's thread still previews as a Bot send.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: "peer" }, { threadId: self })] }, (id) => id === "peer" ? "Peer" : null)!.text, "Messaged Peer: Start the search");
+});
+
 test("only the newest run's scheduledTaskId is routine evidence; an older routine message is not", () => {
   const projection = {
     turnItems: [message(3, "assistant_message", { text: "Manual reply" })],
@@ -59,6 +84,45 @@ test("any conversation's preview says whether it holds work delegated to another
   assert.deepEqual(latestPreview({ ...manual, subagents: [{ status: "failed", completedAt: at, remoteChild: {} }] })!.remoteWork, { kind: "done", at });
 });
 
+test("#555: previews keep the gateway's last confirmed id through a failed probe, and retry until it has one", async () => {
+  const self = "mcp:launch:d698d6";
+  let probe: string | null = null;
+  let reads = 0;
+  const previews = createThreadPreviews({
+    nameFor: async () => (id, environmentId) => id === self && environmentId === "local" ? "Career" : null,
+    localEnvironmentId: async () => { if (probe === "fail") throw new Error("down"); return probe; },
+    projection: async () => {
+      reads++;
+      return { turnItems: [
+        message(1, "assistant_message", { text: "On it" }),
+        message(2, "dynamic_tool", { threadId: self, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: self, environmentId: "env-gw", message: "Again" }) }),
+      ] };
+    },
+  });
+  // The gateway hasn't named itself yet: the send may be to itself, so it is never called "another thread";
+  // the item before it stands in, and the preview is recomputed next time.
+  assert.equal((await previews({ [self]: "1" }))[self].text, "On it");
+  probe = "env-gw";
+  assert.equal((await previews({ [self]: "1" }))[self].text, "On it", "recomputed at the same stamp once the gateway named itself");
+  assert.equal(reads, 2);
+  // A send to a peer that names this gateway by id, before it has named itself: retried until the name is known.
+  const peerThread = "mcp:launch:peer";
+  let peerProbe: string | null = null;
+  const peerPreviews = createThreadPreviews({
+    nameFor: async () => (id, environmentId) => id === peerThread && environmentId === "local" ? "Scout" : null,
+    localEnvironmentId: async () => peerProbe,
+    projection: async () => ({ turnItems: [message(1, "dynamic_tool", { threadId: self, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: peerThread, environmentId: "env-gw", message: "Hi" }) })] }),
+  });
+  assert.equal((await peerPreviews({ [self]: "1" }))[self].text, "Messaged another thread: Hi");
+  peerProbe = "env-gw";
+  assert.equal((await peerPreviews({ [self]: "1" }))[self].text, "Messaged Scout: Hi", "the same stamp resolves to the peer once the gateway named itself");
+  // A later failed probe keeps the id it confirmed.
+  probe = "fail";
+  assert.equal((await previews({ [self]: "2" }))[self].text, "On it");
+  assert.equal((await previews({ [self]: "2" }))[self].text, "On it");
+  assert.equal(reads, 3, "a settled preview isn't recomputed");
+});
+
 test("previews reload only moved threads and never pass an older stamp off as a fresh notification body", async () => {
   const calls: string[] = [];
   let failing = false;
@@ -80,6 +144,127 @@ test("previews reload only moved threads and never pass an older stamp off as a 
   assert.equal((await previews({ a: "2" })).a.text, "reply 3");
   await assert.rejects(previews({ "../bad": "1" }), { status: 400 });
   await assert.rejects(previews([]), { status: 400 });
+});
+
+/** Four conversations: three whose newest item is a message sent to another Bot, and "plain", which has a reply. All wait on an approval. */
+function namedPreviews(nameFor: () => Promise<() => string>, projected: (id: string) => Promise<unknown> = async () => {}) {
+  const previews = createThreadPreviews({
+    nameFor,
+    projection: async (id) => {
+      await projected(id);
+      return {
+        turnItems: [id === "plain" ? message(1, "assistant_message", { text: "Done" })
+          : message(1, "dynamic_tool", { threadId: id, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: "peer", message: "Hi" }) })],
+        runtimeRequests: [{ id: `ask-${id}`, kind: "command", status: "pending" }],
+      };
+    },
+  });
+  return async (stamp: string) => {
+    const answer = await previews(Object.fromEntries(["a", "b", "c", "plain"].map((id) => [id, stamp])));
+    assert.deepEqual(Object.entries(answer).map(([id, preview]) => [id, preview.pendingRequestIds]), ["a", "b", "c", "plain"].map((id) => [id, [`ask-${id}`]]), "every preview arrives with its waiting request");
+    return Object.values(answer).map((preview) => preview.text);
+  };
+}
+const labelled = (name: string) => [...Array(3).fill(`Messaged ${name}: Hi`), "Done"];
+
+test("a failed name lookup never drops the previews read together with it", async () => {
+  let reads = 0, failures = 1;
+  const previews = namedPreviews(async () => { reads++; if (failures-- > 0) throw new Error("busy"); return () => "Scout"; });
+  assert.deepEqual(await previews("1"), labelled("Scout"), "one failure is retried");
+  failures = Infinity;
+  reads = 0;
+  assert.deepEqual(await previews("2"), labelled("another thread"), "without names the previews still arrive");
+  assert.equal(reads, 2, "names that can't be read are tried twice for the request, not for every thread");
+  failures = 0;
+  assert.deepEqual(await previews("2"), labelled("Scout"), "the names are filled in by the next request, with no new stamp");
+  reads = 0;
+  await previews("2");
+  assert.equal(reads, 0);
+});
+
+test("a Bot renamed while a batch is read gets its new name with the next request", async () => {
+  let name = "Scout";
+  const previews = namedPreviews(async () => { const now = name; return () => now; }, async (id) => {
+    if (id !== "c" || name !== "Scout") return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    name = "Ranger";
+  });
+  await previews("1");
+  assert.deepEqual(await previews("1"), labelled("Ranger"));
+});
+
+test("a queued projection can see a newer reply and approval at the same stamp", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let reads = 0;
+  const previews = createThreadPreviews({
+    nameFor: async () => () => null,
+    projection: async (id) => {
+      if (id !== "bot") { await held; return null; }
+      const moved = ++reads > 1;
+      return {
+        turnItems: [message(1, "assistant_message", { text: moved ? "New" : "Old" })],
+        runtimeRequests: moved ? [{ id: "ask", kind: "command", status: "pending" }] : [],
+      };
+    },
+  });
+  const queued = previews({ a: "1", b: "1", c: "1", d: "1", bot: "1" });
+  assert.equal((await previews({ bot: "1" })).bot?.text, "Old");
+  release();
+  const result = await queued;
+  assert.equal(result.bot?.text, "New");
+  assert.deepEqual(result.bot?.pendingRequestIds, ["ask"]);
+  assert.deepEqual((await previews({ bot: "1" })).bot, result.bot);
+  assert.equal(reads, 2);
+});
+
+test("a stalled read of an earlier stamp never drops or replaces a newer request's reply and approval", async () => {
+  const reads: string[] = [];
+  let releaseOld = () => {};
+  const held = new Promise<void>((resolve) => { releaseOld = resolve; });
+  let old: Promise<Record<string, unknown>> | null = null;
+  let lookups = 0;
+  const previews = createThreadPreviews({
+    nameFor: async () => {
+      // The newer request's second lookup checks the names it used: the older read lands and answers meanwhile.
+      if (++lookups === 2) { releaseOld(); await old; }
+      return () => "Scout";
+    },
+    projection: async (id) => {
+      reads.push(id);
+      if (id === "sender") return { turnItems: [message(1, "dynamic_tool", { threadId: id, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: "peer", message: "Hi" }) })] };
+      const first = reads.filter((read) => read === "bot").length === 1;
+      if (first) await held;
+      return { turnItems: [message(1, "assistant_message", { text: first ? "Old reply" : "New reply" })], runtimeRequests: first ? [] : [{ id: "ask", kind: "command", status: "pending" }] };
+    },
+  });
+  old = previews({ bot: "a" });
+  const newer = await previews({ bot: "b", sender: "1" });
+  assert.equal(newer.bot?.text, "New reply");
+  assert.deepEqual(newer.bot?.pendingRequestIds, ["ask"]);
+  assert.equal(newer.sender?.text, "Messaged Scout: Hi");
+  assert.equal(((await old).bot as { text: string }).text, "Old reply", "the earlier request still gets what it asked for");
+  reads.length = 0;
+  assert.deepEqual(await previews({ bot: "b", sender: "1" }), newer);
+  assert.deepEqual(reads, [], "the newer previews are still cached");
+});
+
+test("a rename is picked up by the next request when checking the names failed", async () => {
+  let name = "Scout", lookups = 0;
+  const previews = namedPreviews(async () => {
+    if (++lookups === 2) throw new Error("busy");
+    const now = name;
+    return () => now;
+  }, async (id) => {
+    if (id !== "c" || name !== "Scout") return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    name = "Ranger";
+  });
+  assert.deepEqual(await previews("1"), labelled("Scout"));
+  assert.deepEqual(await previews("1"), labelled("Ranger"));
+  lookups = 2;
+  await previews("1");
+  assert.equal(lookups, 2, "names that were checked are not read again");
 });
 
 test("reactions toggle per emoji, persist, and reject anything but emoji", async () => {

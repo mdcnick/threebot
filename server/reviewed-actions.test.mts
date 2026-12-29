@@ -4,8 +4,8 @@ import { createDatabase } from "./db.mts";
 import { externalDelivery, type ExternalDelivery } from "./draft-delivery.mts";
 import type { Bot } from "./main-bot.mts";
 import { createReviewedActions } from "./reviewed-actions.mts";
-import { reviewTools } from "./routes/reviewed-actions.mts";
-import { composerLink, parseDraft, type Conversation } from "../shared/reviewed-actions.mts";
+import { createReviewRoutes, reviewTools } from "./routes/reviewed-actions.mts";
+import { composerLink, parseDraft, type Conversation, type ReviewedAction } from "../shared/reviewed-actions.mts";
 
 const source = { threadId: "home", environmentId: "local" };
 const to = { name: "Kit", slug: "kit", environmentId: "local", threadId: "work" };
@@ -21,7 +21,7 @@ function setup(t: TestContext, external: ExternalDelivery = externalDelivery({})
   const delivered: Array<{ environmentId?: string | null; command: object }> = [];
   const changes: Conversation[] = [];
   let time = Date.now();
-  const options = { db, now: () => time, listBots: async () => bots, external, changed: (s: Conversation) => changes.push(s),
+  const options = { db, now: () => time, listBots: async () => bots, external, changed: (action: ReviewedAction) => changes.push(action.source),
     pool: {
       keyOf: async (id?: string | null) => id || "local",
       dispatch: async (environmentId: string | null | undefined, command: object) => {
@@ -83,6 +83,51 @@ test("a Bot can propose only in its own chat, and declining a proposal sends not
   assert.equal(delivered.length, 0);
 });
 
+test("proposals of every Bot wait in one list until each is settled, without the message", async t => {
+  const { actions, options, outage, advance } = setup(t);
+  const kit = { threadId: "work", environmentId: "local" };
+  const toHome = { kind: "bot" as const, to: { name: "Home", slug: "home", ...source }, text: "Reply" };
+  await actions.create(source, "m", draft);
+  assert.deepEqual(actions.proposals(), [], "a draft the owner saved from a message is not a proposal");
+  const first = await actions.create(source, null, draft);
+  advance();
+  const second = await actions.create(kit, null, toHome);
+  advance();
+  const mail = await actions.create(kit, null, email);
+  const row = (a: ReviewedAction, to: string, state = "draft") => ({ id: a.id, source: a.source, state, to, createdAt: a.createdAt });
+  const laptop = createReviewedActions(options);
+  assert.deepEqual(laptop.proposals(), [row(first, "Kit"), row(second, "Home"), row(mail, "a@example.org")]);
+
+  await actions.decide(kit, mail.id, 1, "decline");
+  // Refused by T3: nothing was sent, and the owner can still edit or decline it.
+  outage.failing = () => { throw Object.assign(new Error("gone"), { name: "ProjectionStoreThreadNotFoundError" }); };
+  await actions.decide(kit, second.id, 1, "send");
+  assert.deepEqual(laptop.proposals(), [row(first, "Kit"), row(second, "Home", "failed")]);
+  // A send under way still waits for its outcome, so nothing clears early.
+  let deliver = (_: unknown) => {};
+  outage.failing = () => new Promise(resolve => { deliver = resolve; });
+  const sending = actions.decide(source, first.id, 1, "send");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(laptop.proposals().find(d => d.id === first.id)?.state, "sending");
+  deliver({ sequence: 1 });
+  await sending;
+  assert.deepEqual(laptop.proposals().map(d => d.id), [second.id]);
+});
+
+test("a proposal whose send was cut off by a restart leaves the list as unconfirmed", async t => {
+  const { actions, options, changes, advance, delivered } = setup(t);
+  const a = await actions.create(source, null, draft);
+  options.db.raw.prepare("UPDATE reviewed_actions SET state='sending', data=json_set(data,'$.state','sending') WHERE id=?").run(a.id);
+  const restarted = createReviewedActions(options);
+  assert.equal(restarted.proposals()[0].state, "sending");
+  advance();
+  changes.length = 0;
+  assert.deepEqual(restarted.proposals(), []);
+  assert.deepEqual(changes, [source], "other devices and the push hear about it");
+  assert.equal(actions.list(source).actions[0].state, "unknown");
+  assert.equal(delivered.length, 0);
+});
+
 test("an ambiguous result never retries automatically; only the owner retries a Bot handoff, with the same command", async t => {
   const { actions, delivered, options, outage, advance } = setup(t, undefined, true);
   const a = await actions.create(source, "m", draft);
@@ -114,12 +159,15 @@ test("an unconfirmed email or SMS stays final", async t => {
 });
 
 test("a Bot hears why its proposal was refused", async t => {
-  const { actions } = setup(t);
+  const { actions, bots } = setup(t);
   const tool = reviewTools(actions);
   const context = { botFor: async () => ({ slug: "home" }), auth: { botSlug: "home", legacy: false } };
   const propose = (args: object) => Promise.resolve(tool.call("threebot_propose_message", { threadId: "home", text: "Hi", ...args }, context));
   await assert.rejects(propose({ kind: "bot", to: "home" }), /your own chat/);
   await assert.rejects(propose({ kind: "bot", to: "nobody" }), /No visible Bot/);
+  // #555: another Bot record that still holds this chat is this chat too, never another Bot.
+  bots.push({ name: "Home copy", slug: "home-copy", environmentId: "local", mainThreadId: "home" } as Bot);
+  await assert.rejects(propose({ kind: "bot", to: "home-copy" }), /your own chat/);
   await assert.rejects(propose({ kind: "email", to: "not-an-address" }), /subject and valid addresses/);
   assert.equal(actions.list(source).actions.length, 0);
 });
@@ -242,4 +290,13 @@ test("a deleted, missing or archived thread fails truthfully and editing rotates
   outage.failing = () => { throw new Error("previously rejected", { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2DispatchCommandError", cause: { name: "OrchestratorCommandPreviouslyRejectedError" } } }] }); };
   const revealed = await actions.decide(source, b.id, ambiguous.revision, "send");
   assert.equal(revealed.state, "failed");
+});
+
+test("a list that can't be read says so without quoting a message", async () => {
+  const answers: unknown[][] = [];
+  const actions = { proposals() { throw new SyntaxError('Unexpected token in {"text":"The private part"'); } } as unknown as ReturnType<typeof createReviewedActions>;
+  const routes = createReviewRoutes({ actions, send: (_res, ...answer) => { answers.push(answer); }, readBody: async () => null, requireJson() {} });
+  const url = new URL("http://threebot.test/api/reviewed-actions/pending");
+  assert.ok(await routes.handle({ method: "GET" } as never, {} as never, url));
+  assert.deepEqual(answers, [[500, { error: "Could not update this draft." }, { "cache-control": "no-store" }]]);
 });

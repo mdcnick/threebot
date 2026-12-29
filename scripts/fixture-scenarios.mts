@@ -29,8 +29,10 @@ export type FixtureRequest = {
 export interface FixtureThread {
   id: string; projectId: string; title: string; status: string; activeRunId: string | null; latestRunId: string | null;
   modelSelection: FixtureModel; runtimeMode: string; pendingRuntimeRequest: { id: string; kind: string; blocking: boolean; userOnly?: boolean } | null;
-  latestVisibleMessage: null; latestRunCompletedAt: string | null; latestUserMessageAt: string;
-  lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean };
+  latestVisibleMessage: null; latestRunCompletedAt: string | null; latestUserMessageAt: string | null;
+  /** The last message a person wrote; null when only routines or agents wrote. T3 0.1.6+. */
+  latestUserAuthoredMessageAt?: string | null; createdBy?: string; worktreePath?: string | null;
+  lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean; workflowStep?: boolean };
   archivedAt: string | null; settledOverride: string | null; settledAt: string | null; unsettledAt: string | null;
   snoozedUntil: string | null; autoSettleDisabledAt: string | null; lastVisitedAt: string; createdAt: string; updatedAt: string;
   activityRunStatus?: string | null; latestRunStartedAt?: string;
@@ -42,7 +44,7 @@ export interface FixtureThread {
   pullRequests?: { host: string; repository: string; number: number; url: string; source: string; snapshot: { state: string; title: string }; watch: null }[];
 }
 export type FixtureRun = {
-  id: string; userMessageId?: string; ordinal: number; status: string; requestedAt: string; startedAt: string;
+  id: string; threadId?: string; userMessageId?: string; ordinal: number; status: string; requestedAt: string; startedAt: string;
   completedAt: string | null; modelSelection: FixtureModel;
 };
 export type FixtureProject = {
@@ -84,7 +86,7 @@ export const INTERACTION_IDS = {
 export const SECRET_FIELDS = [{ name: 'email', label: 'Email', placeholder: 'Generic email', secret: false }, { name: 'password', label: 'Password' }];
 
 export function validateScenario(scenario: string) {
-  if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms', 'work', 'mcp', 'revert'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes, rooms, work, mcp or revert.');
+  if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms', 'work', 'mcp', 'revert', 'hub', 'topics'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes, rooms, work, mcp, revert, hub or topics.');
 }
 
 // A believable personal setup for product screenshots. Everything here is invented;
@@ -410,6 +412,39 @@ export function seedThreadGroupPeer(peer: ThreadGroupPeer, base: FixtureThread, 
 export const LATEST_T3_IDS = { childApproval: 'fixture-child-approval', stuckRun: 'fixture-run-stuck', once: 'fixture-routine-once', blocked: 'fixture-routine-blocked', signInSecret: 'fixture-secret-signin',
   cardsThread: 'thread-t3-cards', moveThread: 'thread-t3-move', link: 'fixture-link-request', feedback: 'fixture-feedback-request', future: 'fixture-future-request', move: 'fixture-move-request' };
 /** Machines a link card can use as they are (`peerLinks.list`) and the ones a move card offers (`threadHandoff.options`). */
+/** The native provider's own windows in the `hub` scenario, so hub rows sit beside today's ones. */
+export function hubNativeLimits() {
+  const at = new Date().toISOString();
+  return { checkedAt: at, windows: [
+    { id: 'five-hour', label: 'Session', usedPercent: 34, resetsAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString() },
+    { id: 'weekly', label: 'Weekly', usedPercent: 86, resetsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString() },
+  ], resetCredits: { availableCount: 1 }, externalUsage: { url: 'https://example.com/usage' } };
+}
+
+/**
+ * Settings › Usage: a CLIProxyAPI hub as T3 publishes it on the config stream (`usageLimitSources`).
+ * Two accounts — one with weekly windows and reset credits, one whose probe failed — plus a hub that
+ * could not be read at all, which Threebot must drop instead of echoing its error.
+ */
+export function hubUsageSources() {
+  const at = new Date().toISOString();
+  return [
+    {
+      id: 'hub-sample', kind: 'cliproxy', label: 'Sample hub', origin: 'https://hub.example.test', checkedAt: at,
+      accounts: [
+        {
+          id: 'acct-sample-codex', driver: 'codex', plan: 'plus', email: 'sample@example.test',
+          usageLimits: { checkedAt: at, windows: [
+            { id: 'five-hour', label: 'Session', usedPercent: 28, resetsAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString() },
+            { id: 'weekly', label: 'Weekly', usedPercent: 61, resetsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString() },
+          ], resetCredits: { availableCount: 2 } },
+        },
+        { id: 'acct-sample-claude', driver: 'claudeAgent', plan: 'max', usageLimits: { unavailable: { reason: 'probeFailed' } } },
+      ],
+    },
+    { id: 'hub-offline', kind: 'cliproxy', label: 'Offline hub', error: 'connect ECONNREFUSED https://hub.example.test', accounts: [] },
+  ];
+}
 export const LATEST_T3_LINKS = [{ environmentId: 'fixture-build-box', label: 'Sample build box', status: 'reachable', access: 'auto', urls: [], linkedAt: '2026-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', lastReachedAt: null, lastError: null }];
 export const LATEST_T3_MOVES = [
   { environmentId: 'fixture-studio', label: 'Sample studio', projectId: 'project-studio', reason: null },
@@ -990,6 +1025,81 @@ export function seedWork({ threads, items, runs, model, routineDelegated = false
   } satisfies FixtureInteractions & { tasks: unknown[]; subagents: unknown };
 }
 
+/**
+ * Alpha with several conversations of its own (topics), and beside them in the same T3 project every kind of
+ * thread that isn't one: routine runs, a room's, a delegated task, a side chat, a worktree, a moved thread.
+ * Beta has none. `TOPIC_TITLES` is what Alpha's list shows, in order.
+ */
+export const TOPIC_TITLES = {
+  open: ['Which e-reader to buy', 'Trip to Japan in spring', 'Solar panel quotes', 'Morning brief', 'Questions for the accountant about next year'],
+  closed: ['Selling the old laptop', 'Birthday ideas'],
+};
+export function seedTopics({ threads, items, runs, model }: {
+  threads: FixtureThread[]; items: Map<string, FixtureItem[]>; runs: Map<string, FixtureRun[]>; model: FixtureModel;
+}) {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const alpha = threads.find((thread) => thread.id === 'thread-alpha')!;
+  Object.assign(alpha, { title: 'Alpha', latestUserAuthoredMessageAt: alpha.latestUserMessageAt, createdBy: 'user' });
+  items.set(alpha.id, [['user_message', 'What can you keep track of for me?'], ['assistant_message', 'Anything you ask about more than once. Give each subject its own topic and I keep them apart.']].map(([type, text], index) => (
+    { ...items.get(alpha.id)![0], id: `${alpha.id}-${index + 1}`, ordinal: index + 1, type, text, attachments: [] })));
+  const task = { id: 'topics-brief', title: 'Morning brief', projectId: alpha.projectId, threadId: null, threadMode: 'new_thread', enabled: true, schedule: { type: 'fixed_time', timeOfDay: '08:00' }, runCount: 2, lastRunAt: ago(15), lastRunStatus: 'succeeded' };
+  type Turn = { ask: string; answer?: string; routine?: boolean; agent?: boolean };
+  const add = (id: string, title: string, minutes: number, turns: Turn[], extra: Partial<FixtureThread> = {}) => {
+    const at = (index: number) => ago(minutes + (turns.length - 1 - index) * 30);
+    const last = turns.length ? at(turns.length - 1) : null;
+    const authored = turns.flatMap((turn, index) => turn.routine || turn.agent ? [] : [at(index)]).at(-1) ?? null;
+    const open = turns.length > 0 && !turns.at(-1)!.answer;
+    const thread: FixtureThread = { ...alpha, id, title, pendingRuntimeRequest: null, status: turns.length ? open ? 'running' : 'completed' : 'idle',
+      activeRunId: open ? `run-${id}-${turns.length}` : null, latestRunId: turns.length ? `run-${id}-${turns.length}` : null, activityRunStatus: open ? 'running' : null,
+      latestRunStartedAt: last ?? undefined, latestRunCompletedAt: open ? null : last, latestUserMessageAt: last, latestUserAuthoredMessageAt: authored,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, lastVisitedAt: ago(0), createdAt: turns.length ? at(0) : ago(minutes), updatedAt: last ?? ago(minutes), ...extra };
+    threads.push(thread);
+    runs.set(id, turns.map((turn, index) => ({ id: `run-${id}-${index + 1}`, threadId: id, userMessageId: `message-${id}-${index + 1}`, ordinal: index + 1, status: turn.answer ? 'completed' : 'running', requestedAt: at(index), startedAt: at(index), completedAt: turn.answer ? at(index) : null, modelSelection: model })));
+    items.set(id, turns.flatMap((turn, index) => {
+      const base = { threadId: id, runId: `run-${id}-${index + 1}`, status: 'completed', startedAt: at(index), completedAt: at(index), updatedAt: at(index) };
+      return [
+        { ...base, id: `ask-${id}-${index + 1}`, ordinal: index * 2 + 1, type: 'user_message', messageId: `message-${id}-${index + 1}`, text: turn.ask, createdBy: turn.agent ? 'agent' : 'user', creationSource: turn.agent ? 'mcp' : 'web', ...(turn.routine ? { scheduledTaskId: task.id } : {}), attachments: [] },
+        ...(turn.answer ? [{ ...base, id: `answer-${id}-${index + 1}`, ordinal: index * 2 + 2, type: 'assistant_message', text: turn.answer }] : []),
+      ];
+    }));
+    return thread;
+  };
+  const settled = (minutes: number) => ({ settledOverride: 'settled', settledAt: ago(minutes) });
+  const reader = add('topic-reader', 'Which e-reader to buy', 2, [{ ask: 'I read mostly at night and borrow from the library. Which e-reader should I get?' }], { status: 'waiting', activityRunStatus: 'waiting' });
+  const request: FixtureRequest = { id: 'topic-reader-question', kind: 'user_input', status: 'pending', responseCapability: { type: 'live' }, createdAt: reader.updatedAt, resolvedAt: null };
+  reader.pendingRuntimeRequest = { id: request.id, kind: request.kind, blocking: true };
+  items.get(reader.id)!.push({ id: 'topic-reader-card', threadId: reader.id, runId: reader.activeRunId, ordinal: 2, type: 'user_input_request', status: 'waiting', startedAt: reader.updatedAt, completedAt: null, updatedAt: reader.updatedAt, requestId: request.id, questions: [{ id: 'size', question: 'Do you prefer a small one for travel or a bigger screen?', options: [{ label: 'Small' }, { label: 'Bigger screen' }], allowCustomAnswer: false }] });
+  add('topic-japan', 'Trip to Japan in spring', 4, [{ ask: 'Compare two weeks in Kyushu with the usual Tokyo and Kyoto route.', answer: 'Kyushu is quieter and cheaper in April. I wrote both routes down with costs.' }, { ask: 'Go deeper on Kyushu, by train.' }]);
+  add('topic-solar', 'Solar panel quotes', 26, [{ ask: 'Find three installers near me and compare their quotes.', answer: 'Three quotes compared. The middle one has the best warranty.' }], { lastVisitedAt: ago(60) });
+  // A conversation the user started and named like the routine is still theirs.
+  add('topic-brief', 'Morning brief', 180, [{ ask: 'Help me decide what a good morning brief should have.', answer: 'Weather, calendar, and the two or three mails that need an answer today.' }]);
+  add('topic-tax', 'Questions for the accountant about next year', 60 * 24 * 3, [{ ask: 'Collect my open tax questions for the accountant.', answer: 'Four questions collected, the home office one first.' }]);
+  add('topic-laptop', 'Selling the old laptop', 60 * 24 * 12, [{ ask: 'What is my old laptop worth?', answer: 'Around 350 € second hand.' }], settled(60 * 24 * 5));
+  add('topic-birthday', 'Birthday ideas', 60 * 24 * 20, [{ ask: 'Ideas for a birthday present under 50 €?', answer: 'A board game for two, or a short cooking class.' }], settled(60 * 24 * 13));
+  // None of these is a topic.
+  add('not-routine', 'Morning brief', 15, [{ ask: 'Prepare the morning brief.', routine: true, answer: 'Clear day, one meeting at 11.' }]);
+  add('not-routine-replied', 'Morning brief', 1500, [{ ask: 'Prepare the morning brief.', routine: true, answer: 'Rain until noon.' }, { ask: 'Thanks. Any mail?', answer: 'Two newsletters.' }]);
+  add('threebot-routine:sample', 'Weekly review', 2000, [{ ask: 'Run the weekly review.', answer: 'Nothing pending.' }]);
+  add('not-bot-launched', 'Background check', 90, [{ ask: 'Check the sample links.', agent: true, answer: 'All links work.' }]);
+  add('not-delegated', 'Delegated research', 80, [{ ask: 'Look into it.', answer: 'Done.' }], { delegatedFrom: { environmentId: 'fixture-peer', threadId: 'thread-peer' } });
+  add('not-side-chat', 'Quick aside', 70, [{ ask: 'What was that word?', answer: 'Kyushu.' }], { lineage: { parentThreadId: alpha.id, relationshipToParent: 'fork', rootThreadId: alpha.id, sideChat: true } });
+  add('not-worktree', 'Work on a branch', 65, [{ ask: 'Try it on a branch.', answer: 'Done on a branch.' }], { worktreePath: '/sample/worktree' });
+  add('not-here', 'Moved to the laptop', 60, [{ ask: 'Continue on the laptop.', answer: 'Moved.' }], { handoff: { state: 'departed', handoffId: 'sample', environmentId: 'fixture-peer', label: 'Laptop' } });
+  add('not-archived', 'Archived conversation', 50, [{ ask: 'Old one.', answer: 'Archived.' }], { archivedAt: ago(40) });
+  return {
+    tasks: [task], requests: new Map([[reader.id, [request]]]), inspect: () => ({ fixtureOnly: true, scenario: 'topics', liveDelivery: false }), armFailure: () => false,
+    respond(tag: string, payload: { type?: string; requestId?: string }): FixtureResponse | null {
+      if (tag !== 'orchestration.dispatchCommand' || payload.type !== 'runtime-request.respond' || payload.requestId !== request.id) return null;
+      const now = new Date().toISOString();
+      request.status = 'resolved'; request.resolvedAt = now;
+      Object.assign(items.get(reader.id)!.at(-1)!, { status: 'completed', completedAt: now, updatedAt: now });
+      Object.assign(runs.get(reader.id)![0], { status: 'completed', completedAt: now });
+      Object.assign(reader, { pendingRuntimeRequest: null, status: 'completed', activityRunStatus: null, activeRunId: null, latestRunCompletedAt: now, updatedAt: now });
+      return { ok: true };
+    },
+  } satisfies FixtureInteractions & { tasks: unknown[] };
+}
+
 // T3 Code's MCP server settings (late 2026): `mcpServers` and each project's `projectSettingsOverrides[id].mcpServers`,
 // `tools.list`, and `provider.mcpSignIn.*`. The same T3 Code (0.1.14+) has `disabledSkills`, skill names off for every
 // project, and each project's `disabledSkills` map (`true` off, `false` back on, a missing name inherits). Like T3, a sensitive value moves to a secret store and every
@@ -1035,7 +1145,7 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
       'project-gamma': { mcpServers: { printer: { enabled: true, transport: { type: 'stdio', command: 'sample-printer-mcp', args: ['--port', '7125'], env: [] } } } },
     },
   };
-  const signIns: { step: string; server: string; threadId: string }[] = [];
+  const signIns: { step: string; server: string; threadId: string; projectId?: string }[] = [];
   // The agent finishes a sign-in on its own callback page, as when the browser is on its machine:
   // here 2 s after Threebot first checks, so a test (or a screenshot) sees both states.
   const finishedByAgent = new Set<string>();
@@ -1089,14 +1199,18 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
       if (tag === 'tools.list') return { value: { mcpServers: effective(payload?.projectId), skills: [] } };
       if (tag === 'mcpGateway.serverIcons') return { value: { icons: Object.fromEntries(Object.entries(MCP_GATEWAY_ICONS).filter(([name]) => settings.mcpServers[name])) } };
       if (tag === 'mcpGateway.servers') {
-        return { value: { enabled: true, servers: Object.entries(settings.mcpServers).sort(([a], [b]) => a.localeCompare(b)).map(([name, entry]) => ({
+        const projectId = typeof payload?.projectId === 'string' ? payload.projectId : undefined;
+        const source = projectId
+          ? Object.fromEntries(Object.entries(settings.projectSettingsOverrides[projectId]?.mcpServers ?? {}).filter(([, entry]) => Boolean(entry.transport)))
+          : settings.mcpServers;
+        return { value: { enabled: true, ...(projectId ? { projectId } : {}), servers: Object.entries(source).sort(([a], [b]) => a.localeCompare(b)).map(([name, entry]) => ({
           name, summary: entry.transport?.type === 'http' ? entry.transport.url : entry.transport?.command ?? '',
           ...(MCP_GATEWAY_ICONS[name] ? { icon: MCP_GATEWAY_ICONS[name] } : {}),
           ...(entry.transport?.type !== 'http' ? { unavailable: 'runs-locally', signIn: 'no-sign-in' } : entry.enabled === false ? { unavailable: 'turned-off', signIn: 'signed-out' } : { signIn: name === 'docs' ? 'signed-in' : 'signed-out' }),
         })) } };
       }
       if (tag === 'mcpGateway.signIn.start') {
-        signIns.push({ step: 'gateway-start', server: payload.server, threadId: '' });
+        signIns.push({ step: 'gateway-start', server: payload.server, threadId: '', ...(typeof payload.projectId === 'string' ? { projectId: payload.projectId } : {}) });
         return { value: { authorizationUrl: MCP_SIGN_IN_URL } };
       }
       if (tag === 'provider.mcpSignIn.start') {

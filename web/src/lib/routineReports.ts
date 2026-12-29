@@ -1,7 +1,7 @@
 // A routine that runs outside the Bot's chat leaves one line in that chat: the last run's report,
 // read from the conversation it ran in. It is never a model turn, so it cannot wake the Bot.
 import { threadClient, threadKey, threadTarget } from "./t3";
-import { routineHistory, threadMode } from "./routines";
+import { isRoutineRunning, reportedRoutineRunStatus, routineHistory, threadMode } from "./routineBasics";
 import { isLocalRoutineTask, routineOwner, routinePlace, type RoutineRecord } from "./routineAlerts";
 import { isSilentRoutinePass } from "../../../shared/routine-pass.mts";
 import type { Bot, ScheduledTask, ThreadShell, TurnItem } from "./types";
@@ -29,6 +29,7 @@ export function routineThreadKey(task: ScheduledTask, id = task.threadId) {
 }
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted", "rolled_back", "passed"]);
 
 const firstParagraph = (text: string) => {
   const first = text.trim().split(/\n{2,}/u)[0].replace(/\s+/gu, " ").trim();
@@ -67,7 +68,20 @@ export function ownConversationRoutines(bot: Bot, tasks: ScheduledTask[], thread
 
 /** What a report depends on: the task, its conversation's run state, and a new-thread run's target. */
 export function reportKey(task: ScheduledTask, thread: ThreadShell | undefined, threadId: string | null = task.threadId ?? null) {
-  return [task.environmentId ?? "", task.id, threadId ?? "", task.lastRunAt, task.runCount ?? 0, task.lastRunStatus, thread?.latestRunId ?? "", thread?.activityRunStatus ?? thread?.status ?? "", thread?.latestRunCompletedAt ?? "", thread?.pendingRuntimeRequest?.id ?? ""].join(":");
+  return [
+    task.environmentId ?? "",
+    task.id,
+    threadId ?? "",
+    task.lastRunAt,
+    task.runCount ?? 0,
+    reportedRoutineRunStatus(task) ?? "",
+    task.lastRunQueued === true ? "1" : "0",
+    task.lastRunInProgress === true ? "1" : "0",
+    thread?.latestRunId ?? "",
+    thread?.activityRunStatus ?? thread?.status ?? "",
+    thread?.latestRunCompletedAt ?? "",
+    thread?.pendingRuntimeRequest?.id ?? "",
+  ].join(":");
 }
 // Keyed by the run that produced it: a new run or its reply gets a new key, so the cache never serves a stale line.
 const reports = new Map<string, RoutineReport | null>();
@@ -92,7 +106,8 @@ const DISPATCH_SKEW_MS = 5_000;
 async function newThreadRun(task: ScheduledTask): Promise<{ threadId: string; runId: string; status: string } | null> {
   // The gateway history ledger covers this machine only. An equal task ID on a peer is unrelated.
   if (!isLocalRoutineTask(task) || threadMode(task) !== "new_thread" || (task.runCount ?? 0) <= 0 || !task.lastRunAt) return null;
-  const cacheKey = `${task.id}:${task.lastRunAt}`;
+  const reportedStatus = reportedRoutineRunStatus(task) ?? "";
+  const cacheKey = `${task.id}:${task.lastRunAt}:${reportedStatus}`;
   const cached = latestThreads.get(task.id);
   if (cached?.key === cacheKey) return cached.value;
   const controller = new AbortController();
@@ -107,7 +122,10 @@ async function newThreadRun(task: ScheduledTask): Promise<{ threadId: string; ru
     // miss: the next read must be able to pick up the new execution instead of keeping a null.
     if (!latest?.threadId) return null;
     const value = { threadId: latest.threadId, runId: latest.runId ?? "", status: latest.status };
-    latestThreads.set(task.id, { key: cacheKey, value });
+    // Don't pin an active history row once the task reports completion so retries can observe the terminal row.
+    if (isRoutineRunning(task) || !ACTIVE.has(latest.status)) {
+      latestThreads.set(task.id, { key: cacheKey, value });
+    }
     return value;
   } catch {
     return null;
@@ -131,7 +149,7 @@ export async function readRoutineReport(task: ScheduledTask, thread?: ThreadShel
       const reason = task.lastRunError?.trim();
       return remember(key, { ...base, at, threadId: null, state: "failed", summary: reason ? `The run failed: ${firstParagraph(reason)}` : "The run failed before it reached a conversation." });
     }
-    if (task.lastRunStatus === "running") return remember(key, { ...base, at, threadId: null, state: "running", summary: "Running in a new conversation." });
+    if (isRoutineRunning(task)) return remember(key, { ...base, at, threadId: null, state: "running", summary: "Running in a new conversation." });
     // A new-thread run whose conversation the bounded history could not find still leaves an
     // honest line: silence would claim nothing ran, and a guessed thread would open the wrong one.
     if (threadMode(task) === "new_thread") return remember(key, { ...base, at, threadId: null, state: "unavailable", summary: "A run was dispatched, but its conversation could not be found." });
@@ -157,13 +175,39 @@ export async function readRoutineReport(task: ScheduledTask, thread?: ThreadShel
   const currentMessage = currentRunId ? routineMessages.find((item) => item.runId === currentRunId) : undefined;
   const currentRun = currentRunId ? runRows.find((entry) => entry.id === currentRunId) : undefined;
   const currentAt = currentRun?.startedAt ?? currentRun?.requestedAt ?? task.lastRunAt ?? at;
-  if (thread?.pendingRuntimeRequest) {
-    if (!currentMessage) return null;
-    return remember(key, { ...base, at: currentAt, threadId: target, state: "waiting", summary: "Waiting for you in its conversation." });
+  const dispatchAt = task.lastRunAt ? Date.parse(task.lastRunAt) : NaN;
+  const runMatchesDispatch = (candidate: ProjectionRun | undefined) => {
+    if (!Number.isFinite(dispatchAt)) return true;
+    const started = Date.parse(candidate?.startedAt ?? candidate?.requestedAt ?? "");
+    return Number.isFinite(started) && started >= dispatchAt - DISPATCH_SKEW_MS;
+  };
+  const taskRunning = isRoutineRunning(task);
+  const reportedStatus = reportedRoutineRunStatus(task);
+  const taskTerminal = reportedStatus === "succeeded" || reportedStatus === "failed";
+  const currentRunTerminal = typeof currentRun?.status === "string" && TERMINAL.has(currentRun.status);
+  // A fresh projection proving this run is already terminal beats a lagging shell's running status
+  // or blocking approval request (non-blocking post-run cards still remain waiting).
+  if (thread?.pendingRuntimeRequest && (!currentRunTerminal || thread.pendingRuntimeRequest.blocking === false)) {
+    if (currentMessage && (!taskRunning || runMatchesDispatch(currentRun))) {
+      const report = { ...base, at: currentAt, threadId: target, state: "waiting" as const, summary: "Waiting for you in its conversation." };
+      // A blocking approval cannot outlive a completed routine run: when the task is already terminal
+      // and the projection still lags behind, leave it uncached so Chat's bounded retry can settle it.
+      if (taskTerminal && thread.pendingRuntimeRequest.blocking !== false) return report;
+      return remember(key, report);
+    }
+    if (!taskRunning) return null;
   }
-  if (ACTIVE.has(thread?.activityRunStatus ?? thread?.status ?? "")) {
-    if (!currentMessage) return null;
-    return remember(key, { ...base, at: currentAt, threadId: target, state: "running", summary: "Running now, in its conversation." });
+  if (ACTIVE.has(thread?.activityRunStatus ?? thread?.status ?? "") && !currentRunTerminal) {
+    if (currentMessage) {
+      const report = { ...base, at: currentAt, threadId: target, state: "running" as const, summary: "Running now, in its conversation." };
+      // Only cache a running report while the task itself still reports running; otherwise let retries observe completion.
+      return taskRunning ? remember(key, report) : report;
+    }
+    if (!taskRunning) return null;
+  }
+  // While the task reports running, never fall through to a previous turn's terminal failure or completion.
+  if (taskRunning) {
+    return remember(key, { ...base, at: currentMessage && runMatchesDispatch(currentRun) ? currentAt : at, threadId: target, state: "running", summary: "Running now, in its conversation." });
   }
   // A terminal manual run does not erase the routine's last own result; without run rows there is
   // no honest way to order several routine messages, so the result stays unavailable.
@@ -185,7 +229,8 @@ export async function readRoutineReport(task: ScheduledTask, thread?: ThreadShel
   if (status === "cancelled" || status === "interrupted" || status === "rolled_back") {
     return remember(key, { ...base, at: runAt, threadId: target, state: "stopped", summary: "The run was stopped before it could report." });
   }
-  if (ACTIVE.has(status)) return remember(key, { ...base, at: runAt, threadId: target, state: "running", summary: "Running now, in its conversation." });
+  // Task reports no longer running, so an active projection row is lagging behind completion: don't cache as final.
+  if (ACTIVE.has(status)) return { ...base, at: runAt, threadId: target, state: "running", summary: "Running now, in its conversation." };
   // History can already carry the pass when this projection cannot show the reply; the line is
   // still an honest quiet pass, not a missing result.
   if (status === "passed") return remember(key, { ...base, at: runAt, threadId: target, state: "passed", summary: "Nothing to report." });

@@ -123,6 +123,18 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 footer a:hover { color: var(--fg); }
 footer span { max-width: 620px; }
 
+/* The header's "Quick install" pill: a link to this page's #install section ("Install" alone on small phones). */
+.nav .qi { margin-right: 4px; white-space: nowrap; }
+.qi-short { display: none; }
+@media (max-width: 960px) {
+  .qi-long { display: none; }
+  .qi-short { display: inline; }
+}
+/* Tablets: the comparison links make room for Quick install (phones scroll them in their own row). */
+@media (min-width: 761px) and (max-width: 960px) {
+  .nav .links a.opt { display: none; }
+}
+
 @media (max-width: 760px) {
   body { font-size: 16px; }
   html { scroll-padding-top: 116px; }

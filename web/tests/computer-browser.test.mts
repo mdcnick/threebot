@@ -17,12 +17,13 @@ globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const sockets = [];
 class Socket {
-  static OPEN = 1; readyState = 1; messages = [];
+  static OPEN = 1; static CLOSED = 3; readyState = 1; messages = [];
   url: string;
+  onclose?: (event: { code: number }) => void;
   onmessage?: (event: { data: string }) => void;
   constructor(url: string) { this.url = url; sockets.push(this); }
   send(value) { this.messages.push(JSON.parse(value)); }
-  close() { this.readyState = 3; }
+  close() { if (this.readyState === 3) return; this.readyState = 3; queueMicrotask(() => this.onclose?.({ code: 1000 })); }
   receive(value) { this.onmessage?.({ data: JSON.stringify(value) }); }
 }
 globalThis.WebSocket = Socket as unknown as typeof WebSocket;
@@ -141,6 +142,11 @@ test('unknown/native runtimes remain unautomatable and scoped URLs preserve the 
   const url = new URL(api.browserStreamUrl('environment:other-machine:remote-thread', 'tab/with space', false));
   assert.equal(url.pathname, '/t3/environments/other-machine/api/preview-stream/ws');
   assert.equal(url.searchParams.get('threadId'), 'remote-thread'); assert.equal(url.searchParams.get('tabId'), 'tab/with space'); assert.equal(url.searchParams.get('interactive'), 'false');
+  assert.equal(url.searchParams.get('maxWidth'), '1600'); assert.equal(url.searchParams.get('maxHeight'), '1000');
+  assert.equal(url.searchParams.get('quality'), null, 'quality is omitted so T3 chooses its server default');
+  const hd = new URL(api.browserStreamUrl('thread', 'tab', true, { maxWidth: 2560, maxHeight: 1600 }));
+  assert.equal(hd.searchParams.get('maxWidth'), '2560'); assert.equal(hd.searchParams.get('maxHeight'), '1600');
+  assert.equal(hd.searchParams.get('quality'), null);
 });
 
 const deviceState = () => ({ revision: 2, hostStatus: 'ready', hosts: [{ id: 'local', label: 'This machine', kind: 'local' }], simlockHosts: [{ id: 'cloud', label: 'Cloud device', kind: 'simlock' }], devices: [{ hostId: 'cloud', id: 'phone/a', name: 'Lab phone' }, { hostId: 'local', id: 'private', name: 'Other phone' }], sessions: [{ threadId: 'remote-thread', hostId: 'cloud', deviceId: 'phone/a', platform: 'android' }, { threadId: 'another-bot', hostId: 'local', deviceId: 'private', platform: 'ios' }] });
@@ -171,7 +177,13 @@ test('overlay watching, profile-aware takeover, tab switch and return without he
   await settle(() => socket.receive({ type: 'control', controller: 'unclaimed', canOperate: false }));
   const button = text => [...host.querySelectorAll('button')].find(button => button.textContent === text);
   assert.equal(button('Take control').disabled, false); // Read-only viewer is not a token capability probe.
+  const create = URL.createObjectURL; URL.createObjectURL = () => 'blob:overlay-frame';
+  cleanup.push(() => { URL.createObjectURL = create; });
+  await settle(() => socket.onmessage({ data: new Blob(['frame'], { type: 'image/jpeg' }) }));
+  const image = host.querySelector('img'); await settle(() => image.onload(new window.Event('load')));
   await settle(() => button('Take control').click()); socket = sockets.at(-1);
+  assert.equal(host.querySelector('img'), image, 'taking control keeps the screen and its last frame');
+  assert.ok(!image.className.includes('opacity-0'));
   await settle(() => socket.receive({ type: 'control', controller: 'agent', canOperate: true }));
   assert.deepEqual(socket.messages, [{ type: 'takeControl' }]); assert.match(host.textContent, /Requesting control/);
   await settle(() => socket.receive({ type: 'control', controller: 'you', canOperate: true }));
@@ -179,6 +191,7 @@ test('overlay watching, profile-aware takeover, tab switch and return without he
   await settle(() => button('Hand back').click());
   assert.equal(socket.messages.at(-1).type, 'releaseControl'); assert.equal(socket.readyState, 3);
   assert.equal(new URL(sockets.at(-1).url).searchParams.get('interactive'), 'false');
+  assert.equal(host.querySelector('img'), image, 'handing back keeps the screen'); assert.ok(!image.className.includes('opacity-0'));
   await settle(() => button('Take control').click()); socket = sockets.at(-1);
   await settle(() => socket.receive({ type: 'control', controller: 'you', canOperate: true }));
   await settle(() => { const select = host.querySelector('select'); select.value = 'tab'; select.dispatchEvent(new window.Event('change', { bubbles: true })); });
@@ -210,4 +223,12 @@ test('open and close target the requested thread and retain its explicit profile
     t3.call = async () => session('wrong', { threadId: 'other' });
     await assert.rejects(api.openBrowser('thread'), /did not open a server browser/);
   } finally { t3.call = original; }
+});
+
+test('the tab keeps T3’s page zoom, 1 when it is missing or not a usable factor', () => {
+  const zoomOf = (extra: Record<string, unknown>) => api.parseBrowserTab(session('tab', extra)).zoomFactor;
+  assert.equal(zoomOf({ zoomFactor: 1.25 }), 1.25);
+  assert.equal(zoomOf({ zoomFactor: 0.8 }), 0.8);
+  assert.equal(zoomOf({}), 1);
+  for (const zoomFactor of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '1.25', null]) assert.equal(zoomOf({ zoomFactor }), 1);
 });

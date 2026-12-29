@@ -210,3 +210,28 @@ test("legacy messages drain, and current entries keep their original effort and 
   assert.equal(commands[1].freshContext, true);
   assert.equal(saved.size, 0);
 });
+
+test("a conversation whose account is used up goes out on the backup model; a live one keeps its model", async () => {
+  const codex = { instanceId: "codex", model: "gpt-6.1-sol" };
+  const claude = { instanceId: "claude", model: "claude-opus-5-5" };
+  const usage = (usedPercent: number) => ({ windows: [{ id: "weekly", label: "Weekly", usedPercent, resetsAt: "2099-01-01T00:00:00Z" }] });
+  const provider = (instanceId: string, usedPercent: number) => ({ instanceId, driver: instanceId, displayName: instanceId, enabled: true, status: "ready", models: [], usageLimits: usage(usedPercent) });
+  // The switch says so in a toast, which only needs timers here.
+  globalThis.window ??= { setTimeout, clearTimeout } as Partial<typeof globalThis.window> as typeof globalThis.window;
+  useApp.setState({ threads: { main: { id: "main", modelSelection: codex } }, fallbackModel: claude, allProviders: [provider("codex", 100), provider("claude", 10)], providers: [] });
+  let dispatch = captureDispatch();
+  await sendMessage("roka", "Still there?");
+  assert.deepEqual(dispatch.mock.calls[0].arguments[0].modelSelection, claude);
+
+  mock.restoreAll();
+  useApp.setState({ allProviders: [provider("codex", 40), provider("claude", 10)] });
+  dispatch = captureDispatch();
+  await sendMessage("roka", "And now?");
+  assert.equal("modelSelection" in dispatch.mock.calls[0].arguments[0], false);
+
+  mock.restoreAll();
+  useApp.setState({ allProviders: [provider("codex", 100), provider("claude", 100)] });
+  dispatch = captureDispatch();
+  await sendMessage("roka", "Both out?");
+  assert.equal("modelSelection" in dispatch.mock.calls[0].arguments[0], false, "a used-up backup is no better");
+});

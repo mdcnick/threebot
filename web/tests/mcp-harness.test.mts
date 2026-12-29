@@ -206,3 +206,242 @@ test('the pane offers servers to Bots and warns about Pi only where it can confi
   assert.ok(text().includes('Available to Bots on NAS'));
   assert.equal(text().includes(PI_PANE_NOTE), false, 'that machine\'s providers are not this one\'s to read');
 });
+
+const PROJECT_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+async function clickNode(target: Element | undefined | null) {
+  assert.ok(target, 'expected clickable target');
+  await act(async () => { target!.dispatchEvent(new window.MouseEvent('click', { bubbles: true })); });
+  await settle();
+}
+async function typeInto(input: HTMLInputElement | null, value: string) {
+  assert.ok(input, 'expected input element');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input!.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  await settle();
+}
+
+test('BotMcpSection loads per-project Labs MCP Gateway status, icon, and sign-in/sign-out for own HTTP servers', async () => {
+  let workSignedIn = false;
+  const requests: { method: string; url: string; body?: any }[] = [];
+  lists.local = {
+    supported: true,
+    servers: { docs: http('https://docs.test/mcp') },
+    projects: { p1: { work: http('https://work.test/mcp') } },
+    icons: {},
+    gateway: { supported: true, enabled: true, servers: [{ name: 'docs', signIn: 'signed-out' }] },
+  };
+  useApp.setState({ providers: [provider('codex-1', 'codex')], bots: { alpha: bot({ model: { instanceId: 'codex-1', model: 'm' } }) } });
+  globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const url = new URL(String(input), 'http://mcp-harness.test');
+    const method = (init.method ?? 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    requests.push({ method, url: `${url.pathname}${url.search}`, body });
+    if (url.pathname === '/api/mcp' && method === 'GET') return json(lists.local);
+    if (url.pathname === '/api/mcp/icons' && method === 'GET') return json({ icons: {} });
+    if (/^\/api\/mcp\/projects\/[^/]+\/effective$/u.test(url.pathname) && method === 'GET') return json({ servers: [] });
+    if (url.pathname === '/api/mcp/gateway' && url.searchParams.get('projectId') === 'p1') {
+      return json({
+        supported: true,
+        enabled: true,
+        projectId: 'p1',
+        // Include global `docs` in the mock to prove global rows still never get per-project gateway actions or icons.
+        servers: [
+          { name: 'docs', signIn: 'signed-out', icon: PROJECT_PNG },
+          { name: 'work', signIn: workSignedIn ? 'signed-in' : 'signed-out', icon: PROJECT_PNG },
+        ],
+      });
+    }
+    if (url.pathname === '/api/mcp/gateway/start' && method === 'POST') return json({ authorizationUrl: 'https://idp.test/authorize', signedInAt: null });
+    if (url.pathname === '/api/mcp/gateway/complete' && method === 'POST') { workSignedIn = true; return json({ signedInAt: '2026-12-16T00:00:00Z' }); }
+    if (url.pathname === '/api/mcp/gateway/sign-out' && method === 'POST') { workSignedIn = false; return json({ signedOut: true }); }
+    throw new Error(`unexpected ${method} ${url.pathname}${url.search}`);
+  }) as typeof fetch;
+
+  await render(h(BotMcpSection, { bot: bot({ model: { instanceId: 'codex-1', model: 'm' } }) }));
+
+  // Global row has no per-project gateway button; Bot's own HTTP row has Sign in and per-project icon.
+  assert.equal(host.querySelector('[aria-label="Sign in to docs"]'), null, 'global server row stays managed in Settings -> Apps');
+  const signInBtn = host.querySelector('[aria-label="Sign in to work"]');
+  assert.ok(signInBtn, 'Bot own HTTP server shows Sign in button');
+  const imgs = [...host.querySelectorAll<HTMLImageElement>('img')];
+  assert.equal(imgs.filter((img) => img.getAttribute('src') === PROJECT_PNG).length, 1, 'per-project icon applies only to Bot own server, not global rows');
+
+  // Sign in flow forwards projectId on start and complete.
+  await clickNode(signInBtn);
+  assert.deepEqual(requests.find((r) => r.url === '/api/mcp/gateway/start'), { method: 'POST', url: '/api/mcp/gateway/start', body: { name: 'work', projectId: 'p1' } });
+  const pasteBtn = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('Paste'));
+  assert.ok(pasteBtn, 'non-touch devices show the Paste callback link');
+  await clickNode(pasteBtn);
+  const cbInput = document.querySelector<HTMLInputElement>('input[placeholder*="callback"]');
+  await typeInto(cbInput, 'http://localhost:4100/callback?code=ok');
+  const finishBtn = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('Finish sign-in'));
+  await clickNode(finishBtn);
+  assert.deepEqual(requests.find((r) => r.url === '/api/mcp/gateway/complete'), {
+    method: 'POST',
+    url: '/api/mcp/gateway/complete',
+    body: { name: 'work', callbackUrl: 'http://localhost:4100/callback?code=ok', projectId: 'p1' },
+  });
+  const signOutBtn = host.querySelector('[aria-label="Sign out of work"]');
+  assert.ok(signOutBtn, 'row transitions to Sign out after completing per-project sign-in');
+
+  // Sign out flow forwards projectId and waits for the per-project gateway refresh before clearing busy.
+  await clickNode(signOutBtn);
+  assert.deepEqual(requests.find((r) => r.url === '/api/mcp/gateway/sign-out'), { method: 'POST', url: '/api/mcp/gateway/sign-out', body: { name: 'work', projectId: 'p1' } });
+  assert.ok(host.querySelector('[aria-label="Sign in to work"]'), 'row transitions back to Sign in after sign-out');
+});
+
+test('BotMcpSection refreshes per-project gateway after saving a new Bot-only HTTP server so the user can sign in', async () => {
+  const requests: { method: string; url: string; body?: any }[] = [];
+  lists.local = {
+    supported: true,
+    servers: {},
+    projects: {},
+    icons: {},
+    gateway: { supported: true, enabled: true, servers: [] },
+  };
+  useApp.setState({ providers: [provider('codex-1', 'codex')], bots: { alpha: bot({ model: { instanceId: 'codex-1', model: 'm' } }) } });
+  globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const url = new URL(String(input), 'http://mcp-harness.test');
+    const method = (init.method ?? 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    requests.push({ method, url: `${url.pathname}${url.search}`, body });
+    if (url.pathname === '/api/mcp' && method === 'GET') return json(lists.local);
+    if (url.pathname === '/api/mcp/icons' && method === 'GET') return json({ icons: {} });
+    if (/^\/api\/mcp\/projects\/[^/]+\/effective$/u.test(url.pathname) && method === 'GET') return json({ servers: [] });
+    if (url.pathname === '/api/mcp/verify' && method === 'POST') {
+      return json({ supported: true, skipped: false, status: 'auth-required', transport: 'http', toolCount: 0, message: 'Needs OAuth sign-in.' });
+    }
+    if (url.pathname === '/api/mcp/projects/p1/servers/work' && method === 'PUT') {
+      lists.local = { ...lists.local, projects: { p1: { work: http(body.url) } } };
+      return json({ servers: lists.local.projects.p1 });
+    }
+    if (url.pathname === '/api/mcp/gateway' && url.searchParams.get('projectId') === 'p1') {
+      return json({
+        supported: true,
+        enabled: true,
+        projectId: 'p1',
+        servers: lists.local.projects.p1?.work ? [{ name: 'work', signIn: 'signed-out', icon: PROJECT_PNG }] : [],
+      });
+    }
+    if (url.pathname === '/api/mcp/gateway/start' && method === 'POST') return json({ authorizationUrl: 'https://idp.test/authorize', signedInAt: null });
+    throw new Error(`unexpected ${method} ${url.pathname}${url.search}`);
+  }) as typeof fetch;
+
+  await render(h(BotMcpSection, { bot: bot({ model: { instanceId: 'codex-1', model: 'm' } }) }));
+  assert.equal(requests.some((r) => r.url.startsWith('/api/mcp/gateway')), false, 'no per-project gateway fetch before Bot has an own HTTP server');
+  await clickNode(host.querySelector('[aria-label="Add a custom MCP server for Alpha"]'));
+  await typeInto(document.querySelector<HTMLInputElement>('input[placeholder="work-docs"]'), 'work');
+  await typeInto(document.querySelector<HTMLInputElement>('input[placeholder="https://example.com/mcp"]'), 'https://work.test/mcp');
+  await clickNode([...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Verify & save'));
+  await clickNode([...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Save anyway'));
+
+  const signInBtn = host.querySelector('[aria-label="Sign in to work"]');
+  assert.ok(signInBtn, 'newly saved Bot-only HTTP server immediately offers per-project Sign in');
+  assert.ok([...host.querySelectorAll<HTMLImageElement>('img')].some((img) => img.getAttribute('src') === PROJECT_PNG));
+  await clickNode(signInBtn);
+  assert.deepEqual(requests.find((r) => r.url === '/api/mcp/gateway/start'), { method: 'POST', url: '/api/mcp/gateway/start', body: { name: 'work', projectId: 'p1' } });
+});
+
+test('BotMcpSection falls back quietly when T3 omits or mismatches projectId, or when gateway is unsupported', async () => {
+  let gatewayResponse: unknown = { supported: true, enabled: true, servers: [{ name: 'work', signIn: 'signed-out' }] };
+  let gatewayFetches = 0;
+  lists.local = {
+    supported: true,
+    servers: {},
+    projects: { p1: { work: http('https://work.test/mcp') } },
+    icons: {},
+    gateway: { supported: true, enabled: true, servers: [{ name: 'work', signIn: 'signed-out' }] },
+  };
+  useApp.setState({ providers: [provider('codex-1', 'codex')], bots: { alpha: bot({ model: { instanceId: 'codex-1', model: 'm' } }) }, toast: null });
+  globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const url = new URL(String(input), 'http://mcp-harness.test');
+    const method = (init.method ?? 'GET').toUpperCase();
+    if (url.pathname === '/api/mcp' && method === 'GET') return json(lists.local);
+    if (url.pathname === '/api/mcp/icons' && method === 'GET') return json({ icons: {} });
+    if (/^\/api\/mcp\/projects\/[^/]+\/effective$/u.test(url.pathname) && method === 'GET') return json({ servers: [] });
+    if (url.pathname === '/api/mcp/gateway') { gatewayFetches++; return json(gatewayResponse); }
+    throw new Error(`unexpected ${method} ${url.pathname}${url.search}`);
+  }) as typeof fetch;
+
+  // Omitted projectId -> quiet fallback.
+  await render(h(BotMcpSection, { bot: bot({ model: { instanceId: 'codex-1', model: 'm' } }) }));
+  assert.equal(host.querySelector('[aria-label="Sign in to work"]'), null, 'must not show rows when projectId is omitted');
+  assert.equal(host.querySelector('[aria-label="Sign out of work"]'), null);
+  assert.equal(useApp.getState().toast, null, 'no error toast on omitted projectId');
+
+  // Mismatched projectId -> quiet fallback.
+  gatewayResponse = { supported: true, enabled: true, projectId: 'p-other', servers: [{ name: 'work', signIn: 'signed-out' }] };
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await render(h(BotMcpSection, { bot: bot({ model: { instanceId: 'codex-1', model: 'm' } }) }));
+  assert.equal(host.querySelector('[aria-label="Sign in to work"]'), null, 'must not show rows when echoed projectId mismatches');
+  assert.equal(useApp.getState().toast, null, 'no error toast on mismatched projectId');
+
+  // Unsupported global gateway -> no per-project gateway request at all.
+  gatewayFetches = 0;
+  lists.local = { supported: true, servers: {}, projects: { p1: { work: http('https://work.test/mcp') } }, icons: {}, gateway: { supported: false, servers: [] } };
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await render(h(BotMcpSection, { bot: bot({ model: { instanceId: 'codex-1', model: 'm' } }) }));
+  assert.equal(gatewayFetches, 0, 'no ?projectId= fetch when gateway is unsupported');
+});
+
+test('switching Bots while sign-in is open or per-project gateway is pending never leaks state or starts for the wrong project', async () => {
+  const starts: any[] = [];
+  const p1Pending = Promise.withResolvers<Response>();
+  lists.local = {
+    supported: true,
+    servers: {},
+    projects: {
+      p1: { work: http('https://work.test/mcp') },
+      p2: { other: http('https://other.test/mcp') },
+    },
+    icons: {},
+    gateway: { supported: true, enabled: true, servers: [] },
+  };
+  let p1Delay = false;
+  const bot1 = bot({ slug: 'alpha', name: 'Alpha', projectId: 'p1', model: { instanceId: 'codex-1', model: 'm' } });
+  const bot2 = bot({ slug: 'beta', name: 'Beta', projectId: 'p2', model: { instanceId: 'codex-1', model: 'm' } });
+  useApp.setState({ providers: [provider('codex-1', 'codex')], bots: { alpha: bot1, beta: bot2 } });
+  globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const url = new URL(String(input), 'http://mcp-harness.test');
+    const method = (init.method ?? 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    if (url.pathname === '/api/mcp' && method === 'GET') return json(lists.local);
+    if (url.pathname === '/api/mcp/icons' && method === 'GET') return json({ icons: {} });
+    if (/^\/api\/mcp\/projects\/[^/]+\/effective$/u.test(url.pathname) && method === 'GET') return json({ servers: [] });
+    if (url.pathname === '/api/mcp/gateway' && url.searchParams.get('projectId') === 'p1') {
+      if (p1Delay) return p1Pending.promise;
+      return json({ supported: true, enabled: true, projectId: 'p1', servers: [{ name: 'work', signIn: 'signed-out' }] });
+    }
+    if (url.pathname === '/api/mcp/gateway' && url.searchParams.get('projectId') === 'p2') {
+      return json({ supported: true, enabled: true, projectId: 'p2', servers: [{ name: 'other', signIn: 'signed-in' }] });
+    }
+    if (url.pathname === '/api/mcp/gateway/start' && method === 'POST') {
+      starts.push(body);
+      return json({ authorizationUrl: 'https://idp.test/authorize', signedInAt: null });
+    }
+    throw new Error(`unexpected ${method} ${url.pathname}${url.search}`);
+  }) as typeof fetch;
+
+  await render(h(BotMcpSection, { bot: bot1 }));
+  await clickNode(host.querySelector('[aria-label="Sign in to work"]'));
+  assert.deepEqual(starts, [{ name: 'work', projectId: 'p1' }]);
+
+  // Switch Bot while sign-in dialog for p1 is open: dialog closes immediately without starting for p2.
+  await render(h(BotMcpSection, { bot: bot2 }));
+  assert.deepEqual(starts, [{ name: 'work', projectId: 'p1' }], 'switching Bots must never trigger gateway/start for the old server under the new project');
+  assert.equal(document.querySelector('[data-bot-modal]'), null, 'old sign-in dialog unmounts immediately on Bot switch');
+  assert.ok(host.querySelector('[aria-label="Sign out of other"]'), 'new Bot shows its own per-project gateway state');
+
+  // Switch back to p1 with a slow response, then switch to p2 before p1 resolves: stale p1 answer is ignored.
+  p1Delay = true;
+  await act(async () => root.render(h(BotMcpSection, { bot: bot1 })));
+  await act(async () => root.render(h(BotMcpSection, { bot: bot2 })));
+  p1Pending.resolve(json({ supported: true, enabled: true, projectId: 'p1', servers: [{ name: 'other', signIn: 'signed-out' }] }));
+  await settle();
+  assert.ok(host.querySelector('[aria-label="Sign out of other"]'), 'stale p1 response never overwrites p2 state');
+});

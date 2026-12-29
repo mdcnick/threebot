@@ -1,0 +1,58 @@
+# Threebot + T3 Code on a Linux VPS with Docker. From the repository root:
+#
+#   export THREEBOT_PASSWORD='a long passphrase'      # the password the app asks for
+#   docker compose -f deploy/docker/docker-compose.yml up -d --build
+#   docker compose -f deploy/docker/docker-compose.yml logs -f
+#
+# Then install an AI tool inside the container (it lands in the volume) and sign in; sign-in links
+# open on any device:
+#   docker compose -f deploy/docker/docker-compose.yml exec threebot npm install -g @anthropic-ai/claude-code
+#   docker compose -f deploy/docker/docker-compose.yml exec threebot claude auth login
+#
+# The app is published on the host's loopback only (127.0.0.1:3780). Reach it with
+#   ssh -L 3780:127.0.0.1:3780 you@your-server        (then open http://127.0.0.1:3780)
+# or put Caddy or nginx in front for HTTPS: see deploy/reverse-proxy/.
+name: threebot
+
+services:
+  threebot:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: threebot:local
+    restart: unless-stopped
+    init: false            # the image already runs tini as PID 1
+    environment:
+      # Required: inside the container Threebot listens on 0.0.0.0, so it must not run without a password.
+      BOT_PASSWORD: ${THREEBOT_PASSWORD:?Set THREEBOT_PASSWORD to the password the app should ask for}
+      # Your public address, if a reverse proxy serves one: makes the links Bots share absolute.
+      # APP_URL: https://threebot.example.com
+      # Extra origins allowed to open WebSockets and make changes (comma-separated), for unusual proxies.
+      # ALLOWED_ORIGINS: https://threebot.example.com
+      # Only if T3 Code runs on the host instead of in this container: the exact addresses (no ranges), as
+      # this container sees them, that may call the Bots' tool server, such as the Docker bridge gateway.
+      # Everything that reaches the published port through the bridge can share that address, so keep the
+      # port on loopback. Each call still needs a Bot's own token, and requests with proxy headers are refused.
+      # THREEBOT_BOT_MCP_ALLOWED_IPS: 172.18.0.1
+    ports:
+      # Loopback only. Never publish 3780 on 0.0.0.0: put a reverse proxy with HTTPS in front instead.
+      - "127.0.0.1:3780:3780"
+    volumes:
+      # Threebot's data (~/.threebot), T3 Code and its state (~/.t3) and the AI tools' sign-ins.
+      - threebot-home:/home/threebot
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 4096
+    # On a 2–4 GiB VPS, cap the container so a runaway Bot build can't take the host down with it,
+    # and give the host some swap (see docs/self-hosting.md).
+    # mem_limit: 3g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  threebot-home:

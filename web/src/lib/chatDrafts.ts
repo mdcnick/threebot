@@ -1,4 +1,4 @@
-import { answerQuestion, requestNotificationPermission, sendMessage, toast, useApp, type Attachment } from "../store";
+import { answerQuestion, requestNotificationPermission, sendMessage, toast, useApp, type Attachment, type ThreadData } from "../store";
 import { botMainThreadKey } from "./botThreads";
 import { threadTarget, uuid } from "./t3";
 import { parseReply, readReplyQuote, withReply, type ReplyQuote } from "./reply";
@@ -63,6 +63,13 @@ class ChatDraft {
   }
 
   getSnapshot = () => this.snapshot;
+  matchesThread(threadId: string) {
+    return this.threadId === threadId;
+  }
+  hasContent() {
+    const { text, attachments, failed, sending, replyTo } = this.snapshot;
+    return Boolean(text.trim() || attachments.length || failed.length || sending || this.inFlight || replyTo);
+  }
   takeInterruptedUploads() {
     const count = this.interrupted;
     if (count) {
@@ -127,34 +134,55 @@ class ChatDraft {
   retryAttachment = (id: string) => this.transfers.retry(id);
   addFiles = (files: FileList | File[]) => this.transfers.addFiles(files);
 
-  private submitQuestion(text: string) {
+  private pendingQuestionTarget(data: ThreadData | undefined) {
     const threadId = this.threadId;
-    if (!threadId) return false;
-    const data = useApp.getState().threadData[threadId];
-    if (!data || data.stale) return false;
+    if (!threadId || !data || data.stale) return null;
 
-    const pending = Object.values(data.items).flatMap((item) => {
+    const items = Object.values(data.items);
+    if (!items.some((item) => item.type === "user_input_request")) return null;
+    const claimed = new Set(items.flatMap((item) =>
+      typeof item.requestId === "string" && item.requestId && data.requests[item.requestId] ? [item.requestId] : [],
+    ));
+    const pending = items.flatMap((item) => {
       if (item.type !== "user_input_request") return [];
-      const request = findRequest(data.requests, item.requestId);
+      const request = findRequest(data.requests, item.requestId, { item, claimed });
       return requestStatus(item, request) === "pending" ? [{ item, request }] : [];
     });
-    if (pending.length !== 1) return false;
+    if (pending.length !== 1) return null;
 
     const [{ item, request }] = pending;
     const requestId: unknown = item.requestId;
     const questions = requestQuestions(item.questions);
-    if (questions.length !== 1 || typeof requestId !== "string" || !requestId) return false;
+    if (questions.length !== 1 || typeof requestId !== "string" || !requestId) return null;
     const [question] = questions;
+    if (!question.allowCustomAnswer) return null;
+    const owner = questionDraft({ threadId, requestId, itemId: item.id }, questions);
+    return { item, request, requestId, questions, question, owner };
+  }
+
+  pendingQuestion(data: ThreadData | undefined) {
+    const pending = this.pendingQuestionTarget(data);
+    return pending?.owner.editable ? pending : false;
+  }
+
+  pendingQuestionDraft(data: ThreadData | undefined) {
+    return this.pendingQuestionTarget(data)?.owner ?? null;
+  }
+
+  private submitQuestion(text: string) {
+    const threadId = this.threadId;
+    if (!threadId) return false;
+    const pending = this.pendingQuestion(useApp.getState().threadData[threadId]);
+    if (!pending) return false;
+    const { request, requestId, question, owner } = pending;
     const answer = customQuestionAnswer(question, text);
     if (answer === null) return false;
-
-    const owner = questionDraft({ threadId, requestId, itemId: item.id }, questions);
-    if (!owner.editable) return true;
 
     const revision = this.revision;
     requestNotificationPermission();
     this.update({ sending: true });
-    void owner.send(() => answerQuestion(threadId, request?.id ?? requestId, { [question.id]: answer })).then((sent) => {
+    const answers = { [question.id]: answer };
+    void owner.send(() => answerQuestion(threadId, request?.id ?? requestId, answers), { answers }).then((sent) => {
       const clear = sent && revision === this.revision;
       this.update(clear ? { text: "", sending: false } : { sending: false }, clear);
     });
@@ -249,4 +277,43 @@ export function chatDraft(bot: Pick<Bot, "slug" | "mainThreadId">, threadId: str
 export function appendPrompt(bot: Bot, prompt: string, threadId = botMainThreadKey(bot)) {
   const draft = chatDraft(bot, threadId);
   draft.setText([draft.getSnapshot().text, prompt].filter(Boolean).join("\n\n"));
+}
+
+const DRAFT_STATE_PREFIX = "bot.draft.state.";
+
+function persistedStateMatchesThread(storageKey: string, threadId: string): boolean {
+  if (!storageKey.startsWith(DRAFT_STATE_PREFIX)) return false;
+  try {
+    const parsed: unknown = JSON.parse(storageKey.slice(DRAFT_STATE_PREFIX.length));
+    return Array.isArray(parsed) && parsed.length === 2 && parsed[1] === threadId;
+  } catch {
+    return false;
+  }
+}
+
+function hasPersistedMetadataDraft(metadataKey: string): boolean {
+  const saved = readMetadata(metadataKey);
+  return Boolean(saved.attachments.length || saved.failed.length || saved.interrupted > 0 || saved.replyTo);
+}
+
+/** Whether a thread currently has an unsent local composer draft (in memory or persisted text/attachments/state). */
+export function hasLocalDraft(threadId: string): boolean {
+  for (const draft of drafts.values()) {
+    if (draft.matchesThread(threadId) && draft.hasContent()) return true;
+  }
+  try {
+    if ((localStorage.getItem(`bot.draft.${threadId}`) ?? "").trim()) return true;
+    if (typeof localStorage.length === "number" && typeof localStorage.key === "function") {
+      for (let index = 0; index < localStorage.length; index++) {
+        const key = localStorage.key(index);
+        if (key && persistedStateMatchesThread(key, threadId) && hasPersistedMetadataDraft(key)) return true;
+      }
+    } else {
+      const state = useApp.getState();
+      for (const slug of new Set([...Object.keys(state.bots), ...Object.keys(state.historicalBots)])) {
+        if (hasPersistedMetadataDraft(`${DRAFT_STATE_PREFIX}${JSON.stringify([slug, threadId])}`)) return true;
+      }
+    }
+  } catch { /* Storage may be unavailable. */ }
+  return false;
 }

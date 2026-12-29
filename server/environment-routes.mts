@@ -3,9 +3,13 @@
 // Machines paired in Settings → Machines are written to a second file in the same form; the first
 // file that names an environment wins, so the hand-written one overrides.
 import { readFile, lstat } from 'node:fs/promises';
+import type { Agent } from 'node:http';
 
-/** Where a request goes, and the bearer it carries there. */
-export type EnvironmentTarget = { baseUrl: string; token: string };
+/**
+ * Where a request goes, and the bearer it carries there. `agent`, when set, is how the `ws` proxies must
+ * connect (a profile gateway's own T3 Code: see verified-t3-connection.mts).
+ */
+export type EnvironmentTarget = { baseUrl: string; token: string; agent?: Agent };
 export type EnvironmentFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 const failure = (message: string, status = 403) => Object.assign(new Error(message), { status });

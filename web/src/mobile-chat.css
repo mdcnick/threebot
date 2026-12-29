@@ -95,27 +95,11 @@
     flex-shrink: 0;
   }
 
-  .chat-composer .composer-model {
-    max-inline-size: 45%;
-  }
-
-  .chat-composer .composer-model > button {
-    min-inline-size: 0;
-    flex-shrink: 1;
-    overflow: hidden;
-  }
-
-  .chat-composer .composer-model > button > span {
-    min-inline-size: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   .chat-pending-attachment > button {
     display: grid;
   }
 
-  .chat-attachment-menu > button {
+  .chat-attachment-menu > :is(button, label) {
     min-block-size: 44px;
   }
 }
@@ -125,9 +109,26 @@
   border: 1px solid var(--border-strong); border-radius: 999px;
   font-size: 13px; line-height: 18px; white-space: nowrap; text-overflow: ellipsis; color: var(--fg-muted);
 }
+/* A passage quoted from T3 Code inside a user's bubble: a quiet inset, then the comment as text. */
+.chat-citation-group, .chat-citation-text { display: block; }
+.chat-citation-group + .chat-citation-group, .chat-citation-text + .chat-citation-group, .chat-citation-group + .chat-citation-text { margin-top: 6px; }
+.chat-citation {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden;
+  margin: 2px 0 4px; padding: 1px 0 1px 10px;
+  border-left: 2px solid currentColor; opacity: 0.78;
+  font-size: 0.93em; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .composer-reply { display: flex; align-items: center; gap: 8px; margin: 10px 10px 0; padding: 4px 8px 4px 12px; border: 1px solid var(--border-strong); border-radius: 999px; font-size: 14px; line-height: 20px; color: var(--fg-muted); }
 .composer-reply > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer-reply > button { display: grid; flex: none; width: 24px; height: 24px; place-items: center; }
+.composer-suggestion {
+  display: flex; align-items: center; gap: 8px; width: calc(100% - 20px);
+  margin: 10px 10px 0; padding: 6px 12px;
+  border: 1px dashed var(--border-strong); border-radius: 999px;
+  font-size: 14px; line-height: 20px; color: var(--fg-faint); text-align: left;
+}
+.composer-suggestion > svg { flex: none; }
+.composer-suggestion > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer-fresh { border-radius: 14px; }
 .composer-fresh > span { white-space: normal; }
 .composer-controls[data-expanded="true"] { flex-wrap: wrap; }
@@ -137,10 +138,12 @@
 .chat-voice-call > span { color: var(--fg-faint); }
 .chat-model-switch { margin: 14px 0 2px; font-size: 12px; color: var(--fg-faint); text-align: center; }
 
+.chat-attachment-menu > label { cursor: pointer; }
+
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .chat-attachment-menu { width: 240px; padding: 8px; border-radius: 24px; bottom: 48px; }
-  .chat-attachment-menu > button { height: 48px; min-block-size: 48px; gap: 14px; padding-inline: 12px; font-size: 17px; }
-  .chat-attachment-menu > button > svg { width: 20px; height: 20px; }
+  .chat-attachment-menu > :is(button, label) { height: 48px; min-block-size: 48px; gap: 14px; padding-inline: 12px; font-size: 17px; }
+  .chat-attachment-menu > :is(button, label) > svg { width: 20px; height: 20px; }
   .composer-reply { font-size: 15px; }
 }
 

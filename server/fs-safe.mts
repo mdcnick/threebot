@@ -47,6 +47,8 @@ export interface WriteInsideOptions {
   createDirs?: boolean;
   /** Call fsync on the temp file handle before renaming. Defaults to false. */
   fsync?: boolean;
+  /** Optional mtime (in ms) to set on the temp file handle atomically before renaming into place. */
+  preserveMtimeMs?: number;
   /** Permit internal symlinks (still rejects escapes and dangling symlinks). Defaults to false. */
   allowSymlinks?: boolean;
   /** Maximum retries on transient Windows EPERM/EBUSY/EACCES rename errors. Defaults to 5. */
@@ -421,6 +423,10 @@ export async function writeInside(
     }
     await handle.close();
     handle = undefined;
+    if (typeof options.preserveMtimeMs === "number" && Number.isFinite(options.preserveMtimeMs) && options.preserveMtimeMs > 0) {
+      const sec = (Math.floor(options.preserveMtimeMs) + 0.5) / 1000;
+      await fs.utimes(tempPath, sec, sec);
+    }
 
     // Re-verify parent containment right before rename to narrow TOCTOU windows.
     const parentReal = await fs.realpath(verifiedParent);

@@ -11,12 +11,29 @@ import { createDatabase } from "../server/db.mts";
 import type { Bot } from "../server/main-bot.mts";
 import { createMcpServers } from "../server/mcp-servers.mts";
 import { findT3Binary, provisionManagedT3, spawnCommand } from "../server/profile-t3-manager.mts";
-import { createRemoteBotOnEnvironment } from "../server/remote-bots.mts";
+import { createRemoteBotOnEnvironment, type RemotePool } from "../server/remote-bots.mts";
 import { createReviewedActions } from "../server/reviewed-actions.mts";
 import { createT3Adapter, firstStreamValue } from "../server/t3-adapter.mts";
+import { pickReadyModel, type T3ProviderSummary } from "../server/t3-setup.mts";
 import { T3Client } from "../server/t3rpc.mts";
 import { setInheritedSkillState, supportsProjectSkillOverrides } from "../server/bot-skill-overrides-t3.mts";
 import { projectEntry, readT3Settings } from "../server/t3-project-settings.mts";
+
+/**
+ * Build a synthetic ready provider entry from T3's reported catalog so the compat check can
+ * exercise real `projects.mutate` and `orchestration.launchThread` RPCs in an isolated temp
+ * HOME without provider credentials or weakening production target-model validation.
+ */
+function compatReadyProvider(providers: readonly T3ProviderSummary[]): T3ProviderSummary {
+  const hasModels = (provider: T3ProviderSummary) =>
+    typeof provider?.instanceId === "string" && provider.instanceId.length > 0
+    && Array.isArray(provider.models)
+    && provider.models.some((model) => typeof model?.slug === "string" && model.slug.length > 0);
+  const catalog = providers.find((provider) => provider?.enabled === true && hasModels(provider))
+    ?? providers.find(hasModels);
+  assert.ok(catalog, "Expected T3 server.getConfig to list at least one provider with models");
+  return { ...catalog, enabled: true, status: "ready" };
+}
 
 async function check(client: T3Client, environmentId: string, root: string, version: string | undefined) {
   await client.connect();
@@ -26,13 +43,54 @@ async function check(client: T3Client, environmentId: string, root: string, vers
   assert.ok(Array.isArray((await firstStreamValue(client, "scheduledTasks.subscribe", {}, frame => frame)).tasks), "Expected scheduled tasks");
   console.log("Connected, read providers and subscribed to routines");
 
-  const { projectId, mainThreadId: threadId } = await createRemoteBotOnEnvironment({
-    pool: { adapter: () => adapter, call: (id, method, input, timeout) => {
+  const workspaceRoot = join(root, "workspace");
+  const basePool: RemotePool = {
+    adapter: () => adapter,
+    call<T = unknown>(id: string | null | undefined, method: string, input?: object, timeout?: number) {
       assert.equal(id, environmentId);
-      return adapter.call(method, input, timeout);
-    } },
-    targetEnvironmentId: environmentId, bot: { name: "Compatibility check" }, workspaceRoot: join(root, "workspace"),
+      return adapter.call<T>(method, input, timeout);
+    },
+  };
+
+  let createPool: RemotePool = basePool;
+  if (!pickReadyModel(config.providers)) {
+    // Production target-model validation must reject a target with zero ready providers.
+    await assert.rejects(
+      createRemoteBotOnEnvironment({
+        pool: basePool,
+        targetEnvironmentId: environmentId,
+        bot: { name: "Compatibility check" },
+        workspaceRoot,
+      }),
+      (error: unknown) => {
+        const err = error as { status?: unknown; code?: unknown; targetEnvironmentId?: unknown };
+        return err?.status === 409 && err?.code === "NO_READY_MODEL_ON_TARGET" && err?.targetEnvironmentId === environmentId;
+      },
+      "Expected createRemoteBotOnEnvironment to reject when no target provider is ready",
+    );
+    console.log("Verified createRemoteBotOnEnvironment refuses when no target provider is ready");
+
+    // Now synthesize a ready provider from T3's reported catalog in the compat pool wrapper only,
+    // so we still exercise real project creation, empty thread launch and downstream T3 RPCs
+    // without starting any provider turn.
+    const readyProvider = compatReadyProvider(config.providers);
+    createPool = {
+      adapter: () => adapter,
+      async call<T = unknown>(id: string | null | undefined, method: string, input?: object, timeout?: number): Promise<T> {
+        const result = await basePool.call<T>(id, method, input, timeout);
+        if (method === "server.getConfig" && result && typeof result === "object" && !pickReadyModel((result as { providers?: T3ProviderSummary[] }).providers)) {
+          return { ...(result as Record<string, unknown>), providers: [readyProvider] } as T;
+        }
+        return result;
+      },
+    };
+  }
+
+  const { projectId, mainThreadId: threadId, createdProject } = await createRemoteBotOnEnvironment({
+    pool: createPool,
+    targetEnvironmentId: environmentId, bot: { name: "Compatibility check" }, workspaceRoot,
   });
+  assert.equal(createdProject, true, "Expected compatibility check to create a fresh project");
   const shell = await adapter.getShellSnapshot();
   assert.ok(shell.projects?.some((project: { id: string }) => project.id === projectId));
   assert.ok(shell.threads?.some((thread: { id: string }) => thread.id === threadId));

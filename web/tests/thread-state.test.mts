@@ -9,10 +9,10 @@ globalThis.window = { setInterval() {}, clearInterval() {} } as unknown as typeo
 const src = fileURLToPath(new URL('../src/', import.meta.url));
 const bundle = await buildOnce({ configFile: false, logLevel: 'silent', plugins: [{ name: 'thread-state',
   resolveId: id => id.endsWith('virtual:thread-state') ? '\0thread-state' : undefined,
-  load: id => id === '\0thread-state' ? `export * from ${JSON.stringify(src + 'store.ts')}; export { t3 } from ${JSON.stringify(src + 'lib/t3.ts')}; export { api } from ${JSON.stringify(src + 'lib/api.ts')};` : undefined,
+  load: id => id === '\0thread-state' ? `export * from ${JSON.stringify(src + 'store.ts')}; export { loadedRunFloor, supplementSubagents } from ${JSON.stringify(src + 'lib/threadFamily.ts')}; export { t3 } from ${JSON.stringify(src + 'lib/t3.ts')}; export { api } from ${JSON.stringify(src + 'lib/api.ts')};` : undefined,
 }], ssr: { noExternal: true }, build: { ssr: 'virtual:thread-state', write: false } });
 const entry = entryChunk(bundle);
-const { boot, useApp, t3, api, loadThreadFamily, loadOlderMessages, watchThread, conversationStatus, botStatus, botThreadStatus } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
+const { boot, useApp, t3, api, loadThreadFamily, loadOlderMessages, watchThread, conversationStatus, botStatus, botThreadStatus, loadedRunFloor, supplementSubagents } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
 const streams = new Map(); const payloads = new Map(); let reconnect;
 t3.onState = () => () => {};
 t3.onReconnect = fn => { reconnect = fn; return () => {}; };
@@ -177,6 +177,68 @@ test('a history page keeps the rows a side chat inherits from its parent', async
   assert.ok(items.mine);
   assert.ok(items.inherited, 'T3 keeps the parent threadId on rows a fork inherits');
   assert.equal(Object.keys(items).length, 2, 'a row without an id is dropped');
+  globalThis.fetch = async () => Response.json([]);
+  stop();
+});
+
+test('bounded snapshots retain off-window pending questions and approvals without suffix collisions or lowering loadedRunFloor', async () => {
+  useApp.setState({ threads: { root } });
+  const stop = watchThread('root');
+  const receive = streams.get('orchestration.subscribeThread');
+  receive({
+    kind: 'snapshot',
+    snapshotSequence: 50,
+    historyCursor: 'c5',
+    hasMoreHistory: true,
+    projection: {
+      thread: root,
+      visibleTurnItems: [
+        { item: { id: 'recent-msg', runId: 'run-3', ordinal: 30, type: 'assistant_message', status: 'completed', text: 'Working ahead', startedAt: '2026-01-01T00:03:00Z' } },
+      ],
+      turnItems: [
+        { id: 'q-async', runId: 'run-1', ordinal: 10, type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-async', startedAt: '2026-01-01T00:01:00Z' },
+        { id: 'q-suffix-collision', runId: 'run-1', ordinal: 11, type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-1' },
+        { id: 'a-pending', runId: 'run-3', ordinal: 29, type: 'approval_request', status: 'waiting', requestId: 'req-approval' },
+        { id: 'a-legacy-suffix', runId: 'run-3', ordinal: 28, type: 'approval_request', status: 'waiting', requestId: 'req-legacy' },
+        { id: 'q-old-resolved', runId: 'run-1', ordinal: 5, type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-old' },
+        { id: 'q-old-no-req', runId: 'run-1', ordinal: 6, type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-missing' },
+        { id: 'q-answered', runId: 'run-1', ordinal: 7, type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-answered', questionAnswer: { requestId: 'req-answered', answers: { a: 'b' } } },
+        { id: 'q-not-resumable', runId: 'run-1', ordinal: 8, type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-dead' },
+        { id: 'a-old', runId: 'run-1', ordinal: 9, type: 'approval_request', status: 'completed', requestId: 'req-approval-old' },
+      ],
+      runtimeRequests: [
+        { id: 'req-async', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } },
+        { id: 'other-provider:req-1', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } },
+        { id: 'req-approval', kind: 'command', status: 'pending', responseCapability: { type: 'live' } },
+        { id: 'canonical:req-legacy', kind: 'command', status: 'pending', responseCapability: { type: 'live' } },
+        { id: 'req-old', kind: 'user_input', status: 'resolved', responseCapability: { type: 'message' } },
+        { id: 'req-answered', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } },
+        { id: 'req-dead', kind: 'user_input', status: 'pending', responseCapability: { type: 'not_resumable' } },
+        { id: 'req-approval-old', kind: 'command', status: 'resolved', responseCapability: { type: 'live' } },
+      ],
+      runs: [
+        { id: 'run-1', ordinal: 1, status: 'completed' },
+        { id: 'run-2', ordinal: 2, status: 'completed' },
+        { id: 'run-3', ordinal: 3, status: 'running' },
+      ],
+      subagents: [
+        { id: 'sub-run-2', runId: 'run-2', status: 'completed', title: 'Old helper', startedAt: '2026-01-01T00:02:00Z', updatedAt: '2026-01-01T00:02:10Z' },
+      ],
+    },
+  });
+  const data = useApp.getState().threadData.root;
+  assert.deepEqual(Object.keys(data.items).sort(), ['a-legacy-suffix', 'a-pending', 'q-async', 'recent-msg']);
+  assert.deepEqual([...(data.offWindowItemIds ?? [])].sort(), ['a-legacy-suffix', 'a-pending', 'q-async']);
+  const loaded = Object.values(data.items);
+  const floor = loadedRunFloor(loaded, data.runs, data.hasMoreHistory === true, data.offWindowItemIds);
+  assert.equal(floor, 3, 'retained off-window question from run 1 does not lower loadedRunFloor');
+  const supplemented = supplementSubagents(loaded, Object.values(data.subagents), 'root', floor, data.offWindowItemIds);
+  assert.equal(supplemented.some((i) => i.id === 'subagent-record:sub-run-2'), false, 'off-window run-2 subagent is not pulled into run-3 window');
+
+  // Loading older history that contains q-async clears it from offWindowItemIds.
+  globalThis.fetch = async () => Response.json({ items: [{ item: { id: 'q-async', runId: 'run-1', ordinal: 10, type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-async' } }], nextCursor: null, hasMoreHistory: false });
+  assert.equal(await loadOlderMessages('root'), true);
+  assert.equal(useApp.getState().threadData.root.offWindowItemIds?.includes('q-async') ?? false, false);
   globalThis.fetch = async () => Response.json([]);
   stop();
 });

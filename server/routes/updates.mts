@@ -17,6 +17,9 @@ import {
   detectInstallKind,
   downloadAndLaunchWindowsInstaller,
   findRelease,
+  pruneWindowsInstallerDownloads,
+  readWindowsUpdateRecord,
+  REPO,
   runtimePaths,
   startUpdateChecks,
   startUpdater,
@@ -29,6 +32,8 @@ import {
 import { createRouter, type SendFn } from "./router.mts";
 
 const WINDOWS_UPDATE_LOCK_MS = 5 * 60 * 1000;
+/** A launched installer stops this gateway within seconds; one still running after this never took over. */
+const WINDOWS_INSTALLER_TAKEOVER_MS = 15 * 60 * 1000;
 
 export function createUpdateRoutes({
   appDir,
@@ -46,6 +51,7 @@ export function createUpdateRoutes({
   fetchReleases,
   fetchBytes,
   spawnInstaller,
+  tmpRoot,
 }: {
   appDir: string;
   dataRoot: string;
@@ -62,6 +68,8 @@ export function createUpdateRoutes({
   fetchReleases?: FetchJson;
   fetchBytes?: FetchBytes;
   spawnInstaller?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+  /** Where Windows installer downloads go (the system temp folder by default). */
+  tmpRoot?: string;
 }) {
   const resolvedInstallKind = installKind ?? detectInstallKind();
   const isRuntimeInstalled = resolvedInstallKind === "runtime";
@@ -85,6 +93,44 @@ export function createUpdateRoutes({
     message?: string;
   }> | null = null;
   const updateLog = updateLogger(dataRoot, { print: null });
+  // Its log lines go through logUpdate (defined below; only called later).
+  const autoUpdateStore = createAutoUpdateStore(path.join(appDir, "auto-update.json"), { log: (line) => logUpdate(line) });
+  /** When the pending update began, read before settle() clears it. */
+  let pendingSince = 0;
+  const windowsRolledBackSince = (target: string): boolean => {
+    const record = readWindowsUpdateRecord(dataRoot);
+    return record?.kind === "rolledBack" && record.to === target && (Date.parse(record.at) || 0) >= pendingSince;
+  };
+
+  /**
+   * After settle(): Threebot.exe may have rolled back a version whose gateway got as far as recording
+   * "Updated to" before it failed. The launcher's record is the later word, so show the rollback.
+   */
+  async function reconcileWindowsRecord() {
+    const record = readWindowsUpdateRecord(dataRoot);
+    if (!record?.at) return;
+    await autoUpdateStore.update((cur) => {
+      if (cur.windowsRecordAt === record.at) return {};
+      if (record.kind === "updated") return { windowsRecordAt: record.at };
+      // "failed": the new version didn't answer and the backup couldn't be put back either.
+      const kind = record.kind;
+      if (record.from !== version) {
+        // Running the version on trial after all: it came up late, so "updated" (from settle) is true.
+        if (kind === "failed") logUpdate(`Windows update: Threebot.exe saw ${record.to} fail (${record.reason ?? "no reason given"}), but it is running now`);
+        return { windowsRecordAt: record.at };
+      }
+      if (cur.notice?.kind === kind && cur.notice.version === record.to) return { windowsRecordAt: record.at };
+      logUpdate(kind === "rolledBack"
+        ? `Windows update: ${record.to} didn't start, Threebot.exe rolled back to ${version}`
+        : `Windows update: ${record.to} failed: ${record.reason ?? "no reason given"}; still on ${version}`);
+      return {
+        windowsRecordAt: record.at,
+        pending: null,
+        skip: [...new Set([...(cur.skip ?? []), record.to])],
+        notice: { kind, version: record.to, from: version, url: `https://github.com/${REPO}/releases/tag/v${record.to}`, at: record.at },
+      };
+    });
+  }
   const logUpdate = (line: string) => {
     console.log(line);
     updateLog(line);
@@ -137,18 +183,28 @@ export function createUpdateRoutes({
         }
 
         logUpdate(`Windows installer update: ${version} → ${release.version}`);
+        // Remembered across the restart: the next gateway's settle() reports "Updated to", or, when the
+        // launcher's trial put this version back (windows-update.json), "didn't start, rolled back".
+        await autoUpdateStore.update(() => ({ pending: { from: version, to: release.version, url: latest.url, at: new Date().toISOString() } }));
         try {
           await downloadAndLaunchWindowsInstaller(release, {
             log: logUpdate,
             ...(fetchBytes ? { fetchImpl: fetchBytes } : {}),
             ...(spawnInstaller ? { spawnImpl: spawnInstaller } : {}),
+            ...(tmpRoot ? { tmpRoot } : {}),
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           logUpdate(`Windows installer update failed: ${message}`);
+          // Nothing was launched, so nothing restarts: this answer is the whole report.
+          await autoUpdateStore.update((cur) => (cur.pending?.to === release.version ? { pending: null } : {})).catch(() => {});
           throw Object.assign(new Error(message), { status: 502 });
         }
         updating = { version: release.version, startedAt: Date.now() };
+        // Still here long after the installer should have stopped us: it never ran the upgrade.
+        setTimeout(() => {
+          void autoUpdate.failed(release.version, new Error("the installer didn't restart Threebot")).catch(() => {});
+        }, WINDOWS_INSTALLER_TAKEOVER_MS).unref?.();
         return {
           started: true,
           version: release.version,
@@ -181,11 +237,18 @@ export function createUpdateRoutes({
   }
 
   const autoUpdate = createAutoUpdater({
-    store: createAutoUpdateStore(path.join(appDir, "auto-update.json")),
+    store: autoUpdateStore,
     // Its lines go to gateway.log and, with the updater's own, to logs/update.log.
     version,
     isBusy: busyThreads,
-    installed: versionInstalled(runtimePaths(dataRoot).versions),
+    // A version that was installed and didn't start: kept in runtime/versions by `threebot update`, or
+    // recorded by Threebot.exe when its trial rolled the desktop install back (after this update began,
+    // so a record from an earlier attempt at the same version doesn't count).
+    installed: isWindowsInstaller ? windowsRolledBackSince : versionInstalled(runtimePaths(dataRoot).versions),
+    canAutoUpdate,
+    // Default ON only for the primary profile running a Stable build on the Stable channel so
+    // switching a Nightly build back to Stable never silently downgrades it without user action.
+    defaultAuto: () => canAutoUpdate && !secondaryProfile && getUpdateChannel() === "stable" && channelFor(version) === "stable",
     log: logUpdate,
     install: async (target) => {
       await startSelfUpdate({
@@ -211,7 +274,6 @@ export function createUpdateRoutes({
       ...updates,
       channel: updateChannel,
       ...autoState,
-      ...(canAutoUpdate ? {} : { auto: false }),
     };
   }
 
@@ -262,7 +324,15 @@ export function createUpdateRoutes({
   async function boot() {
     if (secondaryProfile) return;
     // An update this gateway's predecessor started either worked or rolled back; record which for the app.
+    if (isWindowsInstaller) pendingSince = Date.parse((await autoUpdateStore.read().catch(() => null))?.pending?.at ?? "") || 0;
     await autoUpdate.settle().catch((error) => console.error("auto-update: couldn't read its state", error));
+    if (isWindowsInstaller) await reconcileWindowsRecord().catch((error) => console.error("auto-update: couldn't read windows-update.json", error));
+    // Launched installers keep their download folder; clear out the ones from earlier updates.
+    if (isWindowsInstaller) {
+      void pruneWindowsInstallerDownloads(tmpRoot ? { tmpRoot } : {})
+        .then((removed) => { if (removed.length) logUpdate(`Removed ${removed.length} old Windows installer download${removed.length === 1 ? "" : "s"}`); })
+        .catch(() => {});
+    }
     // Copies that can update themselves check on their own, so the sidebar's update button shows without
     // anyone opening Settings, and an automatic update can start. The checker answers from its stored
     // result until a check is due; the automatic update acts once per new answer.

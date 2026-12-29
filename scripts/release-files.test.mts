@@ -52,6 +52,8 @@ function syntheticCheckout(name: string): string {
   trySymlink(path.join(repo, "docs", "self-hosting.md"), path.join(repo, "docs", "linked.md"));
   mkdirSync(path.join(repo, "scripts"), { recursive: true });
   for (const file of ["release-files.mts", "pack-release.mts"]) copyFileSync(path.join(root, "scripts", file), path.join(repo, "scripts", file));
+  // The staging script builds the shipped-issues manifest with these.
+  for (const file of ["shipped-issues.mts", "release.mts"]) copyFileSync(path.join(root, "server", file), path.join(repo, "server", file));
   return repo;
 }
 
@@ -124,7 +126,7 @@ test("pack-release ships the canonical guides and no tests or secrets", () => {
   assert.equal(list.status, 0, list.stderr);
   const entries = list.stdout.split(/\r?\n/).filter((line) => line && !line.endsWith("/")).map((line) => line.replace(/^threebot-1\.2\.3-nightly\.4\//, ""));
   assert.deepEqual(entries.filter((entry) => entry.startsWith("docs/")).sort(), ["docs/SANDBOX.md", "docs/self-hosting.md"]);
-  for (const kept of ["server/gateway.mts", "server/routes/docs.mts", "shared/i18n/glossary.md", "web/dist/index.html", "install.ps1", ".env.example"]) assert.ok(entries.includes(kept), kept);
+  for (const kept of ["server/gateway.mts", "server/routes/docs.mts", "server/shipped-issues.json", "shared/i18n/glossary.md", "web/dist/index.html", "install.ps1", ".env.example"]) assert.ok(entries.includes(kept), kept);
   const leaked = entries.filter((entry) => /node_modules|\.test\.|\.t3-token|\.npmrc|(^|\/)\.env(\.local)?$/.test(entry));
   assert.deepEqual(leaked, []);
   assert.equal(readFileSync(path.join(out, "SHA256SUMS"), "utf8").split("  ")[0], sha(path.join(out, "threebot-1.2.3-nightly.4.tar.gz")));
@@ -181,9 +183,68 @@ test("build-bundle.ps1 stages the guides and installs production dependencies in
   assert.equal(JSON.parse(readFileSync(path.join(app, "server", "package.json"), "utf8")).version, "1.2.3-nightly.4");
   assert.equal(JSON.parse(readFileSync(path.join(app, "package.json"), "utf8")).version, "1.2.3-nightly.4");
   assert.equal(readFileSync(path.join(app, "VERSION"), "utf8"), "1.2.3-nightly.4");
+  // The offline shipped-issues manifest ships beside the server, stamped with the bundle's version.
+  assert.equal(JSON.parse(readFileSync(path.join(app, "server", "shipped-issues.json"), "utf8")).version, "1.2.3-nightly.4");
   assert.equal(readFileSync(path.join(out, "Threebot-1.2.3-nightly.4-win64", "Threebot.exe"), "utf8").trim(), "1.2.3-nightly.4");
   assert.ok(existsSync(path.join(out, "Threebot-1.2.3-nightly.4-win64", "runtime", "node.exe")));
   // The checkout is untouched.
   assert.equal(sha(path.join(repo, "server", "package-lock.json")), lockBefore);
   assert.deepEqual(listFiles(path.join(repo, "server", "node_modules")).sort(), checkoutModulesBefore);
+});
+
+test("prepare_apple.sh stages every mobile/ios/project.yml input without copying Local.xcconfig", { skip: windows && "POSIX only" }, () => {
+  const scriptPath = path.join(root, "script", "prepare_apple.sh");
+  const syntax = spawnSync("bash", ["-n", scriptPath], { encoding: "utf8" });
+  assert.equal(syntax.status, 0, syntax.stderr);
+
+  const script = readFileSync(scriptPath, "utf8");
+  const spec = readFileSync(path.join(root, "mobile", "ios", "project.yml"), "utf8");
+  // Covers `- path:`, `path:`, configFiles (`Debug:`/`Release:`), Info.plist, and entitlements.
+  const referenced = [...spec.matchAll(/^[ \t]*(?:-[ \t]*path|path|Debug|Release|INFOPLIST_FILE|CODE_SIGN_ENTITLEMENTS):[ \t]*["']?([^"'\s#]+)["']?/gm)]
+    .map((m) => m[1])
+    .filter((entry) => !entry.startsWith("$"));
+  assert.ok(referenced.length >= 6, `expected project.yml paths, got ${referenced.length}`);
+
+  const lines = script.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.startsWith('mkdir -p "$mac/Resources"'));
+  const end = lines.findIndex((line, index) => index > start && line.startsWith('for file in "$mac/project.yml"'));
+  assert.ok(start >= 0 && end > start, "could not locate Apple staging lines in script/prepare_apple.sh");
+  const stagingSnippet = lines.slice(start, end).join("\n");
+
+  const repo = path.join(work, "prepare-apple-repo");
+  const iosSrc = path.join(repo, "mobile", "ios");
+  for (const rel of ["project.yml", "Threebot", "ThreebotNotificationService", "Config/Threebot.xcconfig", "Config/Local.xcconfig.example", "ThreebotCore/Package.swift", "ThreebotCore/Sources", "ThreebotCore/Tests"]) {
+    const src = path.join(root, "mobile", "ios", rel);
+    const dst = path.join(iosSrc, rel);
+    mkdirSync(path.dirname(dst), { recursive: true });
+    const cp = spawnSync("cp", ["-R", src, dst], { encoding: "utf8" });
+    assert.equal(cp.status, 0, cp.stderr);
+  }
+  const macSrc = path.join(repo, "macos");
+  for (const rel of ["Distribution", "Sources/ThreebotMac", "Sources/ThreebotMacCore"]) {
+    const src = path.join(root, "macos", rel);
+    const dst = path.join(macSrc, rel);
+    mkdirSync(path.dirname(dst), { recursive: true });
+    const cp = spawnSync("cp", ["-R", src, dst], { encoding: "utf8" });
+    assert.equal(cp.status, 0, cp.stderr);
+  }
+  write(path.join(iosSrc, "Config", "Local.xcconfig"), "THREEBOT_BUNDLE_ID = com.private.test\nTHREEBOT_DEVELOPMENT_TEAM = SECRET1234\n");
+
+  const stage = path.join(work, "prepare-apple-stage");
+  mkdirSync(stage, { recursive: true });
+  const run = spawnSync("bash", ["-euo", "pipefail", "-c", `mac="$1/macOS"\nios="$1/iOS"\n${stagingSnippet}`, "_", stage], { cwd: repo, encoding: "utf8" });
+  assert.equal(run.status, 0, `Apple staging failed:\n${run.stdout}\n${run.stderr}`);
+
+  const stagedIos = path.join(stage, "iOS");
+  assert.ok(existsSync(path.join(stagedIos, "project.yml")), "project.yml must be staged");
+  assert.ok(existsSync(path.join(stagedIos, "Config", "Local.xcconfig.example")), "Config/Local.xcconfig.example must be staged");
+  assert.ok(!existsSync(path.join(stagedIos, "Config", "Local.xcconfig")), "git-ignored Local.xcconfig must never be staged");
+  assert.ok(existsSync(path.join(stagedIos, "ThreebotCore", "Package.swift")), "ThreebotCore/Package.swift must be staged");
+  for (const rel of referenced) {
+    assert.ok(existsSync(path.join(stagedIos, rel)), `staged iOS folder is missing ${rel} referenced by mobile/ios/project.yml`);
+  }
+  const stagedMac = path.join(stage, "macOS");
+  assert.ok(existsSync(path.join(stagedMac, "Sources", "NotificationParity.swift")), "ThreebotMacCore NotificationParity.swift must be staged into macOS/Sources");
+  assert.ok(existsSync(path.join(stagedMac, "Sources", "NotificationTracker.swift")), "ThreebotMacCore NotificationTracker.swift must be staged into macOS/Sources");
+  assert.ok(existsSync(path.join(stagedMac, "Sources", "DesktopShell.swift")), "ThreebotMacCore DesktopShell.swift must be staged into macOS/Sources");
 });

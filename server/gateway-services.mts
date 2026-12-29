@@ -1,5 +1,5 @@
 // Gateway background monitors (botMap, usagePass, watchdog, telemetry) and built-in Bot MCP
-// services (Vault, Projects, Routine Progress, Memory Search, Offline Docs, Executor Proxy).
+// services (Vault, Projects, Routine Progress, Routine Handoffs, Memory Search, Offline Docs, Usage Limits, Executor Proxy).
 import path from "node:path";
 import { botThreads } from "./auto-update.mts";
 import type { createBotEnvironments } from "./bot-environments.mts";
@@ -12,14 +12,19 @@ import type { EnvironmentPool } from "./environment-pool.mts";
 import type { ExecutorConfiguration } from "./executor-config.mts";
 import type { McpTokenBroker } from "./mcp-token-broker.mts";
 import { createMemorySearchTools, MEMORY_SEARCH_TOOLS } from "./memory-search-mcp.mts";
+import { createOpenTasksTools, OPEN_TASKS_TOOLS } from "./open-tasks-mcp.mts";
 import type { createProjects } from "./projects.mts";
 import { createProjectTools, PROJECT_TOOLS } from "./projects-mcp.mts";
 import type { RoomsStore } from "./rooms.mts";
+import { createRoutineHandoffTools, ROUTINE_HANDOFF_TOOLS, type HandoffRoutineTask } from "./routine-handoffs-mcp.mts";
+import type { RoutineRecord } from "./routine-alerts.mts";
+import type { DeliveryOutcome, HandoffStore } from "./routine-handoffs.mts";
 import { createRoutineProgressTools, ROUTINE_PROGRESS_TOOLS } from "./routine-progress-mcp.mts";
+import { hasT3Receipt, isT3Refusal } from "./reviewed-actions.mts";
 import { createExecutorProxyRoutes } from "./routes/executor-proxy.mts";
 import type { SettingsStore } from "./routes/settings.mts";
 import type { T3Client } from "./t3rpc.mts";
-import { aggregateTurnUsage, createTelemetry, detectInstallType, MIN_T3_FOR_TOKENS, versionAtLeast, type PayloadInput } from "./telemetry.mts";
+import { aggregateTurnUsage, createTelemetry, detectInstallType, detectT3Version, MIN_T3_FOR_TOKENS, versionAtLeast, type PayloadInput } from "./telemetry.mts";
 import { withTimeout } from "./timeout.mts";
 import { createUsagePass, usageBotRoster } from "./usage-pass.mts";
 import type { createVault } from "./vault.mts";
@@ -40,8 +45,27 @@ function combineExtras(...sources: (ExtraTools | null)[]): ExtraTools | null {
   };
 }
 
+export function selectUniqueBotByThread<T extends { mainThreadId?: string | null }>(
+  bots: readonly T[],
+  threadId: string,
+): T | null {
+  const matches = bots.filter((b) => b.mainThreadId === threadId);
+  if (matches.length === 0) return null;
+  if (matches.length > 1) {
+    throw new Error("Multiple Bots are registered to the same main thread.");
+  }
+  return matches[0]!;
+}
+
 export function createGatewayMcpServices({
   appDir,
+  openTasksDir,
+  routineHandoffs,
+  environmentPool,
+  localEnvironmentId,
+  listRoutines,
+  routineRecords,
+  knownSecret,
   appUrl,
   version,
   t3SecretsDir,
@@ -54,11 +78,23 @@ export function createGatewayMcpServices({
   mcpTokenBroker,
   listServerTabs,
   typeIntoTab,
+  threadLineage,
   feedbackTools = null,
   draftTools = null,
+  usageLimitsTools = null,
   recordAudit,
 }: {
   appDir: string;
+  openTasksDir: string;
+  routineHandoffs: HandoffStore;
+  environmentPool: Pick<EnvironmentPool, "dispatch">;
+  localEnvironmentId: () => Promise<string | null>;
+  /** This machine's routines as T3 lists them (throws when T3 can't be asked). */
+  listRoutines: () => Promise<HandoffRoutineTask[]>;
+  /** Routine links set in Routines. */
+  routineRecords?: () => Promise<Record<string, RoutineRecord>>;
+  /** Whether text holds a secret the gateway knows (saved Vault secrets, tokens). */
+  knownSecret?: (text: string) => boolean;
   appUrl: string;
   version: string;
   t3SecretsDir: string;
@@ -71,8 +107,10 @@ export function createGatewayMcpServices({
   mcpTokenBroker: McpTokenBroker;
   listServerTabs: Parameters<typeof createBotTools>[0]["listTabs"];
   typeIntoTab: Parameters<typeof createBotTools>[0]["typeIntoTab"];
+  threadLineage?: Parameters<typeof createBotTools>[0]["threadLineage"];
   feedbackTools?: ExtraTools | null;
   draftTools?: ExtraTools | null;
+  usageLimitsTools?: ExtraTools | null;
   recordAudit: (entry: AuditInput) => void;
 }) {
   const docsRegistry = createDocsRegistry();
@@ -88,6 +126,53 @@ export function createGatewayMcpServices({
     call: createRoutineProgressTools({ log: (line) => console.log(line) }),
     instructions: "Also one progress note per routine you run (routine_progress_* tools), kept in your own folder: where a routine's work stands between fresh runs.",
   };
+  const openTasksTools: ExtraTools = {
+    tools: OPEN_TASKS_TOOLS,
+    call: createOpenTasksTools({
+      stateDir: openTasksDir,
+      getInstanceId: botWorkspace.openTasksInstanceId,
+      log: (line) => console.log(line),
+    }),
+    instructions: "Also your lightweight open-tasks list (open_tasks_list, open_tasks_save): track multi-step work, pause it on topic changes with lastVerified and nextStep, and resume it after detours.",
+  };
+  // A Bot's machine: "local" for this one, whatever id T3 gives it, so two Bots here compare equal.
+  const hostOf = async (bot: { environmentId?: string | null; activeEnvironmentId?: string | null }) => {
+    const env = bot.activeEnvironmentId ?? bot.environmentId ?? "local";
+    if (env === "local") return "local";
+    const localId = await localEnvironmentId().catch(() => null);
+    return localId && env === localId ? "local" : env;
+  };
+  const routineHandoffTools: ExtraTools = {
+    tools: ROUTINE_HANDOFF_TOOLS,
+    call: createRoutineHandoffTools({
+      store: routineHandoffs,
+      listBots: botWorkspace.listBots,
+      instanceOf: botWorkspace.openTasksInstanceId,
+      // The ledger is this gateway's: both Bots must run here (see routine-handoffs-mcp.mts).
+      hostedHere: async (bot) => (await hostOf(bot)) === "local",
+      listRoutines,
+      routineRecords,
+      knownSecret,
+      async deliver({ sender, target, text, commandId }): Promise<DeliveryOutcome> {
+        const { threadId } = target;
+        try {
+          // Both Bots are on this machine (checked before), so T3's senderThreadId is meaningful here.
+          const receipt = await environmentPool.dispatch(await hostOf({ environmentId: target.environmentId }), {
+            type: "message.dispatch", commandId, messageId: commandId, threadId,
+            ...(sender.mainThreadId ? { senderThreadId: sender.mainThreadId } : {}),
+            text, attachments: [], createdBy: "agent", creationSource: "server",
+            dispatchMode: { type: "queue_after_active" },
+          });
+          return hasT3Receipt(receipt) ? { state: "sent" } : { state: "unconfirmed" };
+        } catch (error) {
+          return { state: isT3Refusal(error, threadId) ? "refused" : "unconfirmed", error: error instanceof Error ? error.message : String(error) };
+        }
+      },
+      audit: (entry) => recordAudit(entry),
+      log: (line) => console.log(line),
+    }),
+    instructions: "Also routine handoffs to other Bots (routine_handoff_send, routine_handoff_list, routine_handoff_reply): ask another Bot about an item from a routine without waking it again for unchanged evidence, log record-only updates, and record your answers to handoffs sent to you.",
+  };
   const memorySearchTools: ExtraTools = {
     tools: MEMORY_SEARCH_TOOLS,
     call: createMemorySearchTools({ sharedFile: path.join(appDir, "shared-memory.md"), log: (line) => console.log(line) }),
@@ -97,10 +182,15 @@ export function createGatewayMcpServices({
   const botTools = createBotTools({
     vault,
     async findBotByThread(threadId: string) {
-      return (await botWorkspace.listBots()).find((b) => b.mainThreadId === threadId) ?? null;
+      const bot = selectUniqueBotByThread(await botWorkspace.listBots(), threadId);
+      return bot ? { ...bot, openTasksInstanceId: botWorkspace.openTasksInstanceId(bot.slug) } : null;
+    },
+    async mainThreadOf(slug: string) {
+      return (await botWorkspace.getBot(slug))?.mainThreadId ?? null;
     },
     listTabs: listServerTabs,
     typeIntoTab,
+    threadLineage,
     secretsDir: t3SecretsDir,
     tokenDir: path.join(path.dirname(vaultKeyFile), "bot-secrets"),
     log: (line) => {
@@ -111,8 +201,11 @@ export function createGatewayMcpServices({
     extra: async () => combineExtras(
       (await settingsStore.projectsOn()) ? projectTools : null,
       routineProgressTools,
+      routineHandoffTools,
+      openTasksTools,
       memorySearchTools,
       docsTools,
+      usageLimitsTools,
       draftTools,
       (await settingsStore.settingsOrDefaults()).githubFeedback !== "off" ? feedbackTools : null,
     ),
@@ -156,6 +249,7 @@ export function createGatewayMonitors({
   shellThreads,
   usageRoutines,
   autoUpdateStatus,
+  t3VersionFallbacks = [],
 }: {
   appDir: string;
   version: string;
@@ -170,6 +264,8 @@ export function createGatewayMonitors({
   shellThreads: ReturnType<typeof createBotEnvironments>["shellThreads"];
   usageRoutines: ReturnType<typeof createBotEnvironments>["usageRoutines"];
   autoUpdateStatus: () => Promise<{ auto: boolean }>;
+  /** Where else to read T3 Code's version when its config can't be read (descriptor, then `t3 --version`). */
+  t3VersionFallbacks?: ReadonlyArray<() => unknown>;
 }) {
   const botMapReplay = new WeakMap<T3Client, Promise<boolean>>();
   const botMap = createBotMap({
@@ -238,7 +334,7 @@ export function createGatewayMonitors({
         quietly(usageRoutines()),
         quietly(shellThreads(false)),
       ]);
-      const t3code = typeof config?.environment?.serverVersion === "string" ? config.environment.serverVersion : null;
+      const t3code = await detectT3Version([() => config?.environment?.serverVersion, ...t3VersionFallbacks]);
       const routines = tasks?.filter((task) => projectIds.has(task.projectId) || mainThreads.has(task.threadId)) ?? null;
       let tokens: PayloadInput["tokens"] = null;
       if (threads) {

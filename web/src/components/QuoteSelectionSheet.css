@@ -12,6 +12,7 @@
 .quote-selection-text { flex: 1; min-height: 0; width: 100%; resize: none; overflow: auto; padding: 12px 16px; color: var(--fg); background: var(--bg-card); font: inherit; font-size: max(16px, 1em); line-height: 1.5; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 .quote-selection-text:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
 .quote-selection-footer { flex: none; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); color: var(--fg); }
+html[data-keyboard] .quote-selection-footer { padding-bottom: 12px; }
 .quote-selection-preview { max-height: 4.5em; overflow: auto; overflow-wrap: anywhere; margin: 0 0 8px; font-size: 14px; }
 .quote-selection-footer > div { display: flex; justify-content: flex-end; gap: 8px; }
 .quote-selection-footer button { min-height: 44px; padding: 8px 16px; border: 1px solid var(--fg); border-radius: 10px; color: var(--fg); background: var(--bg-card); }

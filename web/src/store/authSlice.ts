@@ -1,22 +1,26 @@
 import { api } from "../lib/api";
+import { isExchangePeer } from "../lib/botMessages";
 import { clearOutbox } from "../lib/outbox";
 import { resetAssetCopies } from "../lib/assetCopies";
-import { allT3Clients, setLocalEnvironment, t3, threadKey, threadTarget } from "../lib/t3";
+import { allT3Clients, localEnvironment, setLocalEnvironment, t3, threadKey, threadTarget } from "../lib/t3";
 import { clearCache, FORGET_CHANNEL, readBoot, stopCacheWrites, type CachedBoot } from "../lib/threadCache";
 import { isShareId, shareIdFromSearch, withoutShareParam } from "../lib/shareTarget";
-import type { Bot, Machine, Provider } from "../lib/types";
+import type { Bot, Machine, Provider, Settings } from "../lib/types";
 import { threadGroupsSetting } from "../lib/threadGroups";
+import { promptSuggestionsSetting } from "../lib/promptSuggestion";
 import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
-import { notifyFeedbackChange, resumeGatewayEvents, startGatewayEvents } from "./events";
+import { notifyFeedbackChange, resumeGatewayEvents, startGatewayEvents, watchDrafts } from "./events";
+import { loadPendingDrafts } from "./pendingDrafts";
 import { notifyMcpChange } from "../lib/mcp";
-import { botMainThreadKey, refreshBots, refreshRoutineAlerts, subscribeTasks, syncRemoteTasks } from "./botsSlice";
+import { botMainThreadKey, refreshBots, refreshBotsAfterEvent, refreshRoutineAlerts, subscribeTasks, syncRemoteTasks } from "./botsSlice";
 import { parseAppRoute } from "../../../shared/deep-link.mts";
 import { hydrateRooms, loadRoom, loadRooms, selectRoom, showRoom } from "./roomsSlice";
 import { rememberNodes } from "../lib/nodeFailover";
 import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell, syncRemoteShells } from "./threadsSlice";
-import { openBotMap, openWork } from "./uiSlice";
+import { asExchangeInvalidation, openBotMap, openWork } from "./uiSlice";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
+import { loadToolActivity } from "../lib/toolActivity";
 
 let booted = false;
 let runtimeStarted = false;
@@ -35,8 +39,16 @@ export function boot(): Promise<void> {
   return bootRequest;
 }
 
-async function initialData() {
+/** `onSettings` gets the settings read on its own, so it can land even if another read fails. */
+async function initialData(onSettings?: (read: Promise<Settings>) => void) {
   const controller = new AbortController();
+  // The settings keep their own deadline: a failure elsewhere doesn't cancel them.
+  const settingsController = new AbortController();
+  const settingsTimer = setTimeout(() => settingsController.abort(), 15_000);
+  const settingsRead = api.settings(settingsController.signal);
+  const settled = () => clearTimeout(settingsTimer);
+  settingsRead.then(settled, settled);
+  onSettings?.(settingsRead);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadlinePromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
@@ -46,7 +58,7 @@ async function initialData() {
   });
   try {
     return await Promise.race([
-      Promise.all([api.config(controller.signal), api.settings(controller.signal), api.bots(controller.signal), api.botIdentities(controller.signal).catch(() => [])]),
+      Promise.all([api.config(controller.signal), settingsRead, api.bots(controller.signal), api.botIdentities(controller.signal).catch(() => [])]),
       deadlinePromise,
     ]);
   } finally {
@@ -77,7 +89,8 @@ async function initialize() {
     if (!session.authenticated) return signedOut(session);
     const [config, settings, bots, historical] = await initialData();
     const needsT3Setup = config.needsT3Setup === true;
-    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup, settings, bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup, settings, settingsConfirmed: true, bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+    preloadToolActivity(settings);
     keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
     openRoute(bots, historical);
     void loadRooms().catch(() => {});
@@ -103,9 +116,10 @@ async function confirmLaunch() {
   if (!session.authenticated) return signedOut(session);
   try {
     const revision = storeShared.botsRevision;
-    const [config, settings, bots, historical] = await initialData();
+    const [config, settings, bots, historical] = await initialData((read) => void confirmSettings(() => read));
     if (get().auth !== "ready") return;
-    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup: config.needsT3Setup === true, settings });
+    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup: config.needsT3Setup === true, settings, settingsConfirmed: true });
+    preloadToolActivity(settings);
     if (revision === storeShared.botsRevision && !storeShared.pendingBotMutations) {
       set({ bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
       keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
@@ -120,6 +134,18 @@ async function confirmLaunch() {
   } catch {
     // The gateway answered the session but not the rest: the copy stays, the socket keeps trying.
   }
+}
+
+let confirming: Promise<void> | null = null;
+/** A launch from the saved copy takes the gateway's settings as soon as it has them, or reads them once it can. */
+function confirmSettings(read: () => Promise<Settings> = () => api.settings()) {
+  if (get().settingsConfirmed || get().auth !== "ready") return Promise.resolve();
+  return confirming ??= read().then((settings) => {
+    if (get().settingsConfirmed) return;
+    set({ settings, settingsConfirmed: true });
+    preloadToolActivity(settings);
+    keepBoot({ botsRoot: get().botsRoot, executorUrl: get().executorUrl, settings, bots: Object.values(get().bots), historical: Object.values(get().historicalBots) });
+  }, () => {}).finally(() => { confirming = null; });
 }
 
 /**
@@ -148,17 +174,21 @@ function openRoute(bots: Bot[], historical: Bot[], { share = true, search = loca
     const thread = remote ?? route.thread;
     const selectedThreadId = thread && thread !== main ? thread : null;
     const focusThread = selectedThreadId ?? main;
+    // Never an exchange with itself (#555): `?bot=career&exchange=career` opens the plain chat, and one this
+    // refreshed roster no longer allows closes as an invalid exchange, its history entry replaced by the chat.
+    const linkedExchange = query.get("exchange");
+    const exchangeBotSlug = isExchangePeer(routeBot, bots.find((b) => b.slug === linkedExchange), localEnvironment()) ? linkedExchange : null;
     // The Bot's own chat is its plain view, as selectThread keeps it: presence then names the Bot, not a thread.
-    set({
+    (linkedExchange && !exchangeBotSlug ? asExchangeInvalidation : (update: () => void) => update())(() => set({
       selected: bots.includes(routeBot) ? routeBot.slug : `archived:${routeBot.mainThreadId}`,
       selectedThreadId,
-      exchangeBotSlug: bots.some((b) => b.slug === query.get("exchange")) ? query.get("exchange") : null,
+      exchangeBotSlug,
       // Only a link that names a request sets one: the address the app has since rewritten (boot reads
       // it again once the gateway answers) no longer carries it, and must not drop a focus still pending.
       // A notification without one, clicked in an open app, drops a focus still waiting elsewhere.
       ...(route.request && focusThread ? { requestFocus: { thread: focusThread, request: route.request } } : warm ? { requestFocus: null } : {}),
       ...(warm ? { page: null, projectItemId: null, ...closing } : {}),
-    });
+    }));
     opened = true;
   }
   if (route.room && (warm || !routeRoomOpened)) {
@@ -209,9 +239,15 @@ function openShareRoute() {
   if (id) set({ dialog: { kind: "share", id } });
 }
 
+// Tool rows load on demand; start alongside boot/cached copy when enabled so they paint with the chat.
+const preloadToolActivity = (settings?: Settings | null) => {
+  if (settings?.showToolActivity === true) void loadToolActivity().catch(() => {});
+};
+
 function openFromCopy(cachedBoot: CachedBoot) {
   storeShared.copied = true;
-  set({ botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+  set({ botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings, settingsConfirmed: false, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+  preloadToolActivity(cachedBoot.settings);
   // The share waits for confirmLaunch: an expired session must keep it through sign-in.
   launchSearch = openRoute(cachedBoot.bots, cachedBoot.historical, { share: false }) ? null : location.search;
   void hydrateRooms();
@@ -241,6 +277,7 @@ export function applyServerConfig(cfg: any) {
     patch.snoozePresets = cfg.settings.snoozePresets ?? [];
     patch.fallbackModel = cfg.settings.fallbackModelSelection ?? null;
     patch.threadGroups = { ...get().threadGroups, local: threadGroupsSetting(cfg.settings) };
+    patch.promptSuggestions = promptSuggestionsSetting(cfg.settings);
   }
   if (cfg.environment || "shellOlderSettled" in cfg || "threadFind" in cfg) {
     patch.runtimeFeatures = {
@@ -292,6 +329,8 @@ function startRuntime() {
       live = true;
       failures = 0;
       set({ connection, offline: false });
+      // The gateway is reachable: a launch from the saved copy that hasn't heard from it yet asks again.
+      void confirmSettings();
       if (storeShared.copied && was) announce("Connected");
       return;
     }
@@ -318,6 +357,7 @@ function startRuntime() {
   const wake = () => {
     if (document.visibilityState === "visible") {
       for (const client of allT3Clients()) client.checkAlive();
+      void loadPendingDrafts();
     }
   };
   document.addEventListener("visibilitychange", wake);
@@ -327,6 +367,7 @@ function startRuntime() {
       announce("Connected");
     }
     wake();
+    void confirmSettings();
     void refreshBots();
     resyncRooms();
     void loadMachines();
@@ -345,9 +386,11 @@ function startRuntime() {
     if (!get().offline) announce(storeShared.copied ? "Offline. Showing saved copies." : "Offline.");
     set({ offline: true });
   });
+  watchDrafts(() => void loadPendingDrafts());
+  void loadPendingDrafts();
   // Event-driven updates via /api/events SSE (replaces 5s bot poll, 2s room poll, and 60s machine poll).
   startGatewayEvents({
-    onBots: () => { if (navigator.onLine !== false) void refreshBots(); },
+    onBots: () => { if (navigator.onLine !== false) refreshBotsAfterEvent(); },
     onRooms: resyncRooms,
     onMachines: () => { if (navigator.onLine !== false) void loadMachines(true); },
     onMcp: notifyMcpChange,
@@ -409,32 +452,73 @@ export async function loadVault() {
   return items;
 }
 
-export async function loadMachines(fresh = false) {
-  const result = await api.machines(fresh).catch(() => null);
-  if (result) {
-    // Only a T3 that answered names this machine; "local" is a placeholder, so keep the last id seen.
-    const local = result.machines?.find((machine) => machine.local);
-    if (local?.status === "online") setLocalEnvironment(local.environmentId);
-    // A link opened before this answer named this machine by id: open it as the local thread it is.
-    const selected = get().selectedThreadId;
-    const target = selected ? threadTarget(selected) : null;
-    set({ machines: result.machines, ...(target && !target.environmentId && target.threadId !== selected ? { selectedThreadId: target.threadId } : {}) });
-    syncRemoteShells(result.machines);
-    syncRemoteTasks(result.machines);
-    // Remember peer Threebot URLs so this browser/PWA can fail over if this host goes down.
-    const nodes: Array<{ url: string; label: string; environmentId?: string }> = (result.machines ?? []).flatMap((m) =>
-      m.threebotUrl ? [{ url: m.threebotUrl, label: m.label, environmentId: m.environmentId }] : []);
-    if (typeof location !== "undefined" && location.origin.startsWith("http")) {
-      nodes.push({ url: location.origin, label: local?.label ?? location.hostname, environmentId: local?.environmentId });
-    }
-    if (nodes.length) rememberNodes(nodes);
+type MachinesLoadResult = Awaited<ReturnType<typeof api.machines>> | null;
+let machinesLoadSeq = 0;
+let latestFreshSeq = 0;
+let activeFreshCount = 0;
+let latestMachinesLoad: { seq: number; promise: Promise<MachinesLoadResult> } | null = null;
+let latestFreshLoad: { seq: number; promise: Promise<MachinesLoadResult> } | null = null;
+
+export function loadMachines(fresh = false): Promise<MachinesLoadResult> {
+  // Never let a non-fresh cached read supersede an in-flight forced probe.
+  if (!fresh && activeFreshCount > 0 && latestFreshLoad) return latestFreshLoad.promise;
+  const seq = ++machinesLoadSeq;
+  if (fresh) {
+    latestFreshSeq = seq;
+    activeFreshCount += 1;
   }
-  return result;
+  const promise: Promise<MachinesLoadResult> = (async (): Promise<MachinesLoadResult> => {
+    try {
+      const result = await api.machines(fresh).catch(() => null);
+      // If a newer loadMachines call started while this one was in flight, wait for and return that newer result
+      // instead of handing callers stale data as if it were fresh.
+      if (seq !== machinesLoadSeq) return latestMachinesLoad && latestMachinesLoad.seq !== seq ? latestMachinesLoad.promise : null;
+      if (!fresh && seq < latestFreshSeq && latestFreshLoad) return latestFreshLoad.promise;
+      if (result) {
+        // Only a T3 that answered names this machine; "local" is a placeholder, so keep the last id seen.
+        const local = result.machines?.find((machine) => machine.local);
+        if (local?.status === "online") setLocalEnvironment(local.environmentId);
+        // A link opened before this answer named this machine by id: open it as the local thread it is.
+        const selected = get().selectedThreadId;
+        const target = selected ? threadTarget(selected) : null;
+        set({ machines: result.machines, ...(target && !target.environmentId && target.threadId !== selected ? { selectedThreadId: target.threadId } : {}) });
+        syncRemoteShells(result.machines);
+        syncRemoteTasks(result.machines);
+        // Remember peer Threebot URLs so this browser/PWA can fail over if this host goes down.
+        const nodes: Array<{ url: string; label: string; environmentId?: string }> = (result.machines ?? []).flatMap((m) =>
+          m.threebotUrl ? [{ url: m.threebotUrl, label: m.label, environmentId: m.environmentId }] : []);
+        if (typeof location !== "undefined" && location.origin.startsWith("http")) {
+          nodes.push({ url: location.origin, label: local?.label ?? location.hostname, environmentId: local?.environmentId });
+        }
+        if (nodes.length) rememberNodes(nodes);
+      }
+      return result;
+    } finally {
+      if (fresh) {
+        activeFreshCount = Math.max(0, activeFreshCount - 1);
+        if (activeFreshCount === 0 && latestFreshLoad?.seq === seq) latestFreshLoad = null;
+      }
+    }
+  })();
+  latestMachinesLoad = { seq, promise };
+  if (fresh) latestFreshLoad = { seq, promise };
+  return promise;
 }
 
 export function machineOf(threadId: string | null | undefined, machines = get().machines): Machine | undefined {
   const environmentId = threadId ? threadTarget(threadId).environmentId : undefined;
   return environmentId ? machines?.find((machine) => machine.environmentId === environmentId) : undefined;
+}
+
+/** Whether a machine signs files: this one, or one paired directly. T3's link (or no route) signs none. */
+export function machineSigns(environmentId: string | undefined, machines = get().machines) {
+  const route = environmentId ? machines?.find((machine) => machine.environmentId === environmentId)?.route : "local";
+  return route === "local" || route === "direct";
+}
+
+/** Whether a thread's machine signs its files (see `machineSigns`). */
+export function signsFiles(threadId: string | null | undefined, machines = get().machines) {
+  return !!threadId && machineSigns(threadTarget(threadId).environmentId, machines);
 }
 
 export function linkedOnly(threadId: string | null | undefined) {

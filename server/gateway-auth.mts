@@ -2,6 +2,7 @@
 // exponential login backoff limiter, and THREEBOT_TRUST_LOCAL helpers.
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
+import { TLSSocket } from "node:tls";
 import http, { type IncomingMessage } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import path from "node:path";
@@ -15,8 +16,10 @@ import {
 } from "./auth-limiter.mts";
 import { exposureConfig, onTailnet, tailnetUserAllowed } from "./exposure.mts";
 import { createAccessStore, createRemoteAccess, createTailscale, remoteAppOrigin } from "./remote-access.mts";
+import { hostnameOf, trustedHost, trustedHosts } from "./request-host.mts";
 import { allowedOrigins } from "./request-origin.mts";
 import { safeEqual } from "./safe-equal.mts";
+import { createTailnetPeerVerifier } from "./tailnet-peer.mts";
 
 export { createLoginLimiter, isDirectLocalRequest, isTrustedLocalRequest, trustLocalEnabled };
 
@@ -26,7 +29,10 @@ export function cookies(req: IncomingMessage): Record<string, string> {
   const out: Record<string, string> = {};
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const [k, ...rest] = part.trim().split("=");
-    if (k) out[k] = decodeURIComponent(rest.join("="));
+    if (!k) continue;
+    const value = rest.join("=");
+    // Cookies are shared by every port of a host, so another app's `100%` arrives here too. Keep it as it is.
+    try { out[k] = decodeURIComponent(value); } catch { out[k] = value; }
   }
   return out;
 }
@@ -102,6 +108,34 @@ export async function createGatewayAuth({
 
   const originPolicy = { allowed: allowedOrigins(env as NodeJS.ProcessEnv), allowLoopback: !verifyAccess && !secondaryProfile };
   const exposure = exposureConfig(env as NodeJS.ProcessEnv);
+  // Ways in that carry no per-host credential also need a Host that DNS rebinding can't fake (request-host.mts).
+  const hostsTrusted = trustedHosts(env);
+  const refusedHosts = new Set<string>();
+  function hostAllowed(req: IncomingMessage, tailnet = false): boolean {
+    if (trustedHost(req, hostsTrusted, { tailnet })) return true;
+    const name = hostnameOf(req.headers.host).slice(0, 120) || "(none)";
+    if (refusedHosts.size < 50 && !refusedHosts.has(name)) {
+      refusedHosts.add(name);
+      console.warn(`refused sign-in-free access for host ${name}: add it to ALLOWED_HOSTS in .env if that's this machine`);
+    }
+    return false;
+  }
+  const tailnetPeer = createTailnetPeerVerifier({ env });
+  const refusedTailnetReasons = new Set<string>();
+  let warnedTailnetPassword = false;
+  function tailnetRequestAllowed(req: IncomingMessage): boolean {
+    if (!hostAllowed(req, true)) return false;
+    if (!tailnetUserAllowed(req, exposure)) return false;
+    const peer = tailnetPeer.verifyPeer(req);
+    if (!peer.ok) {
+      if (!refusedTailnetReasons.has(peer.reason)) {
+        refusedTailnetReasons.add(peer.reason);
+        console.warn(`refused tailnet request (${peer.reason}): requests on the tailnet listener must arrive through tailscale serve from another tailnet device`);
+      }
+      return false;
+    }
+    return true;
+  }
   // TAILNET_PORT=0 with TAILNET_USERS takes any free port, as PORT=0 does; the startup line prints it.
   const envTailnet = exposure.tailnetPort > 0 || (env.TAILNET_PORT === "0" && exposure.tailnetUsers.size > 0);
   const loginLimiter: LoginLimiter = createLoginLimiter();
@@ -131,6 +165,10 @@ export async function createGatewayAuth({
     tailnetServer = listener;
     exposure.tailnetPort = (listener.address() as AddressInfo).port;
     console.log(`tailnet listener on 127.0.0.1:${exposure.tailnetPort}`);
+    if (!tailnetPeer.enforcesPeerUid && !warnedTailnetPassword && !(await passwordRequired())) {
+      warnedTailnetPassword = true;
+      console.warn("tailnet listener: set a Threebot password (threebot password or Settings -> Remote access) to prevent other local processes from spoofing Tailscale headers on this OS");
+    }
   }
 
   async function closeTailnet() {
@@ -180,8 +218,16 @@ export async function createGatewayAuth({
   const publicPortClosed = (req: IncomingMessage) => exposure.landingOnly && !onTailnet(req, exposure);
 
   async function authed(req: IncomingMessage) {
+    // A direct Wi-Fi client must always have a current password session, even during a settings change.
+    if (req.socket instanceof TLSSocket) return (await passwordRequired()) && validSession(cookies(req)[COOKIE]);
     // Tailscale identity is the only way in on this port, and it counts nowhere else.
-    if (onTailnet(req, exposure)) return tailnetUserAllowed(req, exposure);
+    // It also requires a trusted host (no DNS rebinding), a verified local tailscaled peer
+    // with a non-self X-Forwarded-For, and—whenever a password is set—a valid session cookie.
+    if (onTailnet(req, exposure)) {
+      if (!tailnetRequestAllowed(req)) return false;
+      if (await passwordRequired()) return validSession(cookies(req)[COOKIE]);
+      return true;
+    }
     // Explicit THREEBOT_TRUST_LOCAL opt-in: only unproxied direct loopback requests with a loopback Host.
     if (isTrustedLocalRequest(req, { env })) return true;
     const jar = cookies(req);
@@ -191,7 +237,12 @@ export async function createGatewayAuth({
     }
     if (await passwordRequired()) return validSession(jar[COOKIE]);
     // No password: Cloudflare Access is the only way in. Without Access configured either, it's an open dev setup.
-    return !verifyAccess;
+    return !verifyAccess && hostAllowed(req);
+  }
+
+  function canLogin(req: IncomingMessage): boolean {
+    if (onTailnet(req, exposure)) return tailnetRequestAllowed(req);
+    return true;
   }
 
   /** Stable non-secret identifier for the authenticated browser/user session (e.g. OAuth PKCE callback binding). */
@@ -240,6 +291,8 @@ export async function createGatewayAuth({
     passwordRequired,
     passwordMatches,
     authed,
+    canLogin,
+    isOnTailnet: (req: IncomingMessage) => onTailnet(req, exposure),
     isTrustedLocal: (req: IncomingMessage) => isTrustedLocalRequest(req, { env }),
     attachServer(server: http.Server) {
       mainServer = server;

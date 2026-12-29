@@ -6,7 +6,7 @@ Extend your Bots safely with curated MCP servers from `swk-tools/threebot-catalo
 
 Browse every connector and template on the web at **[threebot.dev/catalog](https://threebot.dev/catalog/)**: copy an MCP config, download a template's JSON, or use **[Submit to Catalog](https://threebot.dev/catalog/#submit)** to open a pull request or issue on `swk-tools/threebot-catalog`.
 
-In the app, open **Settings → Apps → Browse** to connect apps from the open-source **`swk-tools/threebot-catalog`** registry: one card per app with its icon and a one-line description; local commands are tagged **Runs locally** ([mcp.md](mcp.md#settings--apps) has how cards merge and connect).
+In the app, open **Settings → Apps → Browse** to connect apps from the open-source **`swk-tools/threebot-catalog`** registry: one card per app with its icon and a one-line description; local commands are tagged **Runs locally** ([mcp.md](mcp.md#settings--apps) has how cards merge and connect). A few hosted apps, such as Asana, Box, Canva and the official Slack server, want your own OAuth app before Threebot can sign in; [mcp.md](mcp.md#apps-that-need-your-own-oauth-app) covers that dialog.
 
 ### Two Trust Tiers
 

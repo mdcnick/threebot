@@ -5,8 +5,6 @@ import {
   mixRgbaColors,
   parseCssColor,
   rgbaToHex,
-  safeDownloadFilename,
-  triggerBlobDownload,
 } from "./htmlRenderProtocol";
 import { readActiveHtmlRenderTheme } from "./useHtmlRenderTheme";
 
@@ -519,15 +517,4 @@ export async function copyTableAsPng(
   const renderErr = await pngFailure;
   if (renderErr) throw renderErr;
   return await pngPromise;
-}
-
-/** Export an HTML `<table>` as a high-DPI PNG and trigger a browser download. */
-export async function downloadTableAsPng(
-  tableEl: HTMLTableElement,
-  themeInput?: Partial<TableExportTheme>,
-  options: TablePngOptions & { filename?: string } = {},
-): Promise<Blob> {
-  const blob = await exportTableAsPng(tableEl, themeInput, options);
-  triggerBlobDownload(blob, safeDownloadFilename(options.filename ?? "table", "png"));
-  return blob;
 }

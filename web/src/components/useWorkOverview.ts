@@ -3,12 +3,16 @@ import { api } from "../lib/api";
 import { threadKey, threadTarget } from "../lib/t3";
 import type { Machine, Subagent, ThreadShell } from "../lib/types";
 import { placeOf, threadGroupOf } from "../lib/threadGroups";
-import { botGroups, compareWork, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
+import { botMainThreadKey } from "../lib/botThreads";
+import { conversation } from "../lib/reviewedActions";
+import { botGroups, compareWork, draftRows, nextFailureExpiry, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
 import { planWorkWatch, type RemoteWork } from "../lib/workWatch";
 import { isWorkflowStep } from "../lib/workflowSteps";
 import { pendingCardFor, withPendingCard } from "../lib/t3Cards";
 import { loadThreadFamily, useApp, watchThread } from "../store";
-import { scopedShell } from "../store/threadsSlice";
+import { isThreadProjectionFresh, scopedShell } from "../store/threadsSlice";
+import { isUserFacingPendingRuntimeRequest } from "../lib/runtimeRequests";
+import { pendingEntryRequestId, pendingThreadEntriesFor, reconcilePendingRequestIds } from "../lib/pendingEntries";
 import { useLinkedWorkRequests } from "./useLinkedWorkRequests";
 
 const NO_MACHINES: Machine[] = [];
@@ -80,6 +84,7 @@ export function useWorkOverview(open: boolean): WorkRow[] {
   const previews = useApp((s) => s.previews);
   const tasks = useApp((s) => s.tasks);
   const records = useApp((s) => s.routineAlerts);
+  const drafts = useApp((s) => s.pendingDrafts);
   const connection = useApp((s) => s.connection);
   const machines = useApp((s) => s.machines) ?? NO_MACHINES;
   // Directly paired machines' shells come from the store's one stream per machine (syncRemoteShells).
@@ -109,7 +114,7 @@ export function useWorkOverview(open: boolean): WorkRow[] {
   const activeDelegates = useMemo(() => [...delegates.keys()].filter((id) => workState(undefined, agents.get(id))?.group === "working"), [agents, delegates]);
   const findLinkedWork = machines.some((machine) => machine.route === "linked");
   const ancestry = useMemo(() => ({ threads, environmentKey, delegates }), [threads, environmentKey, delegates]);
-  const roster = useMemo(() => workRoots(Object.values(bots), tasks, records), [bots, tasks, records]);
+  const roster = useMemo(() => workRoots(Object.values(bots), tasks, records, environmentKey), [bots, tasks, records, environmentKey]);
   const [origins, setOrigins] = useState<Record<string, RoutineOrigin>>({});
   const requested = useRef(new Map<string, { phase: string; stamp: string; complete: boolean }>());
 
@@ -166,11 +171,20 @@ export function useWorkOverview(open: boolean): WorkRow[] {
   const groups = useMemo(() => botGroups(Object.values(bots), ancestry, groupMachines), [bots, ancestry, groupMachines]);
   const ownerOf = (id: string) => workOwner(id, ancestry, roots, groups);
   const routes = new Map(machines.map((machine) => [machine.environmentId, machine.route]));
+  const now = Date.now();
   const linkedTargets = [...agents].flatMap(([id, agent]) => {
     const environmentId = agent.remoteChild?.environmentId;
-    return environmentId && routes.get(environmentId) === "linked" && workState(undefined, agent)?.group === "working" && ownerOf(id) ? [id] : [];
+    if (!environmentId || routes.get(environmentId) !== "linked" || !ownerOf(id)) return [];
+    const agentWork = workState(undefined, agent, now);
+    if (agentWork?.group === "working") return [id];
+    if (open && agentWork && Date.parse(agentWork.at ?? "") >= now - WORK_DAY) return [id];
+    return [];
   }).sort().join("\n");
-  const linkedRequests = useLinkedWorkRequests(linkedTargets, connection === "open");
+  const allLinkedTargets = [...agents].flatMap(([id, agent]) => {
+    const environmentId = agent.remoteChild?.environmentId;
+    return environmentId && routes.get(environmentId) === "linked" && ownerOf(id) ? [id] : [];
+  }).sort().join("\n");
+  const linkedRequests = useLinkedWorkRequests(linkedTargets, connection === "open", allLinkedTargets);
 
   // Parent projections supply native child outcomes and delegation edges missing from older shells.
   // With another machine linked or paired, a conversation holding a delegation there is watched too, so
@@ -216,18 +230,73 @@ export function useWorkOverview(open: boolean): WorkRow[] {
     // A remote transcript projection is not a shell. Its live status comes from a directly paired machine's shell stream.
     const shell = thread?.environmentId && routes.get(thread.environmentId) !== "direct" ? undefined : thread;
     if (!shell && !agent?.remoteChild) continue;
-    // T3's move and feedback cards wait on the user without a pending request on the shell.
-    const state = workState(withPendingCard(shell, shell ? pendingCardFor({ threadData: data, previews }, id) : null), agent);
-    if (!state) continue;
     const bot = ownerOf(id);
     if (!bot) continue;
+    // T3's move and feedback cards wait on the user without a pending request on the shell.
+    const state = workState(withPendingCard(shell, shell ? pendingCardFor({ threadData: data, previews }, id) : null), agent);
     const child = agent?.remoteChild;
     const route = child ? routes.get(child.environmentId) : undefined;
     const inApp = !child || !!shell || route === "linked" || route === "direct";
     const common = { id, bot, title: shell?.title || agent?.title || thread?.title || "Untitled thread", inApp, threadGroup: threadGroupOf(shell, groupMachines), place: placeOf(shell) };
-    if (route === "linked" && state.group === "working" && linkedRequests[id] && agent) {
-      rows.push({ ...common, group: "needs", status: "Needs you", request: { kind: "linked" }, at: agent.updatedAt });
-    } else rows.push({ ...common, ...state });
+    const linkedCount = linkedRequests[id] ?? 0;
+    if (route === "linked" && linkedCount > 0 && agent) {
+      rows.push({ ...common, group: "needs", status: "Needs you", request: { kind: "linked", ...(linkedCount > 1 ? { count: linkedCount } : {}) }, at: agent.updatedAt, startedAt: state?.group === "working" ? state.startedAt : null, endedAt: null });
+      continue;
+    }
+    if (shell && !shell.archivedAt) {
+      const projection = data[id];
+      const liveProjection = projection?.loaded && !projection.stale && !projection.streamClosed && isThreadProjectionFresh(id) ? projection : undefined;
+      const entries = liveProjection ? pendingThreadEntriesFor(liveProjection, bot, id) : [];
+      const hasInteractiveProjectionRequest = entries.some((entry) => entry.kind !== "card")
+        || Object.values(liveProjection?.requests ?? {}).some(isUserFacingPendingRuntimeRequest);
+      if (state?.group === "needs" && state.request?.kind === "inline") {
+        const reconciled = reconcilePendingRequestIds(shell, liveProjection, entries);
+        const count = liveProjection ? Math.max(1, reconciled.size) : (state.request.count ?? 1);
+        rows.push({
+          ...common,
+          group: "needs",
+          status: "Needs you",
+          at: state.at,
+          startedAt: state.startedAt,
+          endedAt: state.endedAt,
+          request: { kind: "inline", id: state.request.id, ...(count > 1 ? { count } : {}) },
+        });
+        continue;
+      }
+      if (hasInteractiveProjectionRequest) {
+        const reconciled = reconcilePendingRequestIds(shell, liveProjection, entries);
+        const firstId = entries[0] ? pendingEntryRequestId(entries[0]) : [...reconciled][0];
+        const count = reconciled.size;
+        rows.push({
+          ...common,
+          group: "needs",
+          status: "Needs you",
+          at: shell.updatedAt,
+          startedAt: state?.group === "working" ? state.startedAt : null,
+          endedAt: null,
+          request: { kind: "inline", id: firstId, ...(count > 1 ? { count } : {}) },
+        });
+        continue;
+      }
+    }
+    if (!state) continue;
+    rows.push({ ...common, ...state });
   }
+  rows.push(...draftRows(drafts, Object.values(bots), (bot) => {
+    const key = botMainThreadKey(bot);
+    const chat = key ? conversation(key) : null;
+    // A chat Threebot only reaches through T3's link shows no draft cards.
+    const route = chat ? routes.get(chat.environmentId) : undefined;
+    return route === "linked" || route === "none" ? null : chat;
+  }));
+  // An unseen failure leaves Needs you a day after it ended. Rebuild the rows then, so the sidebar's count
+  // and Work agree without a periodic timer.
+  const [, setExpired] = useState(0);
+  const expiry = nextFailureExpiry(rows);
+  useEffect(() => {
+    if (expiry === null) return;
+    const timer = setTimeout(() => setExpired((count) => count + 1), Math.min(Math.max(0, expiry - Date.now()) + 1_000, 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [expiry]);
   return rows.sort(compareWork);
 }

@@ -96,11 +96,26 @@ const menuItem = (label) => [...document.querySelectorAll("[role=menuitem]")].fi
 const titles = (scope) => [...scope.querySelectorAll("[data-thread-id]")].map((el) => el.getAttribute("data-thread-id"));
 
 const renderCard = () => act(async () => { root.render(h(BotThreadsCard, { bot: alpha })); for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+const expandCard = async () => {
+  const toggle = host.querySelector("section.bot-threads > h3 > button");
+  assert.ok(toggle, "card disclosure button exists inside h3");
+  if (toggle.getAttribute("aria-expanded") !== "true") await click(toggle);
+};
+const collapseCard = async () => {
+  const toggle = host.querySelector("section.bot-threads > h3 > button");
+  assert.ok(toggle, "card disclosure button exists inside h3");
+  if (toggle.getAttribute("aria-expanded") === "true") await click(toggle);
+};
 
 test("the Bot's card lists its group across projects and machines, never another Bot's main or an off machine's thread", async () => {
   const rows = botThreadRows(alpha, threads(), [launch("launched"), launch("docs")], {}, { machines: useApp.getState().threadGroups, mains: new Set(["main", "beta-main"]) });
   assert.deepEqual(rows.map((row) => [row.key, row.threadGroup?.id ?? null]), [["launched", null], ["docs", G.id], [studioKey("ios"), G.id]], "a launched thread in the group is one row, not two");
   await renderCard();
+  assert.equal(host.querySelector("section.bot-threads").getAttribute("data-bot-threads-state"), "collapsed");
+  assert.equal(host.querySelector("[data-bot-threads-status]").getAttribute("data-bot-threads-status"), "running");
+  assert.equal(host.querySelector("[data-bot-threads-summary]").textContent, "2 running · 3 total");
+  assert.equal(host.querySelector(`[data-bot-thread-group='${G.id}']`), null, "grouped rows stay collapsed until expanded");
+  await expandCard();
   const group = host.querySelector(`[data-bot-thread-group='${G.id}']`);
   assert.ok(group, "the group has its block");
   assert.match(group.querySelector(`[data-thread-group='${G.id}']`).textContent, /Release checks· 2/);
@@ -116,6 +131,7 @@ test("with Thread groups off, or on an older T3 Code, the card is as before", as
   for (const threadGroups of [{ local: false, [STUDIO]: true }, {}]) {
     await act(async () => useApp.setState({ threadGroups }));
     await renderCard();
+    await expandCard();
     assert.equal(host.querySelector("[data-bot-thread-group]"), null);
     assert.equal(host.querySelector("[data-thread-group]"), null);
     assert.deepEqual(titles(host), ["launched"]);
@@ -127,6 +143,7 @@ test("rename changes every member on its own machine, checked against the group 
   const old = { id: G.id, name: "Old checks" };
   useApp.setState((s) => ({ threads: { ...s.threads, [studioKey("ios")]: { ...s.threads[studioKey("ios")], group: old } } }));
   await renderCard();
+  await expandCard();
   await click(button(`Group actions for ${G.name}`));
   await click(menuItem("Rename group"));
   const input = host.querySelector("input[aria-label='Group name']");
@@ -150,6 +167,7 @@ test("rename changes every member on its own machine, checked against the group 
 test("a machine that refuses puts the others back and says why", async () => {
   mock(clients.studio, STUDIO, { refuse: (command) => command.group?.name === "Ship it" || command.group === null ? "Thread groups is off on this machine. Turn it on in its Settings → Labs." : null });
   await renderCard();
+  await expandCard();
   await click(button(`Group actions for ${G.name}`));
   await click(menuItem("Ungroup"));
   const sent = dispatched("thread.group.set");
@@ -163,6 +181,7 @@ test("a machine that refuses puts the others back and says why", async () => {
 
 test("settle and remove act on the threads under the heading", async () => {
   await renderCard();
+  await expandCard();
   await click(button(`Group actions for ${G.name}`));
   await click(menuItem("Settle group"));
   assert.deepEqual(dispatched("thread.settle").map((c) => [c.environmentId, c.threadId]).sort(), [["local", "docs"], [STUDIO, "ios"]], "the Bot's own conversation stays open");
@@ -180,6 +199,7 @@ test("Remove from group is offered when the heading lists one thread of a larger
   // Only the Bot's own conversation and one launch are grouped: the card lists the launch alone.
   useApp.setState((s) => ({ threads: { ...s.threads, [studioKey("ios")]: { ...s.threads[studioKey("ios")], group: null }, "beta-main": { ...s.threads["beta-main"], group: null } } }));
   await renderCard();
+  await expandCard();
   await click(button(`Group actions for ${G.name}`));
   await click(menuItem("Remove from group"));
   await click(menuItem("Write the notes"));
@@ -248,6 +268,7 @@ test("a group arrives and changes live through the shell stream's thread.updated
   for (const id of ["main", "docs", "launched"]) delete plain[id].group;
   await act(async () => push({ kind: "snapshot", snapshot: { projects: [], threads: [plain.main, plain.docs, plain.launched] } }));
   await renderCard();
+  await expandCard();
   assert.equal(host.querySelector("[data-bot-thread-group]"), null);
   assert.deepEqual(titles(host), ["launched"]);
   await act(async () => { push({ kind: "thread.updated", thread: { ...plain.main, group: G } }); push({ kind: "thread.updated", thread: { ...plain.docs, group: G } }); });
@@ -257,4 +278,43 @@ test("a group arrives and changes live through the shell stream's thread.updated
   await act(async () => push({ kind: "thread.updated", thread: { ...plain.docs, group: null } }));
   await settle();
   assert.equal(host.querySelector("[data-bot-thread-group]"), null, "ungrouped live");
+});
+
+test("collapsing and reopening keeps an in-flight group action locked and scrolling closes the group menu", async () => {
+  const pending: Array<() => void> = [];
+  const defer = (client, environmentId) => {
+    client.dispatch = (command) => {
+      calls.push({ environmentId, tag: "dispatch", command });
+      return new Promise((resolve) => { pending.push(() => resolve({ sequence: 1 })); });
+    };
+  };
+  defer(t3, "local");
+  defer(clients.studio, STUDIO);
+
+  await renderCard();
+  await expandCard();
+
+  // Scrolling the inner list closes an open group menu so it never floats detached from its trigger.
+  await click(button(`Group actions for ${G.name}`));
+  assert.ok(document.querySelector("[role=menu]"), "group menu opens");
+  await act(async () => host.querySelector("[data-bot-threads-list]").dispatchEvent(new window.Event("scroll", { bubbles: false })));
+  assert.equal(document.querySelector("[role=menu]"), null, "inner list scroll closes the group menu");
+
+  // Starting Settle group locks the group even across collapse and reopen until the pending commands resolve.
+  await click(button(`Group actions for ${G.name}`));
+  await click(menuItem("Settle group"));
+  assert.equal(dispatched("thread.settle").length, 2, "settle dispatched once for each member");
+  assert.equal(button(`Group actions for ${G.name}`).disabled, true, "actions button is locked while pending");
+
+  await collapseCard();
+  await expandCard();
+  const reopenedButton = button(`Group actions for ${G.name}`);
+  assert.equal(reopenedButton.disabled, true, "busy lock survives collapse and reopen");
+  await click(reopenedButton);
+  assert.equal(document.querySelector("[role=menu]"), null, "locked button does not reopen menu");
+  assert.equal(dispatched("thread.settle").length, 2, "no duplicate commands while pending");
+
+  await act(async () => { for (const resolve of pending.splice(0)) resolve(); });
+  await settle();
+  assert.equal(button(`Group actions for ${G.name}`).disabled, false, "actions button unlocks after completion");
 });

@@ -5,7 +5,7 @@
 import type { T3Call, T3Stream } from "../server/t3-extended-rpc.mts";
 
 export type FakeInteraction =
-  | { type: "browser"; id: string; url: string; requiresConsent: boolean; acceptsCallback?: boolean }
+  | { type: "browser"; id: string; url: string; requiresConsent: boolean; acceptsCallback?: boolean; callbackKind?: "url" | "code" }
   | { type: "deviceCode"; id: string; url: string; userCode: string }
   | { type: "terminal"; id: string; output: string; outputOffset?: number }
   | { type: "credentials"; id: string; fields: Array<{ name: string; label: string; secret: boolean }> };

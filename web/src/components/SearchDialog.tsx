@@ -1,28 +1,31 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { Brain, BriefcaseBusiness, ChevronLeft, Clock, CornerUpLeft, FileText, FolderKanban, Info, LayoutGrid, Library, Link2, Monitor, Map as MapIcon, MessageCircle, MessageSquareText, Moon, PanelLeft, PanelRight, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Sun, Users, Vault, X } from "lucide-react";
+import { Brain, BriefcaseBusiness, ChevronLeft, Clock, CornerUpLeft, FileText, Focus, FolderKanban, Info, Keyboard, LayoutGrid, Library, Link2, Monitor, Map as MapIcon, MessageCircle, MessageSquareText, Moon, PanelLeft, PanelRight, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Sun, Users, Vault, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { Modal } from "./ui";
-import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBotMap, openDialog, openProjects, openWork, saveSettings, selectThread, setBotModel, setDetailsOpen, setSidebarCompact, showRoom, startSideChat, toast, useApp, useExecutorOn, useProjectsOn, type SearchFilter } from "../store";
+import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBotMap, openDialog, openProjects, openWork, projectsEnabled, saveSettings, selectThread, setBotModel, setDetailsOpen, setSidebarCompact, toggleFocusMode, showRoom, startSideChat, toast, topicsOf, useApp, useExecutorOn, useProjectsOn, type SearchFilter } from "../store";
 import { appendPrompt } from "../lib/chatDrafts";
 import { botScopedKey } from "../lib/botThreads";
 import { workspaceClient } from "../lib/workspaceTransport";
-import { copyText, t3, threadKey } from "../lib/t3";
+import { copyText, t3, threadClient, threadKey, threadTarget } from "../lib/t3";
 import { executorApi, type ExecutorApp } from "../lib/executor";
-import { cycleFilter, parseQuery, scoreMatch, shortcutLabel, type Searchable } from "../lib/commandPalette";
+import { APPLE, cycleFilter, parseQuery, scoreMatch, shortcutLabel, type Searchable } from "../lib/commandPalette";
 import { useGlobalShortcutsActive } from "../lib/shortcuts";
-import { chatModelFrom, testRoutine } from "../lib/routines";
+import { chatModelFrom, isRoutineRunning, testRoutine } from "../lib/routines";
 import { applyModelPreferences } from "../lib/modelPicker";
 import { getDisplayModelName, getTriggerDisplayModelName, selectionForModel } from "../lib/modelTraits";
 import { canStartSideChat } from "../lib/sideChats";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
+import { useScopedModelLabelData } from "../lib/useModelPickerData";
 import { isWorkflowStep } from "../lib/workflowSteps";
 import { compareWork, workOwner, workRoots, workState } from "../lib/workOverview";
+import { useWorkRows } from "./useWorkOverview";
 import { routineOwner } from "../lib/routineAlerts";
 import { WorkspaceResourceViewer } from "./WorkspaceResource";
 import type { Bot, DetailsTab, ModelSelection, Provider } from "../lib/types";
 import type { RoomSummary } from "../lib/rooms";
 import { useT, type MessageKey } from "../i18n";
+import { EmptyState } from "./EmptyState";
 
 type Filter = SearchFilter;
 const FILTERS: Filter[] = ["All", "Actions", "Bots", "Rooms", "Messages", "Routines", "Files", "Apps"];
@@ -38,14 +41,13 @@ const FILTER_LABEL_KEY: Record<Filter, MessageKey> = {
 };
 const MIN_MESSAGE_QUERY = 2;
 const CURATED = 5;
-const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 
 type MessageMatch = { threadId: string; projectId: string; snippet: string; messageId?: string };
 type Action = { kind: "action"; key: string; group: "bot" | "app" | "routine"; title: string; detail: string; icon: ComponentType<{ size?: number }>; keywords?: string; shortcut?: string; count?: number; confirm?: boolean; quick?: boolean; run: () => void };
 type Result =
   | { kind: "bot"; key: string; bot: Bot; detail: string }
   | { kind: "room"; key: string; room: RoomSummary; detail: string }
-  | { kind: "message"; key: string; bot: Bot; detail: string; threadId: string; messageId?: string }
+  | { kind: "message"; key: string; bot: Bot; title?: string; detail: string; threadId: string; messageId?: string }
   | { kind: "file"; key: string; threadId: string; title: string; detail: string; path: string }
   | { kind: "app"; key: string; title: string; detail: string }
   | { kind: "routine"; key: string; bot: Bot; title: string; detail: string }
@@ -92,10 +94,11 @@ export function SearchDialog() {
   const machines = useApp((s) => s.machines);
   const threads = useApp((s) => s.threads);
   const projects = useApp((s) => s.projects);
-  const providers = useApp((s) => s.providers);
-  const preferences = useApp((s) => s.providerModelPreferences);
+  const localProviders = useApp((s) => s.providers);
+  const localPreferences = useApp((s) => s.providerModelPreferences);
   const selected = useApp((s) => s.selected);
   const selectedThreadId = useApp((s) => s.selectedThreadId);
+  const focusMode = useApp((s) => s.focusMode);
   const detailsOpen = useApp((s) => s.detailsOpen);
   const sidebarCompact = useApp((s) => s.sidebarCompact);
   const autoReview = useApp((s) => s.settings?.autoReview !== false);
@@ -105,7 +108,7 @@ export function SearchDialog() {
   const executorOn = useExecutorOn();
   const filters = executorOn ? FILTERS : FILTERS.filter((name) => name !== "Apps");
   // Work, the Bot Map, Projects and Rooms keep the last Bot selected; its actions belong to its chat only.
-  const chatShown = useApp((s) => s.page === null || (s.page === "projects" && s.settings?.beta?.projects !== true));
+  const chatShown = useApp((s) => s.page === null || (s.page === "projects" && !projectsEnabled(s)));
   const [session] = useState(() => useApp.getState().searchSession);
   const [q, setQ] = useState(session.query);
   const [i, setI] = useState(session.index);
@@ -123,6 +126,7 @@ export function SearchDialog() {
   const [matches, setMatches] = useState<MessageMatch[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
+  const workRows = useWorkRows();
   const { command, text } = parseQuery(q);
   const view: Filter = command ? "Actions" : filter;
   const needle = text.toLowerCase();
@@ -130,6 +134,10 @@ export function SearchDialog() {
   const workspaceKey = JSON.stringify(Object.values(bots).map((bot) => [bot.slug, bot.workspaceRoot, botMainThreadKey(bot)]));
   const bot = selected && chatShown ? bots[selected] : undefined;
   const threadId = bot ? selectedThreadId ?? botMainThreadKey(bot) : null;
+  // A conversation on a paired machine can only use that machine's models; they load while the palette is open.
+  const scoped = useScopedModelLabelData({ threadId, watch: true });
+  const providers = useMemo(() => scoped.isRemote ? scoped.providers.filter((provider) => provider.enabled && provider.status === "ready") : localProviders, [scoped.isRemote, scoped.providers, localProviders]);
+  const preferences = scoped.isRemote ? scoped.preferences : localPreferences;
 
   useEffect(() => {
     setMatches([]); setFiles([]); setErrors([]); setLoading(false);
@@ -167,26 +175,36 @@ export function SearchDialog() {
   }, [remoteNeedle, view, workspaceKey, executorOn]);
 
   // What waits on a person here: Work's "Needs you" rows for this device's threads (a pending request, or a
-  // recent failure not yet opened), with Work's owner and order.
+  // recent failure not yet opened), and the drafts Bots proposed, with Work's owner and order.
   const needs = useMemo(() => {
-    const { roots } = workRoots(Object.values(bots), tasks, routineAlerts);
     const local = machines?.find((machine) => machine.local)?.environmentId;
-    const ancestry = { threads, delegates: new Map<string, string>(), environmentKey: (environmentId: string, threadId: string) => environmentId === local ? threadId : threadKey({ environmentId, threadId }) };
-    return Object.entries(threads).flatMap(([id, thread]) => {
+    const environmentKey = (environmentId: string, threadId: string) => environmentId === local ? threadId : threadKey({ environmentId, threadId });
+    const { roots } = workRoots(Object.values(bots), tasks, routineAlerts, environmentKey);
+    const ancestry = { threads, delegates: new Map<string, string>(), environmentKey };
+    const waiting = Object.entries(threads).flatMap(([id, thread]) => {
       const state = isWorkflowStep(thread) ? undefined : workState(thread);
       const owner = state?.group === "needs" ? workOwner(id, ancestry, roots) : undefined;
-      return state && owner ? [{ ...state, id, owner, thread }] : [];
-    }).sort(compareWork).map(({ id, owner, thread, status }): Extract<Result, { kind: "work" }> => (
-      { kind: "work", key: `work:${id}`, bot: owner, title: thread.title, detail: status === "Failed" ? `${owner.name} · Failed` : owner.name, threadId: id }));
-  }, [threads, bots, tasks, routineAlerts, machines]);
-  const currentModel = bot ? chatModelFrom(bot, bot.mainThreadId ? threads[botMainThreadKey(bot)!] : undefined, bot.projectId ? projects[botScopedKey(bot, bot.projectId)] : undefined) : null;
+      return state && owner ? [{ ...state, id, owner, title: thread.title, threadId: id }] : [];
+    });
+    const drafts = workRows.flatMap((row) => row.group === "needs" && row.request?.kind === "draft"
+      ? [{ ...row, owner: row.bot, title: t("work.draftTo", { to: row.title }), threadId: row.bot.mainThreadId! }] : []);
+    return [...waiting, ...drafts].sort(compareWork).map(({ id, owner, title, status, threadId }): Extract<Result, { kind: "work" }> => (
+      { kind: "work", key: `work:${id}`, bot: owner, title, detail: status === "Failed" ? `${owner.name} · Failed` : owner.name, threadId }));
+  }, [t, threads, bots, tasks, routineAlerts, machines, workRows]);
+  // Another conversation of the Bot keeps its own model, as in Details: it shows and changes only that thread,
+  // also before its shell has arrived (a link straight into it). A Bot with no main chat has only its default.
+  const otherThread = bot && selectedThreadId && (bot.mainThreadId || threads[selectedThreadId]) && selectedThreadId !== botMainThreadKey(bot) && selectedThreadId !== bot.mainThreadId ? selectedThreadId : null;
+  const botProject = bot?.projectId ? projects[botScopedKey(bot, bot.projectId)] : undefined;
+  const currentModel = !bot ? null : otherThread
+    ? threads[otherThread]?.modelSelection ?? botProject?.defaultModelSelection ?? null
+    : chatModelFrom(bot, bot.mainThreadId ? threads[botMainThreadKey(bot)!] : undefined, botProject);
   const enterModels = () => { setModels(true); setQ(""); setI(0); input.current?.focus({ preventScroll: true }); };
   const leaveModels = () => { setModels(false); setQ(""); setI(0); input.current?.focus({ preventScroll: true }); };
 
   const actions = useMemo(() => {
     const list: Action[] = [];
     const close = () => openDialog(null);
-    // Closing the palette goes Back in history, and returning to the chat entry closes Details. A
+    // Closing the palette goes Back in history, and on a phone returning to the chat entry closes Details. A
     // Details action moves forward instead, as opening a search result does.
     const closeForward = () => useApp.setState((s) => ({ dialog: null, searchResultRevision: s.searchResultRevision + 1 }));
     const add = (id: string, action: Omit<Action, "kind" | "key" | "group">, group: Action["group"] = "app") => list.push({ kind: "action", key: `action:${id}`, group, ...action });
@@ -194,6 +212,7 @@ export function SearchDialog() {
     if (bot) {
       const hasModels = providers.some((provider) => provider.models.length > 0);
       if (hasModels) add("model", { title: t("nav.commandPalette.actionSwitchModel"), detail: `${bot.name} · ${currentModelName(currentModel, providers, t("bots.details.defaultModel"))}`, icon: Sparkles, keywords: "change model ai llm", quick: true, run: enterModels }, "bot");
+      if (!(typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches)) add("focus", { title: t(focusMode ? "chat.exitFocus" : "chat.enterFocus"), detail: bot.name, icon: Focus, shortcut: "mod+shift+f", keywords: "focus mode concentrate distraction", quick: true, run: () => { close(); toggleFocusMode(); } }, "bot");
       add("details-toggle", { title: detailsOpen ? t("nav.commandPalette.actionHideDetails") : t("nav.commandPalette.actionShowDetails"), detail: `${bot.name} · ${t("bots.tabs.details")}`, icon: PanelRight, shortcut: "mod+alt+b", keywords: "toggle details drawer panel", quick: true, run: () => { closeForward(); setDetailsOpen(!detailsOpen); } }, "bot");
       add("details", { title: t("nav.commandPalette.actionOpenDetails"), detail: bot.name, icon: Info, keywords: "profile settings routines", run: openTab("details") }, "bot");
       add("memory", { title: t("nav.commandPalette.actionOpenMemory"), detail: bot.name, icon: Brain, keywords: "remember notes", run: openTab("memory") }, "bot");
@@ -217,6 +236,7 @@ export function SearchDialog() {
     add("new-bot", { title: t("nav.newBot"), detail: t("nav.createBotDetail"), icon: Plus, shortcut: "mod+n", keywords: "create add", quick: true, run: () => openDialog("new-bot") });
     add("templates", { title: t("nav.templates"), detail: t("nav.newBot"), icon: Sparkles, keywords: "create", run: () => openDialog("templates") });
     add("new-room", { title: t("nav.newRoom"), detail: t("nav.newRoomDetail"), icon: Users, keywords: "create add group", run: () => openDialog({ kind: "room" }) });
+    add("shortcuts", { title: t("settings.general.keyboardShortcuts"), detail: t("settings.pane.general"), icon: Keyboard, shortcut: "mod+/", keywords: "keyboard shortcuts hotkeys keybindings help", run: () => openDialog("shortcuts") });
     add("settings", { title: t("nav.commandPalette.actionOpenSettings"), detail: t("settings.title"), icon: Settings, shortcut: "mod+,", keywords: "preferences options", quick: true, run: () => openDialog("settings") });
     add("vault", { title: t("nav.commandPalette.actionOpenVault"), detail: "Settings · Logins and contact info", icon: Vault, keywords: "passwords logins secrets", run: () => useApp.setState({ dialog: "settings", settingsPane: "vault" }) });
     add("apps", { title: t("nav.apps"), detail: t("nav.appsDesc"), icon: LayoutGrid, keywords: "integrations connect connectors mcp servers executor plugins", run: openApps });
@@ -229,11 +249,11 @@ export function SearchDialog() {
     for (const task of tasks) {
       const resolved = routineOwner(task, Object.values(bots), routineAlerts);
       const owner = resolved.kind === "bot" ? resolved.bot : null;
-      if (!owner || task.schedule.type === "webhook" || task.blockedByPolicy || task.lastRunStatus === "running") continue;
+      if (!owner || task.schedule.type === "webhook" || task.blockedByPolicy || isRoutineRunning(task)) continue;
       add(`run:${task.id}`, { title: t("nav.commandPalette.actionRunRoutineTitle", { title: task.title }), detail: t("nav.commandPalette.actionRunRoutineDetail", { bot: owner.name }), icon: Play, keywords: `run now routine test ${owner.name}`, confirm: true, run: () => { close(); testRoutine(task).then(() => toast(t("bots.routines.startedToast", { title: task.title })), (error: Error) => toast(error.message || t("bots.routines.runError"))); } }, "routine");
     }
     return list;
-  }, [t, bot, threadId, selectedThreadId, threads, providers, currentModel, detailsOpen, sidebarCompact, autoReview, sideChats, projectsOn, executorOn, needs, tasks, bots, routineAlerts]);
+  }, [t, bot, threadId, selectedThreadId, threads, providers, currentModel, focusMode, detailsOpen, sidebarCompact, autoReview, sideChats, projectsOn, executorOn, needs, tasks, bots, routineAlerts]);
 
   const sections = useMemo((): Section[] => {
     const ranked = (label: string, item: Result, searchable: Searchable): Entry | null => {
@@ -278,7 +298,10 @@ export function SearchDialog() {
     // The server already ranked messages and files; they follow the local matches in its order.
     if (view === "All" || view === "Messages") for (const match of matches) {
       const owner = byThread.get(match.threadId) ?? byProject.get(match.projectId);
-      if (owner) entries.push({ label: t("nav.commandPalette.filterMessages"), item: { kind: "message", key: `message:${match.threadId}:${match.messageId ?? match.snippet}`, bot: owner, detail: match.snippet, threadId: match.threadId, messageId: match.messageId }, score: -1 });
+      if (!owner) continue;
+      // A hit in a topic says which one; the Bot's name alone would read as its main chat.
+      const topic = topicsOf(owner).keys.has(match.threadId) ? threads[match.threadId]?.title : null;
+      entries.push({ label: t("nav.commandPalette.filterMessages"), item: { kind: "message", key: `message:${match.threadId}:${match.messageId ?? match.snippet}`, bot: owner, ...(topic ? { title: `${owner.name} · ${topic}` } : {}), detail: match.snippet, threadId: match.threadId, messageId: match.messageId }, score: -1 });
     }
     if (view === "All" || view === "Files") for (const file of files) entries.push({ label: t("nav.commandPalette.filterFiles"), item: file, score: -1 });
     return sectionsOf(entries.filter((entry) => entry !== null), !!needle);
@@ -315,7 +338,24 @@ export function SearchDialog() {
     if (result.kind === "model") {
       openDialog(null);
       if (!bot || result.current) return;
-      setBotModel(bot.slug, result.selection).then(() => toast(t("nav.commandPalette.botNowUsesModel", { bot: bot.name, model: result.title })), (error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
+      const model = result.title;
+      if (otherThread) {
+        void threadClient(otherThread).dispatch({ type: "thread.model-selection.set", threadId: threadTarget(otherThread).threadId, modelSelection: result.selection })
+          .then(() => toast(t("nav.commandPalette.threadNowUsesModel", { model })),
+            (error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
+        return;
+      }
+      void setBotModel(bot.slug, result.selection).then((write) => {
+        if (write.status === "saved") {
+          toast(write.mainThread === "not-attempted"
+            ? t("nav.commandPalette.botDefaultModelSet", { bot: bot.name, model })
+            : t("nav.commandPalette.botNowUsesModel", { bot: bot.name, model }));
+        } else if (write.status === "partial") {
+          toast(t("nav.commandPalette.botModelPartial", { bot: bot.name, model }));
+        } else {
+          toast(write.error || t("bots.details.changeModelError"));
+        }
+      }, (error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
       return;
     }
     if (result.kind === "work") { selectThread(result.bot, result.threadId, true); return; }
@@ -323,7 +363,7 @@ export function SearchDialog() {
     if (result.kind === "app") { openApps(); return; }
     if (result.kind === "room") { showRoom(result.room.id); return; }
     if (result.kind === "message") void navigateSearchHit(result.bot, { threadId: result.threadId, messageId: result.messageId, query: needle }).catch((error: Error) => toast(error.message));
-    else if (result.bot.mainThreadId) { selectThread(result.bot, result.bot.mainThreadId, true); if (result.kind === "routine") useApp.setState({ detailsOpen: true, detailsTab: "details" }); }
+    else if (result.bot.mainThreadId) { selectThread(result.bot, result.bot.mainThreadId, true); if (result.kind === "routine") { setDetailsOpen(true); useApp.setState({ detailsTab: "details" }); } }
   };
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     const count = flat.length;
@@ -341,7 +381,7 @@ export function SearchDialog() {
   const optionId = (index: number) => `${listId}-${index}`;
   let index = 0;
   return (
-    <Modal onClose={() => openDialog(null)} className="search-dialog mt-[-20vh] w-[560px]">
+    <Modal onClose={() => openDialog(null)} className="search-dialog mt-[-20dvh] w-[560px]">
       <div className="search-field flex items-center gap-2.5 border-b border-line px-4">
         <span className="search-input flex min-w-0 flex-1 items-center gap-2.5">
           <Search size={16} className="shrink-0 text-muted" />
@@ -375,7 +415,11 @@ export function SearchDialog() {
       <div ref={resultsRef} id={listId} onScroll={(event) => { if (!models) useApp.setState({ searchSession: { ...useApp.getState().searchSession, scrollTop: event.currentTarget.scrollTop } }); }} style={{ order: 2 }} role="listbox" aria-label={models ? t("settings.pane.models") : t("nav.commandPalette.resultsAria")} className="search-results scroll-thin max-h-[380px] overflow-y-auto p-1.5">
         {loading && <p role="status" className="px-3 py-2 text-[13px] text-muted">{t("nav.commandPalette.searching")}</p>}
         {errors.length > 0 && <p role="alert" className="px-3 py-2 text-[12px] text-muted">{errors.slice(0, 3).join(" ")}</p>}
-        {!loading && flat.length === 0 && <div className="grid h-full min-h-[120px] place-content-center justify-items-center gap-3 py-8 text-center text-[15px] text-muted"><Search size={28} aria-hidden="true" />{(view === "Messages" || view === "Files" || view === "Apps") && needle.length < MIN_MESSAGE_QUERY ? t("nav.commandPalette.typeToSearch") : t("common.noMatches")}</div>}
+        {!loading && flat.length === 0 && (
+          <EmptyState role="status" icon={Search} className="h-full min-h-[120px] justify-center py-8">
+            {(view === "Messages" || view === "Files" || view === "Apps") && needle.length < MIN_MESSAGE_QUERY ? t("nav.commandPalette.typeToSearch") : t("common.noMatches")}
+          </EmptyState>
+        )}
         {sections.map((section) => [
           // Each option names its kind, so the header is for sighted scanning only.
           <div key={`section:${section.label}`} aria-hidden="true" className="px-2.5 pt-2.5 pb-1 text-[11.5px] font-medium text-faint">{section.label}</div>,
@@ -417,5 +461,5 @@ function ResultIcon({ result: r }: { result: Result }) {
   if (r.kind === "file") return <span className={tile}><FileText size={16} /></span>;
   if (r.kind === "app") return <span className={tile}><LayoutGrid size={16} /></span>;
   if (r.kind === "routine") return <span className={tile}><Clock size={16} /></span>;
-  return <Avatar shape={r.bot.shape} color={r.bot.color} picture={r.bot.avatarImage} petdex={r.bot.avatarPetdex} size={30} />;
+  return <Avatar shape={r.bot.shape} color={r.bot.color} picture={r.bot.avatarImage} petdex={r.bot.avatarPetdex} animation={r.bot.avatarAnimation} size={30} />;
 }

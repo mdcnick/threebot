@@ -67,7 +67,7 @@ export function ThemeLibraryDialog({
   };
 
   return (
-    <Modal onClose={onClose} title={t("settings.appearance.themesTitle")} className="theme-library-modal h-[min(600px,88vh)] w-[min(560px,94vw)]">
+    <Modal onClose={onClose} title={t("settings.appearance.themesTitle")} className="theme-library-modal h-[min(600px,88dvh)] w-[min(560px,94vw)]">
       <div className="theme-library-tabs" role="tablist" aria-label={t("settings.appearance.themesTitle")}>
         {tabs.map((item, index) => (
           <button

@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -24,6 +24,9 @@ import {
   removeProfile,
   startProfileGateways,
 } from "./profiles.mts";
+
+// This file's own range of managed T3 ports: other files and checkouts run at the same time and scan too.
+process.env.THREEBOT_MANAGED_T3_FIRST_PORT ??= String(10_000 + (process.pid % 2_000) * 10);
 
 const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 
@@ -54,7 +57,10 @@ function http(url: string, method = "GET", body?: object, headers: Record<string
         catch (error) { reject(error); }
       });
     });
-    req.on("error", reject);
+    req.on("error", (error: Error) => {
+      if (error.message === "Gateway request timed out") return reject(error);
+      reject(Object.assign(new Error(`${method} ${url}: ${error.message}`, { cause: error }), { code: (error as NodeJS.ErrnoException).code }));
+    });
     // Endpoints like /api/profile-connections and DELETE /api/profiles/:id wait up to 2s on upstream/child
     // shutdown; keep enough headroom for slower Windows CI runners running server tests in parallel.
     req.setTimeout(timeoutMs, () => req.destroy(new Error("Gateway request timed out")));
@@ -101,11 +107,12 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
   let logs = "";
   async function command(...args: string[]) {
     const child = spawn(process.execPath, [cli, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
     let output = "";
-    child.stdout.on("data", chunk => { output += String(chunk); });
+    child.stdout.on("data", chunk => { const s = String(chunk); stdout += s; output += s; });
     child.stderr.on("data", chunk => { output += String(chunk); });
     const [code] = await once(child, "close");
-    return { code, output };
+    return { code, stdout, output };
   }
   // How many gateways have started on this URL's port: each prints this line once it listens.
   const starts = (url: string) => logs.split(`bot gateway on http://127.0.0.1:${new URL(url).port} `).length - 1;
@@ -138,7 +145,7 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     const manifest = await readFile(path.join(root, "profiles.json"), "utf8");
     assert.ok(!manifest.includes("fixture-only"));
     const listed = await command("profile", "list", "--json");
-    const entries = JSON.parse(listed.output);
+    const entries = JSON.parse(listed.stdout);
     assert.deepEqual(entries.map((p: { name: string }) => p.name), ["Personal", "Work"]);
 
     // Settings → Labs → User profiles starts off: the default profile ignores profiles.json entirely.
@@ -272,10 +279,9 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal((await http(workUrl + "/api/profiles")).body.entries[0].avatar, "person");
 
     const lockPath = path.join(root, "profiles.json.lock");
-    const dead = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-    await once(dead, "close");
-    assert.ok(dead.pid);
-    await writeFile(lockPath, JSON.stringify({ pid: dead.pid, createdAt: Date.now() }));
+    await writeFile(lockPath, JSON.stringify({ createdAt: Date.now() - 60_000 }));
+    const aged = new Date(Date.now() - 60_000);
+    await utimes(lockPath, aged, aged);
     const recovered = await http(personalUrl + "/api/profiles/personal", "PATCH", { name: "Home Recovered" });
     assert.equal(recovered.status, 200);
     assert.equal(recovered.body.entries[0].name, "Home Recovered");
@@ -415,7 +421,7 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     // CLI subcommands (status, archive, restore, renew-token, remove) with SIGHUP hot reload.
     const cliStatus = await command("profile", "status", "--json");
     assert.equal(cliStatus.code, 0, cliStatus.output);
-    const parsedCliStatus = JSON.parse(cliStatus.output);
+    const parsedCliStatus = JSON.parse(cliStatus.stdout);
     assert.equal(parsedCliStatus.work?.gateway, "available");
 
     const cliTokenFile = path.join(root, "cli-renew-token");
@@ -466,6 +472,9 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal(existsSync(path.join(root, "profiles", "work")), false);
 
   } catch (error) {
+    await delay(250);
+    const diag = await http(personalUrl + "/api/profile-connections").then(r => r.body, (e: unknown) => `err: ${String(e)}`);
+    t.diagnostic(`gateway exitCode=${gateway?.exitCode} signal=${gateway?.signalCode} connections=${JSON.stringify(diag)}`);
     t.diagnostic(logs);
     throw error;
   } finally {

@@ -1,7 +1,7 @@
 // Local-only guided setup endpoints for installing/starting T3 Code and activating the local bridge.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tr } from "../i18n.mts";
-import { findT3, isHeadless, probeT3, setupT3, type T3SetupDeps, type T3SetupStep } from "../t3-setup.mts";
+import { checkT3Token, findT3, isHeadless, probeT3, setupT3, t3HealthOf, type T3Health, type T3SetupDeps, type T3SetupStep } from "../t3-setup.mts";
 import type { SendFn } from "./router.mts";
 
 export type SetupTaskState = {
@@ -21,6 +21,8 @@ export type SetupStatus = {
   t3Installed: boolean;
   t3Reachable: boolean;
   t3Version: string | null;
+  /** Where the local T3 Code connection stands, so the app can offer the one fix that applies. */
+  t3Health: T3Health;
   platform: NodeJS.Platform;
   /** No graphical desktop on the Threebot machine: provider sign-in has to happen from a terminal. */
   headless: boolean;
@@ -31,6 +33,7 @@ export function createSetupRoutes({
   t3Url,
   tokenFile,
   hasLocalToken,
+  localToken,
   remoteOnly,
   secondaryProfile,
   isLocalRequest,
@@ -44,6 +47,8 @@ export function createSetupRoutes({
   t3Url: string;
   tokenFile: string;
   hasLocalToken: () => boolean;
+  /** The saved T3 token, to check T3 Code still accepts it. */
+  localToken?: () => string;
   remoteOnly: boolean;
   secondaryProfile: boolean;
   isLocalRequest: (req: IncomingMessage) => boolean;
@@ -66,18 +71,27 @@ export function createSetupRoutes({
     emitEvent?.({ needsT3: !remoteOnly && !hasLocalToken(), task: { ...task } });
   }
 
+  /** Whether T3 Code accepts the saved token; null when there's no token or no way to read it. */
+  async function tokenCheck() {
+    const token = hasLocalToken() ? localToken?.() ?? "" : "";
+    return token ? checkT3Token(t3Url, token, { fetchImpl: deps.fetchImpl }) : null;
+  }
+
   async function statusFor(req: IncomingMessage): Promise<SetupStatus> {
     const localAllowed = !secondaryProfile && isLocalRequest(req);
     const t3Installed = Boolean(findT3({ platform, ...deps }));
     const probed = remoteOnly ? { reachable: false, version: null } : await probeT3(t3Url, { fetchImpl: deps.fetchImpl });
+    const hasToken = hasLocalToken();
+    const token = !remoteOnly && probed.reachable && hasToken ? await tokenCheck() : null;
     return {
-      needsT3: !remoteOnly && !hasLocalToken(),
+      needsT3: !remoteOnly && !hasToken,
       remoteOnly,
       localAllowed,
       t3Url,
       t3Installed,
       t3Reachable: probed.reachable,
       t3Version: probed.version,
+      t3Health: t3HealthOf({ remoteOnly, hasToken, installed: t3Installed, reachable: probed.reachable, token }),
       platform,
       headless: deps.headless ?? isHeadless({ platform, env: deps.env }),
       task: { ...task },
@@ -152,7 +166,8 @@ export function createSetupRoutes({
         send(res, 409, { error: "Local T3 Code is disabled in remote-only mode." });
         return true;
       }
-      if (hasLocalToken() && (await probeT3(t3Url, { fetchImpl: deps.fetchImpl })).reachable) {
+      // Already connected: nothing to do. A token T3 Code turns away gets a fresh one from the setup below.
+      if (hasLocalToken() && (await probeT3(t3Url, { fetchImpl: deps.fetchImpl })).reachable && (await tokenCheck()) !== "rejected") {
         task = {
           state: "done",
           step: "ready",

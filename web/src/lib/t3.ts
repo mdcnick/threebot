@@ -12,7 +12,7 @@ type Pending = {
 export type StreamHandle = { cancel: () => void; done: Promise<void>; live: () => boolean };
 
 export class T3RpcError extends Error {
-  constructor(message: string, public cause?: unknown) {
+  constructor(message: string, public cause?: unknown, readonly status?: number) {
     super(message);
   }
 }
@@ -41,6 +41,7 @@ export class T3Client {
   connect() {
     if (this.environmentId) {
       if (this.checking || (this.ws && this.ws.readyState <= WebSocket.OPEN)) return;
+      window.clearTimeout(this.reconnectTimer);
       this.checking = true;
       this.setState("connecting");
       void environmentHttp(this.environmentId, "/.well-known/t3/environment").then(() => { this.lastError = null; this.openSocket(); }).catch((error: unknown) => {
@@ -48,6 +49,11 @@ export class T3Client {
         this.queue = [];
         for (const pending of this.pending.values()) pending.reject(this.lastError);
         this.pending.clear(); this.setState("closed");
+        // Nothing says when that machine is back, so ask again while a view needs it. A refusal (4xx) needs the person.
+        const refused = this.lastError.status !== undefined && this.lastError.status < 500;
+        if (!this.reconnectHooks.size || refused) return;
+        this.reconnectDelay = Math.min(Math.max(this.reconnectDelay * 2, 500), 60_000);
+        this.reconnectTimer = window.setTimeout(() => this.connect(), this.reconnectDelay);
       }).finally(() => { this.checking = false; });
       return;
     }
@@ -292,6 +298,10 @@ let localEnvironmentId: string | null = null;
 export function setLocalEnvironment(environmentId: string | null | undefined) {
   localEnvironmentId = environmentId || null;
 }
+/** The last id this machine's T3 confirmed, kept when a later probe fails and the machines list says "local". */
+export function localEnvironment(): string | null {
+  return localEnvironmentId;
+}
 export function threadKey({ threadId, environmentId }: ThreadTarget) {
   return environmentId && environmentId !== localEnvironmentId ? `environment:${encodeURIComponent(environmentId)}:${encodeURIComponent(threadId)}` : threadId;
 }
@@ -311,7 +321,7 @@ export async function environmentHttp<T = unknown>(environmentId: string | undef
   const res = await fetch(environmentPrefix(environmentId) + path, { ...init, headers: { "x-t3-orchestration-protocol": "2", ...init.headers } });
   if (!res.ok) {
     const error = await res.json().catch(() => null);
-    throw new T3RpcError(error?.error ?? `T3 HTTP ${res.status}`);
+    throw new T3RpcError(error?.error ?? `T3 HTTP ${res.status}`, undefined, res.status);
   }
   const body = await res.text();
   return (body ? JSON.parse(body) : undefined) as T;

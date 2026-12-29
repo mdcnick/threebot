@@ -114,7 +114,7 @@ function AdoptProjectForm({ project, onBack }: { project: AdoptableProject; onBa
     <Modal onClose={() => openDialog(null)} onBack={onBack} title="Make a Bot" className="adopt-sheet w-[480px]">
       <div className="dialog-body px-4 pt-2 pb-4">
         <div className="flex flex-col items-center pt-2">
-          <button type="button" aria-label="Edit Bot avatar" onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} definition={avatar.avatarDefinition} size={120} state="idle" /></button>
+          <button type="button" aria-label="Edit Bot avatar" onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} animation={avatar.avatarAnimation} definition={avatar.avatarDefinition} size={120} state="idle" /></button>
           <input aria-label="Name your Bot" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} placeholder="Name your Bot"
             className="mt-3 h-10 w-full rounded-xl border border-line bg-transparent text-center text-[14px] outline-none placeholder:text-faint focus:border-line-strong" />
           <p className="mt-2 flex max-w-full min-w-0 items-center gap-2">

@@ -40,7 +40,7 @@ const bundle = await buildOnce({
         export { createElement, act, StrictMode } from "react";
         export { createRoot } from "react-dom/client";
         export { default as ReactMarkdown } from "react-markdown";
-        export { default as remarkGfm } from "remark-gfm";
+        export { remarkGfm } from ${JSON.stringify(src + "lib/remarkSyntax.ts")};
         export { MarkdownCodeBlock } from ${JSON.stringify(src + "components/MarkdownCodeBlock.tsx")};`;
     },
   }],

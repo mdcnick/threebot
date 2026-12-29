@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -80,12 +81,40 @@ func run(background bool) error {
 	ensureToken(home) // best effort: without T3 Code the app still opens and says what is missing
 	installShortcuts(installDir, root)
 
-	healthy := healthyFor(1500 * time.Millisecond)
-	if !healthy {
-		if err := startGateway(appDir, nodeExe, home); err != nil {
-			return err
+	// A version an update just installed has to answer before it is kept; otherwise the one before
+	// it is put back (rollback.go). Only ever in the install folder: a Threebot.exe copied somewhere
+	// else must not touch folders beside it.
+	outcome := noTrial
+	if sameDir(filepath.Dir(appDir), installDir) {
+		ops := liveGatewayOps(home)
+		outcome = settleUpdate(installDir, home, ops)
+		// The installer is still putting files in place, or another launch is trying the update or
+		// putting the old version back: wait for it to let go, then settle again. Usually nothing is
+		// left to do and the gateway it started is already answering.
+		for deadline := time.Now().Add(busyWait); outcome == trialBusy && time.Now().Before(deadline); {
+			time.Sleep(time.Second)
+			outcome = settleUpdate(installDir, home, ops)
 		}
-		healthy = waitHealthy(45 * time.Second)
+	}
+	var healthy bool
+	switch outcome {
+	case trialPassed, trialRolled, trialStuck:
+		healthy = healthyFor(1500 * time.Millisecond)
+	case trialBusy:
+		// Still busy after busyWait (an installer waiting on the user): never start a gateway from
+		// folders it may still be filling.
+		healthy = healthyFor(1500 * time.Millisecond)
+		if !healthy && !background {
+			return errors.New("Threebot is still being updated; open it again once the installer has finished")
+		}
+	default:
+		healthy = healthyFor(1500 * time.Millisecond)
+		if !healthy {
+			if _, err := startGateway(appDir, nodeExe, home); err != nil {
+				return err
+			}
+			healthy = waitHealthy(45 * time.Second)
+		}
 	}
 	if background {
 		return nil
@@ -144,16 +173,20 @@ func prepare(root, installDir, home string) (appDir, nodeExe string, err error) 
 	installedApp := filepath.Join(installDir, "app")
 	installedNode := filepath.Join(installDir, "runtime", "node.exe")
 	// An installed copy without VERSION is incomplete, so treat it as needing a fresh install.
-	if installedVersion := readVersion(installedApp); installedVersion == "" || installedVersion != readVersion(payloadApp) {
-		stopGateway(home) // the running gateway holds the files we are about to replace
+	payloadVersion := readVersion(payloadApp)
+	if installedVersion := readVersion(installedApp); installedVersion == "" || installedVersion != payloadVersion {
 		if err := os.MkdirAll(installDir, 0o755); err != nil {
 			return "", "", err
 		}
-		if err := replaceTree(payloadApp, installedApp); err != nil {
-			return "", "", err
+		// Never while the installer or another launch is busy with an update in the same folder.
+		release, ok := waitForTrialLock(installDir, busyWait)
+		if !ok {
+			return "", "", errors.New("another Threebot update is still finishing; try again in a few minutes")
 		}
-		if _, statErr := os.Stat(payloadNode); statErr == nil {
-			if err := replaceTree(payloadNode, filepath.Dir(installedNode)); err != nil {
+		defer release()
+		// What the wait let finish may have installed this very version already.
+		if v := readVersion(installedApp); v == "" || v != payloadVersion {
+			if err := installPayload(payloadApp, payloadNode, installDir, home, payloadVersion); err != nil {
 				return "", "", err
 			}
 		}
@@ -167,6 +200,35 @@ func prepare(root, installDir, home string) (appDir, nodeExe string, err error) 
 	return installedApp, installedNode, nil
 }
 
+// installPayload replaces the installed app and Node with the ones this exe carries, keeping the copy
+// that works until the new one has answered once (rollback.go).
+func installPayload(payloadApp, payloadNode, installDir, home, payloadVersion string) error {
+	installedApp := filepath.Join(installDir, "app")
+	installedRuntime := filepath.Join(installDir, "runtime")
+	stopGateway(home) // the running gateway holds the files we are about to replace
+	undo := func() {}
+	if safeVersion.MatchString(payloadVersion) {
+		restore, err := backupForUpdate(installDir, payloadVersion)
+		if err != nil {
+			return fmt.Errorf("couldn't keep a rollback copy of the installed Threebot: %w", err)
+		}
+		if restore != nil {
+			undo = restore
+		}
+	}
+	if err := replaceTree(payloadApp, installedApp); err != nil {
+		undo()
+		return err
+	}
+	if _, statErr := os.Stat(payloadNode); statErr == nil {
+		if err := replaceTree(payloadNode, installedRuntime); err != nil {
+			undo()
+			return err
+		}
+	}
+	return nil
+}
+
 // bundleUpgrades reports whether this exe carries an app that differs from the installed one.
 func bundleUpgrades(root, installDir string) bool {
 	payloadApp := filepath.Join(root, "app")
@@ -177,12 +239,17 @@ func bundleUpgrades(root, installDir string) bool {
 	return installed == "" || installed != readVersion(payloadApp)
 }
 
+// sameDir compares two Windows paths, which are case-insensitive.
+func sameDir(a, b string) bool {
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}
+
 func readVersion(appDir string) string {
 	data, err := os.ReadFile(filepath.Join(appDir, "VERSION"))
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(data))
+	return strings.TrimPrefix(strings.TrimSpace(string(data)), "\ufeff")
 }
 
 // replaceTree stages a complete copy next to dst, then swaps it in. A failed copy leaves the old
@@ -442,20 +509,26 @@ func cleanGatewayEnv() []string {
 	return out
 }
 
-func startGateway(appDir, nodeExe, home string) error {
+// startedGateway is a gateway this launcher started; exited closes once it has ended.
+type startedGateway struct {
+	pid    int
+	exited chan struct{}
+}
+
+func startGateway(appDir, nodeExe, home string) (*startedGateway, error) {
 	if !fileExists(nodeExe) {
 		if found := findOnPath("node.exe"); found != "" {
 			nodeExe = found
 		} else {
-			return errors.New("Threebot needs its bundled Node runtime; runtime\\node.exe is missing.\n\nRe-download the Threebot bundle.")
+			return nil, errors.New("Threebot needs its bundled Node runtime; runtime\\node.exe is missing.\n\nRe-download the Threebot bundle.")
 		}
 	}
 	if err := os.MkdirAll(filepath.Join(home, "logs"), 0o755); err != nil {
-		return err
+		return nil, err
 	}
 	log, err := os.OpenFile(filepath.Join(home, "logs", "gateway.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cmd := exec.Command(nodeExe, filepath.Join(appDir, "server", "cli.mjs"), "serve")
 	cmd.Dir = appDir
@@ -464,10 +537,61 @@ func startGateway(appDir, nodeExe, home string) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008} // DETACHED_PROCESS
 	if err := cmd.Start(); err != nil {
 		log.Close()
-		return err
+		return nil, err
 	}
-	go func() { _ = cmd.Wait(); log.Close() }()
-	return nil
+	started := &startedGateway{pid: cmd.Process.Pid, exited: make(chan struct{})}
+	go func() { _ = cmd.Wait(); log.Close(); close(started.exited) }()
+	return started, nil
+}
+
+// liveGatewayOps runs an update trial against the real gateway.
+func liveGatewayOps(home string) gatewayOps {
+	var started *startedGateway
+	return gatewayOps{
+		start: func(appDir, nodeExe string) error {
+			g, err := startGateway(appDir, nodeExe, home)
+			started = g
+			return err
+		},
+		stop: func() {
+			stopGateway(home)
+			// A gateway that hung before writing gateway.pid: stop the one this launcher started. Its
+			// handle is still open until it exits, so the pid can't belong to another program yet.
+			if started != nil {
+				select {
+				case <-started.exited:
+				default:
+					cmd := exec.Command("taskkill", "/PID", strconv.Itoa(started.pid), "/F", "/T")
+					cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+					_ = cmd.Run()
+				}
+				started = nil
+			}
+		},
+		// Like waitHealthyVersion, but a gateway that already exited fails the trial at once instead of
+		// after the whole timeout.
+		waitFor: func(version string, timeout time.Duration) bool {
+			deadline := time.Now().Add(timeout)
+			for time.Now().Before(deadline) {
+				if got, ok := healthVersion(1500 * time.Millisecond); ok && got == version {
+					return true
+				}
+				if started != nil {
+					select {
+					case <-started.exited:
+						// One last look: a gateway may hand over to another before exiting.
+						got, ok := healthVersion(1500 * time.Millisecond)
+						return ok && got == version
+					default:
+					}
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			return false
+		},
+		log: updateLog(home, time.Now),
+		now: time.Now,
+	}
 }
 
 func stopGateway(home string) {
@@ -489,13 +613,41 @@ func stopGateway(home string) {
 }
 
 func healthyFor(timeout time.Duration) bool {
+	_, ok := healthVersion(timeout)
+	return ok
+}
+
+// healthVersion asks /api/health and returns the version the gateway answers as.
+func healthVersion(timeout time.Duration) (string, bool) {
 	client := &http.Client{Timeout: timeout}
 	res, err := client.Get(appURL + "api/health")
 	if err != nil {
-		return false
+		return "", false
 	}
 	defer res.Body.Close()
-	return res.StatusCode == http.StatusOK
+	if res.StatusCode != http.StatusOK {
+		return "", false
+	}
+	var body struct {
+		OK      bool   `json:"ok"`
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&body); err != nil {
+		return "", true // an older gateway's answer: healthy, version unknown
+	}
+	return body.Version, true
+}
+
+// waitHealthyVersion waits for the gateway to answer as exactly version.
+func waitHealthyVersion(version string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if got, ok := healthVersion(1500 * time.Millisecond); ok && got == version {
+			return true
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return false
 }
 
 func waitHealthy(timeout time.Duration) bool {

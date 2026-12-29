@@ -12,9 +12,33 @@ type Dispatch = (entry: OutgoingMessage, replace: (id: string) => void) => Promi
 const LEGACY = "threebot.outbox.v1";
 const PREFIX = "threebot.outbox.v2.";
 const sending = new Set<string>();
+const deliveredIds = new Set<string>();
+const discardedIds = new Set<string>();
+const OUTCOME_CAP = 200;
 const drains = new Map<string, Promise<number>>();
 const listeners = new Set<() => void>();
 let snapshot: PendingMessage[] | undefined;
+
+function recordOutcome(target: Set<string>, opposite: Set<string>, id: string) {
+  opposite.delete(id);
+  target.delete(id);
+  target.add(id);
+  if (target.size > OUTCOME_CAP) {
+    const oldest = target.values().next().value;
+    if (oldest !== undefined) target.delete(oldest);
+  }
+}
+
+export type OutboxMessageState = "pending" | "failed" | "delivered" | "discarded" | "unknown";
+
+/** Reports the current or terminal delivery state of an outbox message id. */
+export function outboxMessageState(id: string): OutboxMessageState {
+  const entry = outboxSnapshot().find((item) => item.id === id);
+  if (entry) return entry.failed ? "failed" : "pending";
+  if (deliveredIds.has(id)) return "delivered";
+  if (discardedIds.has(id)) return "discarded";
+  return "unknown";
+}
 
 function decode(value: unknown, fallbackOrder: number): StoredMessage | null {
   if (!value || typeof value !== "object") return null;
@@ -84,6 +108,8 @@ export function queueOutboxMessage(entry: OutgoingMessage) {
   try {
     const entries = read();
     if (entries.some(item => item.id === entry.id)) return;
+    deliveredIds.delete(entry.id);
+    discardedIds.delete(entry.id);
     const queuedAt = Math.max(Date.now(), (entries.at(-1)?.queuedAt ?? 0) + 1);
     const record = { ...entry, attachments: entry.attachments.map(metadata), queuedAt, failed: false };
     if (!decode(record, queuedAt)) throw new Error("Invalid outbox message");
@@ -109,11 +135,17 @@ function remove(id: string) {
 
 export function discardOutboxMessage(id: string) {
   if (sending.has(id)) return false;
-  try { remove(id); return true; } catch { return false; }
+  try {
+    recordOutcome(discardedIds, deliveredIds, id);
+    remove(id);
+    return true;
+  } catch { return false; }
 }
 
 export function clearOutbox() {
   try {
+    for (const entry of read()) recordOutcome(discardedIds, deliveredIds, entry.id);
+    deliveredIds.clear();
     localStorage.removeItem(LEGACY);
     for (const key of keys()) localStorage.removeItem(key);
   } catch { /* Storage may be unavailable. */ }
@@ -133,6 +165,7 @@ async function drain(threadId: string, dispatch: Dispatch, online: () => boolean
         if (!current || current.deliveryId !== entry.deliveryId || !online()) throw new Error("Delivery interrupted");
         localStorage.setItem(PREFIX + entry.id, JSON.stringify({ ...entry, deliveryId }));
       });
+      recordOutcome(deliveredIds, discardedIds, entry.id);
       remove(entry.id);
       sent++;
     } catch {

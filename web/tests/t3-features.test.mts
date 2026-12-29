@@ -65,6 +65,8 @@ test("read aloud: T3's voice with word and paragraph highlighting", async () => 
   const audio = {
     currentTime: 0, duration: 2.5, src: "",
     addEventListener(name: string, fn: () => void) { listeners.set(name, [...(listeners.get(name) ?? []), fn]); },
+    removeEventListener(name: string, fn: () => void) { listeners.set(name, (listeners.get(name) ?? []).filter((item) => item !== fn)); },
+    removeAttribute() {}, load() {},
     play: async () => {}, pause() { (listeners.get("pause") ?? []).forEach((fn) => fn()); },
     dispatchEvent() { return true; },
   };

@@ -143,6 +143,26 @@ export function UsagePanel({
 
   return (
     <div className="usage-panel usage-page" data-usage-panel="unified">
+      {!error && (
+        <>
+          <h2 className="usage-section-title">{t("settings.usage.providerLimitsTitle")}</h2>
+          <p className="usage-section-sub">{t("settings.usage.providerLimitsSubtitle")}</p>
+          {!dashboard ? (
+            <Spinner />
+          ) : (
+            <ProviderUsageLimits
+              providers={dashboard.providers}
+              lab="all"
+              compact={false}
+              onResetCredit={handleResetCredit}
+              now={now}
+            />
+          )}
+        </>
+      )}
+
+      <h2 className="usage-section-title">{t("settings.usage.botUsageTitle")}</h2>
+      <p className="usage-section-sub">{t("settings.usage.botUsageSubtitle")}</p>
       <UsageDashboardCard
         data={dashboard}
         loading={loading && !dashboard}
@@ -160,31 +180,14 @@ export function UsagePanel({
         }}
       />
 
-      {!error && (
-        <>
-          <p className="usage-label">{t("settings.usage.limits")}</p>
-          {!dashboard ? (
-            <Spinner />
-          ) : (
-            <ProviderUsageLimits
-              providers={dashboard.providers}
-              lab={lab}
-              compact={false}
-              onResetCredit={handleResetCredit}
-              now={now}
-            />
-          )}
-
-          {dashboard && (
-            <details className="mt-4 border-t border-line">
-              <summary className="cursor-pointer py-3 text-[13.5px] font-medium text-fg">
-                {t("settings.usage.accounts")}
-                {dashboard.accounts.available && <span className="ms-2 text-muted tabular-nums">{formatTokens(dashboard.accounts.totalTokens)}</span>}
-              </summary>
-              <AccountTotals accounts={dashboard.accounts} />
-            </details>
-          )}
-        </>
+      {!error && dashboard && (
+        <details className="mt-4 border-t border-line">
+          <summary className="cursor-pointer py-3 text-[13.5px] font-medium text-fg">
+            {t("settings.usage.accounts")}
+            {dashboard.accounts.available && <span className="ms-2 text-muted tabular-nums">{formatTokens(dashboard.accounts.totalTokens)}</span>}
+          </summary>
+          <AccountTotals accounts={dashboard.accounts} />
+        </details>
       )}
     </div>
   );

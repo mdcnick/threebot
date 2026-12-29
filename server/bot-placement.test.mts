@@ -63,7 +63,7 @@ test("buildContextSnapshot and executeBotFailover wake a NAS Bot on Air M5 with 
       targetEnvironmentId: "env-m5",
       previousLabel: "truenas",
       targetWorkspaceRoot: dir,
-      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
       userMessage: "Are the backups done?",
       dispatchOnTarget: async (cmd) => { dispatched.push(cmd as Record<string, unknown>); },
       findOrCreateProject: async () => "proj-m5",
@@ -75,6 +75,7 @@ test("buildContextSnapshot and executeBotFailover wake a NAS Bot on Air M5 with 
     assert.equal(dispatched.length, 2);
     assert.equal(dispatched[0].type, "thread.launch");
     assert.equal(dispatched[0].projectId, "proj-m5");
+    assert.deepEqual(dispatched[0].modelSelection, { instanceId: "codex", model: "gpt-6.1-sol" }, "the resolved target model is sent unchanged");
     assert.equal(dispatched[1].type, "message.dispatch");
     assert.match(String(dispatched[1].text), /Nginx is healthy/);
     assert.match(String(dispatched[1].text), /Are the backups done\?/);

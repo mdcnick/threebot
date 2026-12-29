@@ -24,12 +24,18 @@ export function stopRoomPoll() {
  * The sidebar's room list: what this device kept answers first, the gateway refreshes behind it.
  * A phone that cannot reach the network does not hold the list until a request times out.
  */
+let roomsAsked = 0;
+let roomsShown = 0;
 export async function loadRooms() {
   await hydrateRooms();
+  const asked = ++roomsAsked;
   const fetched = await fetchRooms(deadline(GATEWAY_PATIENCE_MS)).catch(() => null);
   if (!fetched) return Object.values(get().rooms);
   // A list fetched before a room was deleted (in this tab or another) must not bring it back.
   const tombstoned = await deletedRecords(fetched.map((room) => `room:${room.id}`));
+  // Answers can arrive out of order: one asked before the list on screen must not replace it.
+  if (asked < roomsShown) return Object.values(get().rooms);
+  roomsShown = asked;
   const list = fetched.filter((room) => !storeShared.deletedRooms.has(room.id) && !tombstoned.has(`room:${room.id}`));
   set({ rooms: Object.fromEntries(list.map((room) => [room.id, room])) });
   void writeRooms(list);
@@ -85,6 +91,8 @@ function summaryPatch(room: RoomView, existing: RoomSummary): RoomSummary {
     lastText: lastTurn?.text.slice(0, 80) ?? room.description,
     queued: room.turns.filter((turn) => turn.status === "queued").length,
     running: room.turns.some((turn) => turn.status === "running"),
+    // The gateway's list also has threads reserved for a launch still to confirm, which a room's members don't show.
+    threadIds: [...new Set([...(existing.threadIds ?? []), ...[...room.members, ...(room.formerMembers ?? [])].flatMap((member) => (member.threadId ? [member.threadId] : []))])],
   };
 }
 

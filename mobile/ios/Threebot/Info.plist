@@ -43,14 +43,27 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Threebot uses the camera when you take a photo or video to send to a Bot.</string>
+	<string>Threebot uses the camera to scan your computer’s pairing code or take a photo or video to send to a Bot.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Threebot uses the microphone for voice input and voice chat with your Bots.</string>
+	<string>Threebot uses the microphone for voice input, voice chat with your Bots, and sound when you record a video to send to a Bot.</string>
 	<!-- WebKit refuses the page's SpeechRecognition (browser voice input) when this key is missing. -->
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Threebot turns what you say into text when you use voice input with your Bots.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Threebot saves images you download to your photo library when you choose Save Image.</string>
+	<!-- A "resolved" push wakes the app in the background to remove a notice that was answered. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+	<!-- Required for iOS Communication Notifications (per-Bot avatar icons via INSendMessageIntent). -->
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
+	<!-- The aps-environment entitlement's value, so the app knows which APNs host its token is for. -->
+	<key>ThreebotAPSEnvironment</key>
+	<string>$(APS_ENVIRONMENT)</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -68,5 +81,9 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Threebot uses your local network to find and connect to Threebot on your computer over Wi-Fi.</string>
+    <key>NSBonjourServices</key>
+    <array><string>_threebot._tcp</string></array>
 </dict>
 </plist>

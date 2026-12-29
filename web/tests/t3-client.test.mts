@@ -194,3 +194,43 @@ test("checkAlive never replaces a socket that is still closing", () => {
   reconnects.at(-1)();
   assert.equal(sockets.length, 2);
 });
+
+test("a linked machine with open streams is asked again after a failed reconnect, but not after a refusal", async () => {
+  const delays: number[] = [];
+  globalThis.window = { ...globalThis.window, setTimeout: (callback, ms) => { delays.push(ms); return reconnects.push(callback); } } as unknown as typeof window;
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)); };
+  const retry = async () => { reconnects.pop()(); await settle(); };
+  let answer = () => Response.json({ environmentId: "peer" });
+  globalThis.fetch = async () => answer();
+
+  const client = new T3Client("peer");
+  client.connect();
+  await settle();
+  sockets[0].open();
+  const stop = client.onReconnect(() => {});
+  answer = () => Response.json({ error: "unreachable" }, { status: 502 });
+  sockets[0].close();
+  assert.equal(reconnects.length, 1);
+  for (let i = 0; i < 10; i++) {
+    await retry();
+    assert.equal(client.state, "closed");
+    assert.equal(reconnects.length, 1, "a machine still down is asked again later");
+  }
+  assert.ok(delays.at(-1)! <= 60_000 && delays.at(-1)! > delays[0], "and less and less often");
+
+  answer = () => Response.json({ environmentId: "peer" });
+  await retry();
+  sockets[1].open();
+  assert.equal(client.state, "open");
+
+  answer = () => Response.json({ error: "no access" }, { status: 403 });
+  sockets[1].close();
+  await retry();
+  assert.equal(reconnects.length, 0, "a refusal needs the person, not another try");
+
+  answer = () => Response.json({ error: "unreachable" }, { status: 502 });
+  stop();
+  client.connect();
+  await settle();
+  assert.equal(reconnects.length, 0, "nothing is open there, so nothing keeps asking");
+});

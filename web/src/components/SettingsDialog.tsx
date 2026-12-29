@@ -7,16 +7,19 @@ import type { Settings } from "../lib/types";
 import { openDialog, saveSettings, toast, useApp } from "../store";
 import { AppsPane } from "./AppsPane";
 import { MachinesPane } from "./MachinesPane";
+import { MyBrowserSettings } from "./MyBrowser";
 import { UpdatesPane } from "./RemoteAccess";
 import { useUpdateNotice } from "./updates";
 import { RemoteAccessPane } from "./RemoteAccessPane";
-import { Group } from "./SettingsParts";
+import { Group, SettingsLoading } from "./SettingsParts";
 import { SkillsView } from "./SkillsView";
 import { UsagePanel } from "./UsagePanel";
-import { useUsagePeak } from "./useUsagePeak";
+import { useUsageLowestRemaining } from "./useUsagePeak";
+import { ChatLimitsSetting } from "./ChatLimitsSetting";
+import { lowestUsageDetailTitle, percentLeftText } from "../lib/usageLabels";
 import { VaultPane } from "./Vault";
 import { ProviderUsageLimits } from "./ProviderUsageLimits";
-import { Modal, Spinner } from "./ui";
+import { Modal } from "./ui";
 import { GeneralPane } from "./settings/GeneralPane";
 import { BotsPane, ModelRows } from "./settings/ModelsBotsPane";
 import { PermissionsPane } from "./settings/PermissionsPane";
@@ -128,7 +131,7 @@ export function SettingsDialog() {
         title={modalTitle}
         label={paneTitle}
         onBack={mobile && pane !== "overview" ? () => navigatePane("overview") : undefined}
-        className={`settings-modal h-[min(640px,88vh)] w-[min(880px,94vw)] ${pane === "appearance" ? "settings-appearance" : ""}`}
+        className={`settings-modal h-[min(640px,88dvh)] w-[min(880px,94vw)] ${pane === "appearance" ? "settings-appearance" : ""}`}
       >
         <div className="relative flex h-full min-h-0 flex-col sm:flex-row">
           {!mobile && (
@@ -149,7 +152,7 @@ export function SettingsDialog() {
             {pending && <div role="status" className="shrink-0 px-4 py-2 text-[13px] text-muted">{t("common.saving")}</div>}
             {error && <div role="alert" className="shrink-0 px-4 py-2 text-[13px] text-danger">{t("settings.saveErrorInline", { error })}</div>}
             <div ref={content} key={pane} className="settings-content scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 outline-none sm:px-8 sm:py-6">
-              {!settings ? <div role="status" className="grid h-32 place-items-center"><Spinner /></div> : <fieldset disabled={pending} className="min-w-0">
+              {!settings ? <SettingsLoading /> : <fieldset disabled={pending} className="min-w-0">
                 {pane === "overview" && <SettingsHome s={settings} onPane={navigatePane} expanded={expanded} onExpand={setExpanded} query={navQuery} onQuery={setNavQuery} filtered={filteredNavPanes} />}
                 {pane === "account" && <AccountPane s={settings} />}
                 {pane === "general" && <GeneralPane s={settings} />}
@@ -157,7 +160,7 @@ export function SettingsDialog() {
                 {pane === "models" && <><Group><ModelRows s={settings} /></Group><div className="mt-4 empty:hidden"><ProviderUsageLimits /></div></>}
                 {pane === "bots" && <BotsPane />}
                 {pane === "skills" && <SkillsView mode="overview" />}
-                {pane === "machines" && <><ThisComputer s={settings} /><MachinesPane save={save} /></>}
+                {pane === "machines" && <><ThisComputer s={settings} />{settings.beta?.myBrowser === true && <MyBrowserSettings />}<MachinesPane save={save} /></>}
                 {pane === "apps" && <AppsPane />}
                 {pane === "permissions" && <PermissionsPane s={settings} />}
                 {pane === "notifications" && <NotificationsPane />}
@@ -165,7 +168,7 @@ export function SettingsDialog() {
                 {pane === "access" && <RemoteAccessPane />}
                 {pane === "updates" && <UpdatesPane t3={<T3Version />} />}
                 {pane === "beta" && <BetaPane s={settings} />}
-                {pane === "usage" && <UsagePanel />}
+                {pane === "usage" && <><ChatLimitsSetting /><UsagePanel /></>}
                 {pane === "appearance" && <AppearancePane s={settings} />}
               </fieldset>}
             </div>
@@ -186,10 +189,12 @@ function SettingsSearchInput({
   onSubmitFirst?: () => void;
 }) {
   const t = useT();
+  const search = useRef<HTMLInputElement>(null);
   return (
     <div className="settings-search flex h-9 items-center gap-2 rounded-[10px] border border-line bg-card/70 px-2.5 text-[13.5px] text-muted focus-within:border-line-strong focus-within:text-fg">
-      <Search size={14} className="shrink-0 opacity-70" aria-hidden="true" />
+      <Search size={14} className="shrink-0" aria-hidden="true" />
       <input
+        ref={search}
         type="search"
         aria-label={t("settings.search.label")}
         value={value}
@@ -210,10 +215,10 @@ function SettingsSearchInput({
         <button
           type="button"
           aria-label={t("common.clearSearch")}
-          onClick={() => onChange("")}
-          className="settings-search-clear grid size-4 shrink-0 place-items-center rounded-full text-faint hover:bg-hover hover:text-fg"
+          onClick={() => { onChange(""); search.current?.focus(); }}
+          className="settings-search-clear -me-1 grid size-6 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg"
         >
-          <X size={11} />
+          <X size={14} aria-hidden="true" />
         </button>
       )}
     </div>
@@ -227,7 +232,7 @@ function PaneList({ expanded, onExpand, filtered, render, mobile }: PaneListStat
 }) {
   const t = useT();
   if (filtered) return filtered.length ? filtered.map(render)
-    : <p role="status" className="px-3 py-4 text-[13px] text-muted">{t("settings.search.noMatch")}</p>;
+    : <p role="status" className="px-2 py-6 text-center text-[13px] text-muted">{t("settings.search.noMatch")}</p>;
   return PANE_GROUPS.map(({ label, panes }, index) => {
     const open = !label || index === expanded;
     return (
@@ -252,11 +257,17 @@ function SettingsHome({ s, onPane: pane, query, onQuery, ...list }: PaneListStat
   const timezone = s.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const rules = s.rules.alwaysAsk.length + s.rules.allowWithoutAsking.length;
   const { signingOut, signOut } = useSignOut();
-  const usagePeak = useUsagePeak();
+  const lowest = useUsageLowestRemaining();
+  const usageDetail = !lowest ? undefined : lowest.description.stale
+    ? t("settings.usage.limitsNeedRefresh")
+    : percentLeftText(lowest.description, t);
+  const usageTitle = lowest
+    ? lowestUsageDetailTitle(lowest, t, "settings.usage.lowestDetail")
+    : undefined;
   const update = useUpdateNotice();
-  const summary: Record<string, { description?: string; detail?: string }> = {
+  const summary: Record<string, { description?: string; detail?: string; detailTitle?: string }> = {
     general: { detail: `${LOCALE_LIST.find((item) => item.code === locale)?.nativeName ?? locale} · ${timezone}` },
-    usage: { detail: usagePeak === null ? undefined : `${usagePeak}%` },
+    usage: { detail: usageDetail, detailTitle: usageTitle },
     vault: { description: t("settings.vault.desc") },
     permissions: { description: `${s.autoReview !== false ? t("settings.permissions.autoReview") : t("settings.permissions.fullAccess")} · ${rules} rules` },
     models: { description: t("settings.models.desc") },
@@ -303,6 +314,7 @@ function SettingsHomeLink({
   title,
   description,
   detail,
+  detailTitle,
   onClick,
   disabled = false,
 }: {
@@ -310,17 +322,19 @@ function SettingsHomeLink({
   title: string;
   description?: string;
   detail?: string;
+  detailTitle?: string;
   disabled?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button disabled={disabled} onClick={onClick} className="settings-home-row flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-hover">
+    <button disabled={disabled} onClick={onClick} title={detailTitle} className="settings-home-row flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-hover">
       {icon && <span className="shrink-0 text-muted">{icon}</span>}
       <span className="min-w-0 flex-1">
         <span className="block text-[14.5px]">{title}</span>
         {description && <span className="mt-0.5 block text-[13px] leading-5 text-muted">{description}</span>}
       </span>
       {detail && <span className="min-w-0 truncate text-[14px] text-muted">{detail}</span>}
+      {detailTitle && <span className="sr-only"> — {detailTitle}</span>}
       <ChevronRight size={18} className="shrink-0 text-muted" />
     </button>
   );

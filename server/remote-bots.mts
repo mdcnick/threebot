@@ -7,6 +7,8 @@ import type { T3Adapter } from "./t3-adapter.mts";
 import type { Machine } from "./machines.mts";
 import type { BotPatch } from "./main-bot.mts";
 import type { BotPlacement, BotPolicy } from "./bot-placement.mts";
+import { hasProviderReport, parseModelSelection, resolveTargetModel, sameTargetModel, type ModelSelection } from "./target-model.mts";
+import type { T3ProviderSummary } from "./t3-setup.mts";
 
 /** The part of the environment pool this needs (EnvironmentPool satisfies it). */
 export type RemotePool = {
@@ -42,9 +44,14 @@ type ShellThread = {
 const ID = /^[\w:.-]{1,256}$/;
 const LIST_TIMEOUT_MS = 10_000;
 const CALL_TIMEOUT_MS = 30_000;
-const DEFAULT_MODEL = { instanceId: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "medium" }] };
 
 const failure = (message: string, status = 409) => Object.assign(new Error(message), { status });
+
+/** Read the target T3's provider report without assuming an old T3 (or minimal mock) lists providers. */
+async function targetProviders(pool: RemotePool, environmentId: string): Promise<readonly T3ProviderSummary[] | undefined> {
+  const cfg = await pool.call<{ providers?: T3ProviderSummary[] } | null>(environmentId, "server.getConfig", {}, LIST_TIMEOUT_MS);
+  return hasProviderReport(cfg) ? cfg?.providers : undefined;
+}
 const strip = (p: string) => p.replace(/\/+$/, "");
 const isLocal = (environmentId: string | null | undefined) => !environmentId || environmentId === "local";
 
@@ -162,14 +169,15 @@ export function remotePlacementPatch({ environmentId, projectId, mainThreadId, p
 
 /** Launches a main thread in the project's own folder on that machine. */
 async function launchMainThread(pool: RemotePool, environmentId: string, { projectId, title, modelSelection, runtimeMode, threadId = randomUUID(), commandId = randomUUID() }: {
-  projectId: string; title: string; modelSelection: unknown; runtimeMode: string; threadId?: string; commandId?: string;
+  projectId: string; title: string; modelSelection: ModelSelection | undefined; runtimeMode: string; threadId?: string; commandId?: string;
 }) {
+  if (!modelSelection) throw failure("Choose a model available on that machine to continue.");
   await pool.call(environmentId, "orchestration.launchThread", {
     commandId,
     threadId,
     projectId,
     title,
-    modelSelection: modelSelection ?? DEFAULT_MODEL,
+    modelSelection,
     runtimeMode,
     interactionMode: "default",
     workspaceStrategy: { type: "root" },
@@ -199,10 +207,29 @@ export async function createRemoteBotOnEnvironment({ pool, targetEnvironmentId, 
   if (!workspaceRoot || (!workspaceRoot.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(workspaceRoot))) throw failure("The Bot's folder must be an absolute path on that machine.", 400);
   const name = bot.name?.trim();
   if (!name) throw failure("Name the Bot.", 400);
-  const model = modelSelection ?? DEFAULT_MODEL;
+  const requested = parseModelSelection(modelSelection);
 
-  const { projects } = await machineShell(pool, targetEnvironmentId, LIST_TIMEOUT_MS);
+  const [{ projects }, providers] = await Promise.all([
+    machineShell(pool, targetEnvironmentId, LIST_TIMEOUT_MS),
+    targetProviders(pool, targetEnvironmentId),
+  ]);
   const existing = projects.filter(liveProject).find((project) => !project.archivedAt && strip(project.workspaceRoot) === strip(workspaceRoot));
+  let existingDefaultValid = false;
+  if (existing) {
+    try {
+      existingDefaultValid = parseModelSelection(existing.defaultModelSelection) !== undefined;
+    } catch {
+      existingDefaultValid = false;
+    }
+  }
+  const model = resolveTargetModel({
+    requested,
+    existingProjectDefault: existing?.defaultModelSelection,
+    providers,
+    allowReadyFallback: true,
+    targetEnvironmentId,
+    targetLabel: machines?.find((machine) => machine.environmentId === targetEnvironmentId)?.label ?? targetEnvironmentId,
+  });
   let projectId = existing?.id;
   if (!projectId) {
     projectId = ids.projectId ?? randomUUID();
@@ -213,6 +240,13 @@ export async function createRemoteBotOnEnvironment({ pool, targetEnvironmentId, 
       title: name,
       workspaceRoot,
       createWorkspaceRootIfMissing: true,
+      defaultModelSelection: model,
+    }, CALL_TIMEOUT_MS);
+  } else if (existing && (requested !== undefined || !existingDefaultValid) && !sameTargetModel(existing.defaultModelSelection, model)) {
+    await pool.call(targetEnvironmentId, "projects.mutate", {
+      type: "project.update",
+      commandId: randomUUID(),
+      projectId: existing.id,
       defaultModelSelection: model,
     }, CALL_TIMEOUT_MS);
   }
@@ -257,6 +291,7 @@ export async function adoptRemoteProject<T = RemoteAdoption>({ pool, environment
   if (threadId && !ID.test(threadId)) throw failure("Invalid thread.", 400);
   const machine = machines ? hostMachine(machines, environmentId) : null;
   if (existingAdopted.some((entry) => entry.environmentId === environmentId && entry.projectId === projectId)) throw failure("That project is already a Bot.");
+  const requested = parseModelSelection(modelSelection);
 
   const { projects, threads } = await machineShell(pool, environmentId, LIST_TIMEOUT_MS);
   const project = projects.filter(liveProject).find((candidate) => candidate.id === projectId);
@@ -276,7 +311,21 @@ export async function adoptRemoteProject<T = RemoteAdoption>({ pool, environment
   }
 
   const title = name?.trim() || project.title || project.workspaceRoot.split("/").filter(Boolean).pop() || project.workspaceRoot;
-  const mainThreadId = threadId || await launchMainThread(pool, environmentId, { projectId: project.id, title, modelSelection: modelSelection ?? project.defaultModelSelection, runtimeMode });
+  let mainThreadId: string;
+  if (threadId) {
+    mainThreadId = threadId;
+  } else {
+    const providers = await targetProviders(pool, environmentId);
+    const model = resolveTargetModel({
+      requested,
+      existingProjectDefault: project.defaultModelSelection,
+      providers,
+      allowReadyFallback: true,
+      targetEnvironmentId: environmentId,
+      targetLabel: machine?.label ?? environmentId,
+    });
+    mainThreadId = await launchMainThread(pool, environmentId, { projectId: project.id, title, modelSelection: model, runtimeMode });
+  }
   const adoption: RemoteAdoption = {
     environmentId,
     machineLabel: machine?.label ?? null,

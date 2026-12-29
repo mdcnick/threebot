@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clearBotMcpViaT3, supportsMcpSettings, syncBotMcpViaT3, t3HttpEntry, type SettingsPool } from "./bot-mcp-t3.mts";
+import { clearBotMcpViaT3, isOurBrowserServer, probeT3McpSupport, supportsMcpSettings, syncBotMcpViaT3, t3HttpEntry, type SettingsPool } from "./bot-mcp-t3.mts";
 
 /** A T3 whose settings live in memory; secrets come back redacted, as T3 answers them. */
 function fakeT3(initial: any, { failUpdate = false } = {}) {
@@ -111,12 +111,87 @@ test("rejects invalid input before calling T3", async () => {
   assert.equal(t3.calls.length, 0);
 });
 
-test("clearBotMcpViaT3 removes only the Bot's servers", async () => {
+test("clearBotMcpViaT3 removes only the Bot's servers (and respects an explicit server subset or matchBotUrl)", async () => {
   const t3 = fakeT3({ mcpServers: {}, projectSettingsOverrides: { p1: { mcpServers: { bot: t3HttpEntry({ url: "http://x", headers: { Authorization: "Bearer t" } }), executor: { enabled: true }, mine: { enabled: true } } } } });
+  assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1", servers: ["bot"], matchBotUrl: "http://other" }), true);
+  assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers).sort(), ["bot", "executor", "mine"], "non-matching matchBotUrl preserves user-owned bot server even when bot was previously registered");
+  assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1", servers: [], matchBotUrl: "http://x" }), true);
+  assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers).sort(), ["executor", "mine"], "matching matchBotUrl removes Threebot's bot server even when marker was cleared");
   assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1" }), true);
   assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers), ["mine"]);
   // Nothing left to remove: no second write.
   assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1" }), true);
-  assert.equal(t3.calls.filter((c) => c.tag === "server.updateSettings").length, 1);
+  assert.equal(t3.calls.filter((c) => c.tag === "server.updateSettings").length, 2);
   assert.equal(await clearBotMcpViaT3({ pool: fakeT3({}).pool, environmentId: null, projectId: "p1" }), false);
+});
+
+test("probeT3McpSupport distinguishes modern T3, older T3, and unreachable T3", async () => {
+  assert.equal(await probeT3McpSupport({ pool: fakeT3({ mcpServers: {} }).pool, environmentId: "local" }), true);
+  assert.equal(await probeT3McpSupport({ pool: fakeT3({ defaultModel: null }).pool, environmentId: "local" }), false);
+  assert.equal(await probeT3McpSupport({ pool: fakeT3("throw").pool, environmentId: "local" }), null);
+});
+
+const BROWSER_URL = "http://127.0.0.1:3780/mcp/browser";
+const BROWSER = { type: "http", url: BROWSER_URL, headers: { Authorization: "Bearer tok" } };
+const FOREIGN = { enabled: true, transport: { type: "http", url: "http://127.0.0.1:3792/mcp", headers: [] } };
+
+function browserT3(servers: Record<string, unknown>) {
+  const t3 = fakeT3({ mcpServers: {}, projectSettingsOverrides: { p1: { mcpServers: servers } } });
+  const sync = async (more: { browser?: typeof BROWSER | null; previousFingerprint?: string } = {}) => {
+    const result = await syncBotMcpViaT3({ pool: t3.pool, environmentId: "local", projectId: "p1", botMcpUrl: "http://127.0.0.1:3780/mcp/bot", botToken: "tok", ...more });
+    assert.ok(result.managedByT3);
+    return result;
+  };
+  return {
+    sync,
+    servers: () => t3.settings().projectSettingsOverrides.p1.mcpServers,
+    writes: () => t3.calls.filter((call) => call.tag === "server.updateSettings").length,
+    clear: () => clearBotMcpViaT3({ pool: t3.pool, environmentId: "local", projectId: "p1" }),
+  };
+}
+
+test("only a loopback /mcp/browser entry is ours, whatever its port", () => {
+  const http = (url: string) => ({ transport: { type: "http", url } });
+  for (const url of [BROWSER_URL, "http://localhost:9/mcp/browser", "http://[::1]:3780/mcp/browser"]) assert.equal(isOurBrowserServer(http(url)), true, url);
+  for (const url of ["http://127.0.0.1:3780/mcp", "https://127.0.0.1/mcp/browser", "http://10.0.0.2/mcp/browser", "nonsense"]) assert.equal(isOurBrowserServer(http(url)), false, url);
+  assert.equal(isOurBrowserServer({ transport: { type: "stdio", url: BROWSER_URL } }), false);
+  assert.equal(isOurBrowserServer(undefined), false);
+});
+
+test("the user's own `browser` and `my-browser` servers survive syncing, removing and clearing", async () => {
+  const t3 = browserT3({ browser: FOREIGN, "my-browser": FOREIGN });
+  const plain = await t3.sync();
+  assert.equal((await t3.sync({ browser: null })).fingerprint, plain.fingerprint);
+  const conflict = await t3.sync({ browser: BROWSER });
+  assert.equal(conflict.browserConflict, true);
+  const writes = t3.writes();
+  assert.equal((await t3.sync({ browser: BROWSER, previousFingerprint: conflict.fingerprint })).browserConflict, true);
+  assert.equal(t3.writes(), writes, "a standing conflict isn't written again");
+  await t3.sync({ browser: null });
+  await t3.clear();
+  assert.deepEqual(t3.servers(), { browser: FOREIGN, "my-browser": FOREIGN });
+});
+
+test("my-browser is registered, left alone while unchanged, follows the port and is removed", async () => {
+  const t3 = browserT3({ "my-browser": { enabled: true, transport: { type: "http", url: "http://127.0.0.1:9999/mcp/browser", headers: [] } } });
+  const without = await browserT3({}).sync();
+  const first = await t3.sync({ browser: BROWSER });
+  assert.equal(first.browserConflict, undefined);
+  assert.notEqual(first.fingerprint, without.fingerprint);
+  assert.equal(t3.servers()["my-browser"].transport.url, BROWSER_URL);
+  assert.equal(t3.servers()["my-browser"].transport.headers[0].sensitive, true);
+  assert.equal((await t3.sync({ browser: BROWSER, previousFingerprint: first.fingerprint })).changed, false);
+  const gone = await t3.sync({ browser: null, previousFingerprint: first.fingerprint });
+  assert.equal(gone.fingerprint, without.fingerprint, "a Bot without it keeps the digest it always had");
+  assert.ok(!("my-browser" in t3.servers()));
+  await t3.sync({ browser: BROWSER });
+  await t3.clear();
+  assert.deepEqual(t3.servers(), {});
+});
+
+test("an undecided my-browser is left as T3 has it", async () => {
+  const t3 = browserT3({});
+  const first = await t3.sync({ browser: BROWSER });
+  await t3.sync({ previousFingerprint: first.fingerprint });
+  assert.equal(t3.servers()["my-browser"].transport.url, BROWSER_URL);
 });

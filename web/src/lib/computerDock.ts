@@ -77,9 +77,12 @@ export function followTab(tabs: readonly BrowserTab[], previous: ReadonlyMap<str
   return { tabId: tabId ?? tabs.at(-1)?.tabId ?? null, signatures };
 }
 
+export const MAX_FRAME_WIDTH = 7680;
+export const MAX_FRAME_HEIGHT = 4320;
+
 /** The frame size worth asking T3 for: what the screen shows, in device pixels. */
 export function frameCapFor(box: { width: number; height: number }, viewport: { width: number; height: number }, zoom: ComputerZoom, pixelRatio: number) {
   const ratio = Math.max(1, Math.min(3, Number.isFinite(pixelRatio) ? pixelRatio : 1));
   const shown = zoom === "actual" ? viewport : box;
-  return { maxWidth: Math.max(1, Math.min(3840, Math.round(shown.width * ratio))), maxHeight: Math.max(1, Math.min(2160, Math.round(shown.height * ratio))) };
+  return { maxWidth: Math.max(1, Math.min(MAX_FRAME_WIDTH, Math.round(shown.width * ratio))), maxHeight: Math.max(1, Math.min(MAX_FRAME_HEIGHT, Math.round(shown.height * ratio))) };
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asInput, botsOnMachine, gatewaySignIn, markSignedIn, onMcpChange, safeMcpIcon, serverSummary, signedInSince, signInNotices, withoutSecrets } from "../src/lib/mcp.ts";
+import { asInput, botsOnMachine, gatewaySignIn, markSignedIn, mcpApi, onMcpChange, safeMcpIcon, serverSummary, signedInSince, signInNotices, withoutSecrets } from "../src/lib/mcp.ts";
 import { HARNESS_ELSEWHERE_NOTE, HARNESS_NO_MODEL_NOTE, botHarness, botRunsHere, botsOnPi, canSignInThroughT3, readsOwnMcpFile, type HarnessBot } from "../src/lib/mcpCompatibility.ts";
 import type { Provider, TurnItem } from "../src/lib/types.ts";
 
@@ -149,4 +149,41 @@ test("only Bots this machine confirms on Pi are counted, and Pi alone reads its 
   assert.equal(canSignInThroughT3("antigravity"), false);
   assert.equal(canSignInThroughT3("pi"), true);
   assert.equal(canSignInThroughT3("codex"), true);
+});
+
+test("mcpApi gateway methods forward optional projectId and environmentId and omit them when unset", async () => {
+  const seen: { url: string; method: string; body: unknown }[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const url = String(input);
+    const method = (init.method ?? "GET").toUpperCase();
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    seen.push({ url, method, body });
+    if (url.startsWith("/api/mcp/gateway/start")) return new Response(JSON.stringify({ authorizationUrl: "https://auth.invalid/start", signedInAt: null }), { status: 200 });
+    if (url.startsWith("/api/mcp/gateway/complete")) return new Response(JSON.stringify({ signedInAt: "2026-12-16T00:00:00Z" }), { status: 200 });
+    if (url.startsWith("/api/mcp/gateway/sign-out")) return new Response(JSON.stringify({ signedOut: true }), { status: 200 });
+    return new Response(JSON.stringify({ supported: true, enabled: true, servers: [] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    await mcpApi.gateway();
+    await mcpApi.gateway(undefined, "proj-1");
+    await mcpApi.gateway("env-nas", "proj-1");
+    await mcpApi.gatewaySignInStart("work", undefined, "proj-1");
+    await mcpApi.gatewaySignInComplete("work", "http://localhost/cb?code=1", "env-nas", "proj-1");
+    await mcpApi.gatewaySignOut("work", "env-nas", "proj-1");
+    await mcpApi.gatewaySignInStart("docs");
+    await mcpApi.gatewaySignOut("docs");
+    assert.deepEqual(seen, [
+      { url: "/api/mcp/gateway", method: "GET", body: undefined },
+      { url: "/api/mcp/gateway?projectId=proj-1", method: "GET", body: undefined },
+      { url: "/api/mcp/gateway?environmentId=env-nas&projectId=proj-1", method: "GET", body: undefined },
+      { url: "/api/mcp/gateway/start", method: "POST", body: { name: "work", projectId: "proj-1" } },
+      { url: "/api/mcp/gateway/complete?environmentId=env-nas", method: "POST", body: { name: "work", callbackUrl: "http://localhost/cb?code=1", projectId: "proj-1" } },
+      { url: "/api/mcp/gateway/sign-out?environmentId=env-nas", method: "POST", body: { name: "work", projectId: "proj-1" } },
+      { url: "/api/mcp/gateway/start", method: "POST", body: { name: "docs" } },
+      { url: "/api/mcp/gateway/sign-out", method: "POST", body: { name: "docs" } },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

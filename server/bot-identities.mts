@@ -17,6 +17,7 @@ export async function archivedBotIdentities(trashRoot: string) {
       shape: typeof meta.shape === "string" ? meta.shape : "blob", color: typeof meta.color === "string" ? meta.color : "gray",
       ...(typeof meta.avatarImage === "string" ? { avatarImage: meta.avatarImage } : {}),
       ...(typeof meta.avatarPetdex === "string" ? { avatarPetdex: meta.avatarPetdex } : {}),
+      ...(typeof meta.avatarAnimation === "string" ? { avatarAnimation: meta.avatarAnimation } : {}),
       section: null, pinned: false, hidden: true, primary: false, creator: false, notifications: false,
       projectId: typeof meta.projectId === "string" ? meta.projectId : null, mainThreadId: meta.mainThreadId,
       createdAt: typeof meta.createdAt === "string" ? meta.createdAt : new Date(Number(match[2])).toISOString(),

@@ -31,7 +31,7 @@ function fakeNotification(permission: NotificationPermission, answer: Notificati
   return { permission, requestPermission: async () => answer };
 }
 
-const { disablePushNotifications, enablePushNotifications, ensurePushSubscription, pushDeviceStatus, pushTurnedOff } = await import("../src/lib/push.ts");
+const { disablePushNotifications, enablePushNotifications, ensurePushSubscription, pushDeviceStatus, pushSubscriptionActive, pushTurnedOff, sendTestPush } = await import("../src/lib/push.ts");
 
 test("granted permission counts as enabled when the Push API is missing", async () => {
   globals.window = {};
@@ -60,6 +60,15 @@ test("with the Push API, enabling still needs a working subscription", async () 
   const result = await enablePushNotifications();
   assert.equal(result.ok, false);
   assert.match(result.reason ?? "", /cannot receive push/i);
+});
+
+test("a device knows when a live push subscription already delivers its notices", async () => {
+  const browser = pushBrowser(() => Response.json({}));
+  assert.equal(await pushSubscriptionActive(), true);
+  await browser.subscription?.unsubscribe();
+  assert.equal(await pushSubscriptionActive(), false);
+  define("navigator", {});
+  assert.equal(await pushSubscriptionActive(), false, "a browser without service workers or push has no subscription");
 });
 
 test("pushDeviceStatus reflects current browser permission and subscription support", async () => {
@@ -124,4 +133,42 @@ test("a subscription the browser rotates while push is turned off is removed too
   browser.log.length = 0;
   assert.equal((await disablePushNotifications()).ok, true);
   assert.deepEqual(browser.log, ["gateway /api/push/unsubscribe", "browser unsubscribe", "gateway /api/push/unsubscribe", "browser unsubscribe rotated"]);
+});
+
+test("the Settings test says why a push was not sent", async () => {
+  const sent: unknown[] = [];
+  const answer = async (body: unknown, status = 200) => {
+    define("fetch", async (url: string, init: RequestInit) => { sent.push([url, JSON.parse(String(init.body))]); return Response.json(body, { status }); });
+    return await sendTestPush("https://web.push.apple.com/device");
+  };
+  assert.deepEqual(await answer({ sent: 1, removed: 0, watching: 0 }), { ok: true });
+  assert.deepEqual(sent, [["/api/push/test", { endpoint: "https://web.push.apple.com/device" }]], "only this device is named");
+  assert.deepEqual(await answer({ sent: 0, removed: 0, watching: 0, error: "HTTP 403 (BadJwtToken)" }), { ok: false, reason: "The test was not sent: HTTP 403 (BadJwtToken)" });
+  const gone = await answer({ sent: 0, removed: 1, watching: 0 });
+  assert.equal(gone.removed, true, "only then does the pane read the switch again");
+  assert.match(gone.reason ?? "", /subscription was removed/u);
+  assert.deepEqual(await answer({ sent: 0, removed: 0, watching: 0 }), { ok: false, reason: "This device did not accept the test." });
+  assert.deepEqual(await answer({ error: "This device has no push subscription." }, 400), { ok: false, reason: "This device has no push subscription." });
+  define("fetch", async () => new Response("Bad gateway", { status: 502 }));
+  assert.deepEqual(await sendTestPush("https://web.push.apple.com/device"), { ok: false, reason: "The gateway answered 502." });
+  define("fetch", async () => { throw new TypeError("Load failed"); });
+  assert.deepEqual(await sendTestPush("https://web.push.apple.com/device"), { ok: false, reason: "TypeError: Load failed" });
+});
+
+test("a subscription the push service called gone is dropped, so turning push on makes a new one", async () => {
+  const browser = pushBrowser((url) => url === "/api/push/key" ? Response.json({ publicKey: "AQAB" }) : url === "/api/push/test" ? Response.json({ sent: 0, removed: 1, watching: 0 }) : Response.json({ ok: true }));
+  const endpoint = browser.subscription!.endpoint;
+  assert.equal((await sendTestPush(endpoint)).removed, true);
+  assert.equal(browser.subscription, null, "the browser no longer holds the dead endpoint");
+  assert.equal((await pushDeviceStatus()).subscribed, false);
+  assert.equal((await enablePushNotifications()).ok, true);
+  assert.deepEqual(browser.log, ["gateway /api/push/test", "browser unsubscribe", "gateway /api/push/key", "browser subscribe", "gateway /api/push/subscribe"]);
+});
+
+test("a subscription the browser rotated to while the test ran is kept", async () => {
+  const browser = pushBrowser((url) => url === "/api/push/test" ? Response.json({ sent: 0, removed: 1, watching: 0 }) : Response.json({ ok: true }));
+  // The test named the old endpoint; the browser already holds a newer one.
+  assert.equal((await sendTestPush("https://fcm.googleapis.com/wp/old-device")).removed, true);
+  assert.ok(browser.subscription);
+  assert.deepEqual(browser.log, ["gateway /api/push/test"]);
 });

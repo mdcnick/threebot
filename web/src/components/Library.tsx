@@ -1,9 +1,9 @@
-import { useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { FileText, Globe, Image, Video, PanelsTopLeft, Library as LibraryIcon, Search } from "lucide-react";
 import clsx from "clsx";
 import { useT } from "../i18n";
 import { botMainThreadKey } from "../lib/botThreads";
-import { useApp, watchThread } from "../store";
+import { signsFiles, useApp, watchThread } from "../store";
 import { botLibraryDir, conversationLibrary, filterLibraryEntries, libraryAge, libraryGroups, mergeLibraryEntries, workspaceListingEntries, type LibraryEntry } from "../lib/library";
 import { listLibraryFiles, isLibraryPage } from "../lib/librarySearch";
 import { workspaceFileKind } from "../lib/workspaceLinks";
@@ -11,6 +11,7 @@ import { workspaceClient } from "../lib/workspaceTransport";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { WorkspaceResourceViewer } from "./WorkspaceResource";
 import type { Bot } from "../lib/types";
+import { EmptyState } from "./EmptyState";
 
 const LIBRARY_FILTERS = ["All", "Pages", "Media", "Links", "Files"];
 
@@ -76,7 +77,11 @@ export function Library({ bot }: { bot: Bot }) {
         })}
       </div>
     </section>)}
-    {files === null ? <div className="py-6 text-center text-[13px] text-muted">{t("common.loading")}</div> : !visible.length ? <div className="rounded-2xl bg-card px-5 py-10 text-center text-[14px] text-muted"><LibraryIcon size={26} className="mx-auto mb-3" />{needle ? t("chat.library.noMatches", { query: query.trim() }) : filter === "All" ? `Files and Pages shared with ${bot.name} appear here.` : `No ${filter.toLowerCase()} yet.`}</div> : null}
+    {files === null ? <div className="py-6 text-center text-[13px] text-muted">{t("common.loading")}</div> : !visible.length ? (
+      <EmptyState role="status" icon={needle ? Search : LibraryIcon} className="py-10">
+        {needle ? t("chat.library.noMatches", { query: query.trim() }) : filter === "All" ? `Files and Pages shared with ${bot.name} appear here.` : `No ${filter.toLowerCase()} yet.`}
+      </EmptyState>
+    ) : null}
     {error && <p role="status" className="mt-3 text-[13px] text-muted">Couldn't load workspace files. Conversation links and attachments are still available. <button className="underline" onClick={() => setAttempt((value) => value + 1)}>Retry</button></p>}
     </div>
     {opened && <WorkspaceResourceViewer scopeThreadId={mainKey} resource={opened.resource} title={opened.title} fileKind={opened.kind === "media" ? opened.detail === "Video" ? "video" : "image" : undefined} onClose={() => setOpened(null)} />}
@@ -88,13 +93,19 @@ function LibraryThumbnail({ item, threadId }: { item: Exclude<LibraryEntry, { ki
   const [failed, setFailed] = useState(false);
   const resourceKey = JSON.stringify(item.resource);
   const video = item.detail === "Video" || workspaceFileKind(item.title) === "video";
+  const signs = useApp((s) => signsFiles(threadId, s.machines));
+  /** The thumbnail on screen: its machine starting or ceasing to sign leaves it as it is. */
+  const loaded = useRef<string | null>(null);
+  const loadKey = `${threadId}:${resourceKey}`;
   useEffect(() => {
+    if (loaded.current === loadKey) return;
+    loaded.current = null;
     let live = true;
     setUrl(null); setFailed(false);
-    void workspaceAssetUrl(item.resource, threadId).then(url => { if (live) setUrl(url); }).catch(() => { if (live) setFailed(true); });
+    void workspaceAssetUrl(item.resource, threadId).then(url => { if (live) { loaded.current = loadKey; setUrl(url); } }).catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
-  }, [resourceKey, threadId]);
+  }, [loadKey, signs]);
   if (!url || failed) return video ? <Video size={20} /> : <Image size={20} />;
-  const props = { src: url, className: "size-6 rounded-md object-cover", onError: () => setFailed(true) };
+  const props = { src: url, className: "size-6 rounded-md object-cover", onError: () => { loaded.current = null; setFailed(true); } };
   return video ? <video {...props} muted playsInline preload="metadata" aria-hidden="true" /> : <img {...props} alt="" loading="lazy" />;
 }

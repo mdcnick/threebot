@@ -1,15 +1,18 @@
-import { useContext, useEffect, useId, useRef, useState } from "react";
-import { ChevronRight, FolderGit2, Upload } from "lucide-react";
+import { lazy, Suspense, useContext, useEffect, useId, useRef, useState } from "react";
+import { ChevronRight, Download, FolderGit2, Upload } from "lucide-react";
 import { fastDrawingModel } from "../../lib/avatarDrawing";
 import { useT } from "../../i18n";
-import { defaultModel, openDialog, saveFallbackModel, toast, useApp } from "../../store";
+import { defaultModel, openDialog, openImportedBot, openSettingsPane, refreshBots, saveFallbackModel, toast, useApp } from "../../store";
 import { Avatar } from "../Avatar";
 import { BotImportPreview } from "../BotArchive";
 import { ModelPicker } from "../ModelPicker";
 import { Group, Row } from "../SettingsParts";
 import { Pill } from "../ui";
+import { TitleWithHelp } from "../HelpTip";
 import { SettingsSave } from "./SettingsContext";
 import type { ModelSelection, Settings } from "../../lib/types";
+
+const ImportWorkspaceDialog = lazy(() => import("../ImportWorkspaceDialog").then((module) => ({ default: module.ImportWorkspaceDialog })));
 
 /** The Models pane: the default, backup and avatar drawing models. */
 export function ModelRows({ s }: { s: Settings }) {
@@ -38,7 +41,7 @@ function BackupModelRow() {
   const t = useT();
   const fallback = useApp((state) => state.fallbackModel);
   const change = (selection: ModelSelection | null) => saveFallbackModel(selection).catch((error) => toast(error instanceof Error ? error.message : "Couldn't save the backup model"));
-  return <Row title={t("settings.models.backupTitle")} desc={t("settings.models.backupDesc")}>
+  return <Row title={<TitleWithHelp topic="backupModel">{t("settings.models.backupTitle")}</TitleWithHelp>} desc={t("settings.models.backupDesc")}>
     <div className="backup-model-actions flex items-center gap-2">
       <ModelPicker value={fallback} onChange={(selection) => void change(selection)} />
       {fallback && <Pill variant="ghost" onClick={() => void change(null)}>{t("settings.models.backupTurnOff")}</Pill>}
@@ -68,15 +71,24 @@ export function BotsPane() {
   const bots = useApp((s) => s.bots);
   const list = Object.values(bots).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const [importing, setImporting] = useState(false);
-  // The ZIP dialog is a sibling modal; bring focus back to the row that opened it.
+  const [importingAgents, setImportingAgents] = useState(false);
+  // Sibling modals share this pane; bring focus back to the row that opened them unless navigating away.
   const importTrigger = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
   const importDescription = useId();
+  const importAgentsTrigger = useRef<HTMLButtonElement>(null);
+  const returnAgentsFocus = useRef(false);
+  const importAgentsDescription = useId();
   useEffect(() => {
     if (importing || !returnFocus.current) return;
     returnFocus.current = false;
     importTrigger.current?.focus({ preventScroll: true });
   }, [importing]);
+  useEffect(() => {
+    if (importingAgents || !returnAgentsFocus.current) return;
+    returnAgentsFocus.current = false;
+    importAgentsTrigger.current?.focus({ preventScroll: true });
+  }, [importingAgents]);
   return (
     <>
       <Group>
@@ -98,11 +110,22 @@ export function BotsPane() {
           <span className="min-w-0 flex-1"><span className="block text-[14.5px]">{t("bots.archive.importButton")}</span><span id={importDescription} className="mt-0.5 block text-[13px] leading-5 text-muted">{t("bots.archive.importDesc")}</span></span>
           <ChevronRight size={18} aria-hidden="true" className="shrink-0 text-muted" />
         </button>
+        <button
+          ref={importAgentsTrigger}
+          type="button"
+          aria-describedby={importAgentsDescription}
+          onClick={() => { returnAgentsFocus.current = true; setImportingAgents(true); }}
+          className="settings-import-agents flex min-h-11 w-full items-center gap-3 border-t border-line px-5 py-3.5 text-left hover:bg-hover"
+        >
+          <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-xl bg-active"><Download size={17} /></span>
+          <span className="min-w-0 flex-1"><span className="block text-[14.5px]">{t("settings.bots.importAgentsTitle")}</span><span id={importAgentsDescription} className="mt-0.5 block text-[13px] leading-5 text-muted">{t("settings.bots.importAgentsDesc")}</span></span>
+          <ChevronRight size={18} aria-hidden="true" className="shrink-0 text-muted" />
+        </button>
       </Group>
       <Group title={t("settings.bots.yourBots")}>
         {list.length === 0 ? <Row title="No Bots yet" /> : list.map((bot) => (
           <div key={bot.slug} className="settings-bot-row flex items-center gap-3 px-5 py-3">
-            <span className="grid size-8 shrink-0 place-items-center overflow-hidden"><Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={32} /></span>
+            <span className="grid size-8 shrink-0 place-items-center overflow-hidden"><Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={32} /></span>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-[14.5px]"><span className="truncate">{bot.name}</span>{bot.adopted && <span className="shrink-0 rounded-full bg-active px-2 py-0.5 text-[11.5px] text-muted">{t("settings.bots.fromProjectBadge")}</span>}</div>
               <div className="mt-0.5 truncate font-mono text-[12px] text-muted" title={bot.workspaceRoot}>{bot.workspaceRoot}</div>
@@ -112,6 +135,20 @@ export function BotsPane() {
         ))}
       </Group>
       {importing && <BotImportPreview onClose={() => setImporting(false)} onComplete={() => setImporting(false)} />}
+      {importingAgents && (
+        <Suspense fallback={null}>
+          <ImportWorkspaceDialog
+            initialTab="hermes"
+            onClose={() => { setImportingAgents(false); void refreshBots().catch(() => {}); }}
+            onOpenBot={async (slug) => {
+              const opened = await openImportedBot(slug, refreshBots);
+              if (opened) { returnAgentsFocus.current = false; setImportingAgents(false); }
+              return opened;
+            }}
+            onOpenSettings={(pane) => { returnAgentsFocus.current = false; setImportingAgents(false); void refreshBots().catch(() => {}); openSettingsPane(pane); }}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

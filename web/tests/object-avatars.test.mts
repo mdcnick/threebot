@@ -10,14 +10,14 @@ const bundle = await buildOnce({
   plugins: [{
     name: "object-avatars-test-entry",
     resolveId: (id) => id.endsWith("virtual:object-avatars-test") ? "\0object-avatars-test" : undefined,
-    load: (id) => id === "\0object-avatars-test" ? `export * from ${JSON.stringify(`${src}lib/objectAvatars.ts`)}; export * from ${JSON.stringify(`${src}lib/avatarDrawing.ts`)}; export { sideChatsOf } from ${JSON.stringify(`${src}lib/sideChats.ts`)};` : undefined,
+    load: (id) => id === "\0object-avatars-test" ? `export * from ${JSON.stringify(`${src}lib/objectAvatars.ts`)}; export * from ${JSON.stringify(`${src}lib/avatarDrawing.ts`)}; export { sideChatsOf } from ${JSON.stringify(`${src}lib/sideChats.ts`)}; export { computePose, renderAvatarSvg } from "open-bot-avatar";` : undefined,
   }],
   ssr: { noExternal: true },
   build: { ssr: "virtual:object-avatars-test", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const entry = entryChunk(bundle);
 assert.ok(entry, "test bundle has an entry point");
-const { DRAWING_RULES, drawingDescription, drawingModel, drawingOf, drawingsOf, drawingPending, drawingPrompt, drawingResult, drawingTitle, fastDrawingModel, fixPrompt, importDefinition, isAvatarDrawing, isObjectShape, legacyValidatorRevision, loadLegacyValidator, subscribeLegacyValidator, OBJECT_AVATARS, objectDefinition, objectLook, objectShape, parseDrawing, safeDefinition, sideChatsOf } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
+const { DRAWING_RULES, DROWSY_OBJECT_STATE, SLEEPING_OBJECT_STATE, computePose, drawingDescription, drawingModel, drawingOf, drawingsOf, drawingPending, drawingPrompt, drawingResult, drawingTitle, fastDrawingModel, fixPrompt, importDefinition, isAvatarDrawing, isObjectShape, isolateMaterialSubrect, legacyValidatorRevision, loadLegacyValidator, subscribeLegacyValidator, OBJECT_AVATARS, objectDefinition, objectLook, objectShape, parseDrawing, renderAvatarSvg, safeDefinition, sideChatsOf } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
 
 const fox = { version: 1, id: "fox", name: "Fox", body: { path: "M20 20 H80 V80 H20 Z" }, eyes: { x: 50, y: 46, spacing: 15, scale: 1 } };
 
@@ -73,7 +73,7 @@ test("imports get their own id and a readable error", () => {
   assert.equal(importDefinition("{}").ok, false);
 });
 
-test("object avatars map thread activity to the renderer's six states", () => {
+test("object avatars map thread activity to the renderer's states, including custom drowsy and sleeping poses", () => {
   assert.deepEqual(objectLook("idle"), { state: "idle", mood: "neutral" });
   assert.deepEqual(objectLook("thinking"), { state: "thinking", mood: "neutral" });
   for (const phase of ["working", "searching", "writing", "receiving", "orbit", "waking"]) {
@@ -83,7 +83,33 @@ test("object avatars map thread activity to the renderer's six states", () => {
   assert.deepEqual(objectLook("failed"), { state: "blocked", mood: "neutral" });
   assert.deepEqual(objectLook("happy"), { state: "done", mood: "happy" });
   assert.deepEqual(objectLook("celebrate"), { state: "done", mood: "happy" });
-  assert.deepEqual(objectLook("sleeping"), { state: "idle", mood: "neutral" });
+  assert.deepEqual(objectLook("drowsy"), { state: DROWSY_OBJECT_STATE, mood: "neutral" });
+  assert.deepEqual(objectLook("sleeping"), { state: SLEEPING_OBJECT_STATE, mood: "neutral" });
+
+  // Custom sleeping & drowsy states compute distinct poses and static SVGs from idle.
+  const idlePose = computePose({ seed: 1, time: 0, state: "idle", mood: "neutral", reducedMotion: true });
+  const drowsyPose = computePose({ seed: 1, time: 0, state: DROWSY_OBJECT_STATE, mood: "neutral", reducedMotion: true });
+  const sleepPose = computePose({ seed: 1, time: 0, state: SLEEPING_OBJECT_STATE, mood: "neutral", reducedMotion: true });
+  assert.equal(idlePose.eyes.slit, 0);
+  assert.ok(drowsyPose.eyes.slit > 0 && drowsyPose.eyes.slit < 1, "drowsy eyes are half-lidded");
+  assert.equal(sleepPose.eyes.slit, 1, "sleeping eyes are closed slits");
+  assert.ok(sleepPose.pitch < drowsyPose.pitch && drowsyPose.pitch < idlePose.pitch, "head nods progressively lower from idle -> drowsy -> sleeping");
+
+  // Live motion breathes/sways; reducedMotion holds still across time.
+  const sleepLiveA = computePose({ seed: 1, time: 0, state: SLEEPING_OBJECT_STATE, mood: "neutral", reducedMotion: false });
+  const sleepLiveB = computePose({ seed: 1, time: 2.3, state: SLEEPING_OBJECT_STATE, mood: "neutral", reducedMotion: false });
+  assert.notEqual(sleepLiveA.sy, sleepLiveB.sy, "live sleeping pose breathes over time");
+  const sleepStillB = computePose({ seed: 1, time: 2.3, state: SLEEPING_OBJECT_STATE, mood: "neutral", reducedMotion: true });
+  assert.deepEqual(sleepPose, sleepStillB, "reducedMotion holds sleeping pose static");
+
+  const idleSvg = renderAvatarSvg(fox, { ...objectLook("idle"), reducedMotion: true });
+  const drowsySvg = renderAvatarSvg(fox, { ...objectLook("drowsy"), reducedMotion: true });
+  const sleepSvg = renderAvatarSvg(fox, { ...objectLook("sleeping"), reducedMotion: true });
+  assert.notEqual(sleepSvg, idleSvg);
+  assert.notEqual(drowsySvg, idleSvg);
+  assert.notEqual(sleepSvg, drowsySvg);
+  assert.doesNotMatch(sleepSvg, /NaN|Infinity|undefined/);
+  assert.doesNotMatch(drowsySvg, /NaN|Infinity|undefined/);
 });
 
 const side = (patch = {}) => ({ id: "s", title: "Side", status: "idle", activeRunId: null, latestRunId: "r1", latestRunCompletedAt: "2026-11-06T10:00:01Z", pendingRuntimeRequest: null, archivedAt: null,
@@ -112,7 +138,7 @@ test("a drawing is the newest set of hidden side chats in the Bot's project, whi
   assert.equal(drawingDescription(side({ title: drawingTitle(` ${long}\n`) })), long, "Try again asks for the whole description");
 });
 
-test("the drawing prompt is only the avatar rules and the description, the same rules as AGENTS.md", async () => {
+test("the drawing prompt is only the avatar rules and the description, the same rules as the bot-avatars guide AGENTS.md points to", async () => {
   const prompt = drawingPrompt("  a fox with a scarf ", 2, 3);
   assert.match(prompt, /^Draw one object avatar: a fox with a scarf\./);
   assert.match(prompt, /```json/);
@@ -120,10 +146,13 @@ test("the drawing prompt is only the avatar rules and the description, the same 
   assert.doesNotMatch(drawingPrompt("a fox"), /option/);
   assert.doesNotMatch(prompt, /bot\.json|yourself|your instructions/, "nothing about the Bot");
   const { readFile } = await import("node:fs/promises");
+  // AGENTS.md keeps the basics and sends a Bot to `threebot_docs` slug `bot-avatars` for the drawing format.
   const agents = await readFile(new URL("../../server/bot-template.mts", import.meta.url), "utf8");
+  assert.match(agents, /threebot_docs\\?` slug \\?`bot-avatars/u, "AGENTS.md points to the guide");
+  const guide = await readFile(new URL("../../docs/bot-avatars.md", import.meta.url), "utf8");
   for (const rule of ["0 0 100 100", "within 8..92", "wound clockwise", "M L H V C S Q T A Z", "under 1500 characters", "Put the eyes on the biggest part, with about 36 by 25 units of solid fill around them"]) {
     assert.ok(DRAWING_RULES.includes(rule), `prompt has: ${rule}`);
-    assert.ok(agents.includes(rule), `AGENTS.md has: ${rule}`);
+    assert.ok(guide.includes(rule), `the bot-avatars guide has: ${rule}`);
   }
   assert.match(fixPrompt("The drawing didn't validate: body.path: path is empty"), /^That avatar didn't validate: body\.path: path is empty/);
 });
@@ -177,4 +206,63 @@ test("an option is pending until its run finishes; a reply that doesn't validate
   assert.equal(failed.status, "failed", "only one fix");
   assert.equal(failed.retry, undefined);
   assert.equal(drawingResult(thread, [], one).retry, "The model finished without an avatar.");
+});
+
+test("isolateMaterialSubrect passes full-canvas renders through and copies strict sub-rects 1:1 into an exact canvas", () => {
+  const calls: Array<{ op: string; args: unknown[]; smoothing?: boolean }> = [];
+  let created = 0;
+  const fakeScratch = {
+    width: 0,
+    height: 0,
+    getContext(kind: string) {
+      if (kind !== "2d") return null;
+      return {
+        imageSmoothingEnabled: true,
+        clearRect(...args: unknown[]) { calls.push({ op: "clearRect", args }); },
+        drawImage(...args: unknown[]) { calls.push({ op: "drawImage", args, smoothing: this.imageSmoothingEnabled }); },
+      };
+    },
+  };
+  const sharedCanvas = { width: 171, height: 171 };
+  let nextResult: Record<string, unknown> | null = null;
+  const base = {
+    id: "fluffy",
+    margin: 3,
+    render() { return nextResult; },
+  };
+  const wrapped = isolateMaterialSubrect(base, () => { created++; return fakeScratch; });
+  assert.equal(wrapped.id, "fluffy");
+  assert.equal(wrapped.margin, 3);
+
+  // Null fallback passes straight through without allocating a scratch canvas.
+  assert.equal(wrapped.render({}, {}, {}, 1), null);
+  assert.equal(created, 0);
+
+  // Full-canvas image returns as-is with zero copy.
+  const full = { canvas: sharedCanvas, x: 0, y: 0, size: 171, cx: 50, cy: 50, radius: 71 };
+  nextResult = full;
+  assert.equal(wrapped.render({}, {}, {}, 1.2), full);
+  assert.equal(created, 0);
+
+  // Strict lower-left sub-rect copies 1:1 with smoothing disabled into an exact 86x86 canvas.
+  const sub = { canvas: sharedCanvas, x: 0, y: 85, size: 86, cx: 50, cy: 50, radius: 71 };
+  nextResult = sub;
+  const isolated = wrapped.render({}, {}, {}, 0.6);
+  assert.equal(created, 1);
+  assert.equal(isolated.canvas, fakeScratch);
+  assert.equal(isolated.x, 0);
+  assert.equal(isolated.y, 0);
+  assert.equal(isolated.size, 86);
+  assert.equal(fakeScratch.width, 86);
+  assert.equal(fakeScratch.height, 86);
+  assert.deepEqual(calls, [{ op: "drawImage", args: [sharedCanvas, 0, 85, 86, 86, 0, 0, 86, 86], smoothing: false }]);
+
+  // Reusing the same size clears the scratch canvas and does not allocate another one.
+  calls.length = 0;
+  wrapped.render({}, {}, {}, 0.6);
+  assert.equal(created, 1);
+  assert.deepEqual(calls, [
+    { op: "clearRect", args: [0, 0, 86, 86] },
+    { op: "drawImage", args: [sharedCanvas, 0, 85, 86, 86, 0, 0, 86, 86], smoothing: false },
+  ]);
 });

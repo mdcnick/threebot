@@ -278,6 +278,29 @@ test("server secret masker collects env, Vault, and token files and supports sin
     // Remaining tokens expire after 10s.
     now += DEFAULT_REVEAL_TTL_MS;
     assert.equal(gatewayMasker.revealToken(tokens[0], { ownerId: "owner" }), null);
+
+    // Generated logins and 1Password commitPull passwords are masked once refresh() runs.
+    const generated = await vault.generateLogin({ website: "https://generated.example.com", username: "bot" });
+    const generatedSecret = (await vault.get(generated.id, { reveal: true }))!.password!;
+    await vault.commitPull({
+      items: [{
+        type: "login",
+        title: "Pulled Login",
+        website: "https://pulled.example.com",
+        username: "bot",
+        password: "pulled-1password-secret-2026",
+        botCanRead: false,
+      }],
+      token: "ops_testtoken0123456789abcdef",
+      revision: vault.sourceRevision(),
+      vaultId: "vault-1",
+      vaultName: "Work",
+      lastPullAt: "2026-12-23T10:00:00.000Z",
+    });
+    await gatewayMasker.refresh();
+    const afterRefresh = gatewayMasker.maskText(`gen=${generatedSecret} pull=pulled-1password-secret-2026`);
+    assert.ok(!afterRefresh.includes(generatedSecret), "generated login password must be masked after refresh");
+    assert.ok(!afterRefresh.includes("pulled-1password-secret-2026"), "1Password pulled password must be masked after refresh");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

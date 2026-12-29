@@ -26,6 +26,20 @@ export type ReviewedAction = {
   receiptId?: string;
 };
 
+/** A Bot's draft that still waits on the owner, as the list across Bots names it: who it goes to, never what it says. */
+export type PendingDraft = Pick<ReviewedAction, "id" | "source" | "createdAt"> & {
+  state: "draft" | "failed" | "sending";
+  to: string;
+};
+
+/** Who a draft goes to, in the owner's words: a Bot's name, the addresses or the number. */
+export function draftRecipient(content: DraftContent): string {
+  return content.kind === "bot" ? content.to.name : content.to;
+}
+
+/** The notification about one draft. Its own tag: answering the Bot's other requests must not close it. */
+export const draftTag = (id: string) => `draft:${id}`;
+
 export function sameConversation(a: Conversation, b: Conversation) {
   return a.threadId === b.threadId && a.environmentId === b.environmentId;
 }

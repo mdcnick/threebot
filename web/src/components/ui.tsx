@@ -75,13 +75,12 @@ export function Switch({ checked, onChange, label, labelledBy, describedBy, busy
   );
 }
 
-export function Modal({ onClose, onBack, children, className, title, label = "Dialog", headerActions, backIcon, backdropStyle, backdropClassName, initialFocus }: { onClose: () => void; onBack?: () => void; children: ReactNode; className?: string; title?: ReactNode; label?: string; headerActions?: ReactNode; backIcon?: ReactNode; backdropStyle?: CSSProperties; backdropClassName?: string; initialFocus?: RefObject<HTMLElement | null> }) {
-  const panel = useRef<HTMLDivElement>(null);
-  const previousFocus = useRef(document.activeElement);
+/** Focus and keys for the topmost modal panel: focus moves in, Tab stays in, Escape closes. */
+export function useModalPanel(panel: RefObject<HTMLElement | null>, onClose: () => void, { active = true, initialFocus }: { active?: boolean; initialFocus?: RefObject<HTMLElement | null> } = {}) {
   const close = useRef(onClose);
   close.current = onClose;
-  const titleId = useId();
   useEffect(() => {
+    if (!active) return;
     const elements = () => Array.from(panel.current?.querySelectorAll<HTMLElement>('button, a[href], input, textarea, select, [tabindex]') ?? []).filter((element) => !element.matches(':disabled, [tabindex="-1"], [hidden]') && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden");
     if (Array.from(document.querySelectorAll("[data-bot-modal]")).at(-1) === panel.current && !panel.current?.contains(document.activeElement)) (initialFocus?.current ?? elements()[0] ?? panel.current)?.focus();
     const onKey = (e: KeyboardEvent) => {
@@ -95,16 +94,23 @@ export function Modal({ onClose, onBack, children, className, title, label = "Di
       else if (!e.shiftKey && (document.activeElement === last || !panel.current?.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
     };
     window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      // A remembered control restores focus; the page itself was never a trigger, and focusing it would steal
-      // the focus a closing dialog's caller set deliberately.
-      if (previousFocus.current instanceof HTMLElement && previousFocus.current !== document.body && previousFocus.current.isConnected) previousFocus.current.focus({ preventScroll: true });
-    };
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active]);
+}
+
+export function Modal({ onClose, onBack, children, className, title, label = "Dialog", headerActions, backIcon, backdropStyle, backdropClassName, initialFocus }: { onClose: () => void; onBack?: () => void; children: ReactNode; className?: string; title?: ReactNode; label?: string; headerActions?: ReactNode; backIcon?: ReactNode; backdropStyle?: CSSProperties; backdropClassName?: string; initialFocus?: RefObject<HTMLElement | null> }) {
+  const panel = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef(document.activeElement);
+  const titleId = useId();
+  useModalPanel(panel, onClose, { initialFocus });
+  useEffect(() => () => {
+    // A remembered control restores focus; the page itself was never a trigger, and focusing it would steal
+    // the focus a closing dialog's caller set deliberately.
+    if (previousFocus.current instanceof HTMLElement && previousFocus.current !== document.body && previousFocus.current.isConnected) previousFocus.current.focus({ preventScroll: true });
   }, []);
   return createPortal(
     <div style={backdropStyle} className={clsx("bot-modal-backdrop fixed inset-0 z-50 grid place-items-center bg-[var(--overlay)] p-4", backdropClassName)} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={panel} data-bot-modal role="dialog" aria-modal="true" aria-labelledby={title !== undefined ? titleId : undefined} aria-label={title === undefined ? label : undefined} tabIndex={-1} className={clsx("pop-in flex max-h-[90vh] min-w-0 flex-col overflow-y-auto rounded-2xl border border-line bg-elevated shadow-[var(--shadow-pop)]", className)}>
+      <div ref={panel} data-bot-modal role="dialog" aria-modal="true" aria-labelledby={title !== undefined ? titleId : undefined} aria-label={title === undefined ? label : undefined} tabIndex={-1} className={clsx("pop-in flex max-h-[90dvh] min-w-0 flex-col overflow-y-auto rounded-2xl border border-line bg-elevated shadow-[var(--shadow-pop)]", className)}>
         {title !== undefined && (
           <div className="bot-modal-header flex min-h-12 shrink-0 items-center gap-2 border-b border-line pr-2 pl-4">
             {onBack && <IconButton onClick={onBack} aria-label="Back">{backIcon ?? <ChevronLeft size={20} />}</IconButton>}
@@ -122,7 +128,7 @@ export function Modal({ onClose, onBack, children, className, title, label = "Di
   );
 }
 
-export type MenuItem = { label: string; icon?: ReactNode; onSelect?: () => void; items?: MenuItem[]; danger?: boolean; detail?: string; chevron?: boolean; disabled?: boolean } | "divider";
+export type MenuItem = { label: string; icon?: ReactNode; onSelect?: () => void; items?: MenuItem[]; danger?: boolean; detail?: string; chevron?: boolean; disabled?: boolean; title?: string } | "divider";
 
 export type MenuPoint = { clientX: number; clientY: number; preventDefault: () => void };
 
@@ -190,7 +196,6 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
   useLayoutEffect(() => {
     const box = ref.current;
     if (!box) return;
-    // Measure the layout box before the pop-in transform.
     const place = () => setPlacement({
       // A flyout that doesn't fit on the right opens on its parent menu's left instead.
       left: Math.max(8, flipX !== undefined && x + box.offsetWidth + 8 > window.innerWidth ? flipX - box.offsetWidth : Math.min(x, window.innerWidth - box.offsetWidth - 8)),
@@ -215,8 +220,8 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
     setFlyout(items ? { items, x: rect.right, y: rect.top - 5, flipX: rect.left } : null);
   };
   return <>
-    <div ref={ref} role="menu" onKeyDown={navigate} className="app-menu pop-in fixed z-[60] w-max min-w-[210px] rounded-xl border border-line bg-elevated p-1 shadow-[var(--shadow-pop)]" style={placement}>
-      {submenu && <button role="menuitem" onClick={() => setSubmenu(null)} className="app-menu-item flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted hover:bg-hover"><span className="grid w-4 place-items-center opacity-80"><ChevronLeft size={14} /></span>{submenu.label}</button>}
+    <div ref={ref} role="menu" onKeyDown={navigate} className="app-menu fixed z-[60] w-max min-w-[210px] rounded-xl p-1" style={placement}>
+      {submenu && <button role="menuitem" onClick={() => setSubmenu(null)} className="app-menu-item flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px]"><span className="grid w-4 place-items-center opacity-80"><ChevronLeft size={14} /></span>{submenu.label}</button>}
       {shown.map((it, i) =>
         it === "divider" ? (
           <div key={i} className="my-1 h-px bg-line" />
@@ -224,6 +229,7 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
           <button
             key={i}
             role="menuitem"
+            title={it.title}
             aria-haspopup={it.items ? "menu" : undefined}
             disabled={it.disabled}
             // A short wait lets the pointer cross other items on its way to the open submenu.
@@ -235,11 +241,12 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
               onClose();
               it.onSelect?.();
             }}
-            className={clsx("app-menu-item flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] hover:bg-hover disabled:opacity-40", it.danger && "text-danger")}
+            className={clsx("app-menu-item flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] disabled:opacity-40", it.danger && "text-danger")}
           >
             <span className="grid w-4 place-items-center opacity-80">{it.icon}</span>
             <span className={clsx("min-w-0 truncate", it.detail ? "shrink-0" : "flex-1")}>{it.label}</span>
             {it.detail && <span className="min-w-0 flex-1 truncate text-right text-muted">{it.detail}</span>}
+            {it.title && <span className="sr-only"> — {it.title}</span>}
             {(it.items || it.chevron) && <ChevronRight size={14} className="shrink-0 opacity-60" />}
           </button>
         ),

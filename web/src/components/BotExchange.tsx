@@ -5,8 +5,9 @@ import { DateSep, MessageTime } from "./Cards";
 import { botTextColor } from "../lib/character";
 import { BotBubble } from "./Chat";
 import { HandoffState } from "./HandoffState";
-import { threadTarget } from "../lib/t3";
+import { localEnvironment, threadTarget } from "../lib/t3";
 import { IconButton, Spinner } from "./ui";
+import { hasPendingCancel } from "./optionalView";
 import { botMainThreadKey, openExchange, retryThread, sendMessage, useApp, watchThread } from "../store";
 import { botExchange, observedPeerStreak } from "../lib/botMessages";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
@@ -32,17 +33,32 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
     const cleanups = [leftKey, rightKey].flatMap((id) => id ? [watchThread(id, false)] : []);
     const previousFocus = document.activeElement;
     close.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !useApp.getState().dialog) openExchange(null); };
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        !event.defaultPrevented &&
+        !useApp.getState().dialog &&
+        !document.querySelector(".side-chat-sheet") &&
+        !hasPendingCancel()
+      ) {
+        openExchange(null);
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => { for (const cleanup of cleanups) cleanup(); window.removeEventListener("keydown", onKey); if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true }); };
   }, [leftKey, rightKey]);
+  const localEnvironmentId = useApp(() => localEnvironment());
   const [entries, streak] = useMemo(() => {
     // Bare senderThreadId values are local to the machine that emitted them.
     if (!leftKey || !rightKey || threadTarget(leftKey).environmentId !== threadTarget(rightKey).environmentId) return [[], 0] as const;
     const items = [...Object.values(left?.items ?? {}), ...Object.values(right?.items ?? {})];
     const pair = [bot.mainThreadId!, other.mainThreadId!] as const;
-    return [botExchange(items, ...pair), observedPeerStreak(items, ...pair)] as const;
-  }, [leftKey, rightKey, left?.items, right?.items, bot.mainThreadId, other.mainThreadId]);
+    // Their shared machine by its canonical id: a send that names it is still between the two.
+    const machine = threadTarget(leftKey).environmentId ?? localEnvironmentId;
+    return [botExchange(items, ...pair, machine), observedPeerStreak(items, ...pair, machine)] as const;
+  }, [leftKey, rightKey, left?.items, right?.items, bot.mainThreadId, other.mainThreadId, localEnvironmentId]);
   // The advisory sits at the end of the transcript, so it scrolls into view the moment it appears.
   const advisory = streak >= ADVISORY_STREAK && !!bot.mainThreadId && !dismissed;
   useLayoutEffect(() => { if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight; }, [entries.length, advisory]);
@@ -65,7 +81,7 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
   };
   return <section data-popover className="bot-exchange absolute inset-0 z-30 flex flex-col bg-chat" aria-label={`Bot exchange between ${bot.name} and ${other.name}`}>
     <header className="flex min-h-[60px] shrink-0 items-center justify-center px-12">
-      <div className="flex min-w-0 items-center gap-2 rounded-full bg-elevated px-3 py-2 text-[13.5px]"><Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={22} /><span className="truncate">{bot.name}</span><ArrowLeftRight size={14} className="shrink-0 text-muted" /><Avatar shape={other.shape} color={other.color} picture={other.avatarImage} petdex={other.avatarPetdex} size={22} /><span className="truncate">{other.name}</span></div>
+      <div className="flex min-w-0 items-center gap-2 rounded-full bg-elevated px-3 py-2 text-[13.5px]"><Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={22} /><span className="truncate">{bot.name}</span><ArrowLeftRight size={14} className="shrink-0 text-muted" /><Avatar shape={other.shape} color={other.color} picture={other.avatarImage} petdex={other.avatarPetdex} animation={other.avatarAnimation} size={22} /><span className="truncate">{other.name}</span></div>
       <IconButton className="absolute right-3" onClick={() => openExchange(null)} aria-label="Close exchange"><X size={17} /></IconButton>
     </header>
     <div ref={scroller} className="scroll-thin min-h-0 flex-1 overflow-y-auto" aria-label="Bot exchange transcript">
@@ -91,7 +107,7 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
           return <Fragment key={entry.id}>
             {startsDay(entry.at, entries[index - 1]?.at) && <DateSep at={entry.at} />}
             <article className="mb-2 flex items-end gap-2">
-              <Avatar shape={sender.shape} color={sender.color} picture={sender.avatarImage} petdex={sender.avatarPetdex} size={23} />
+              <Avatar shape={sender.shape} color={sender.color} picture={sender.avatarImage} petdex={sender.avatarPetdex} animation={sender.avatarAnimation} size={23} />
               <div className="min-w-0">
                 <div className="mb-1.5 ml-3 flex flex-wrap items-baseline gap-x-2 text-[12px]" style={{ color: botTextColor(sender.color) }}>
                   <span>{sender.name}</span>

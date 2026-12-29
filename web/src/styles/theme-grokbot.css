@@ -144,24 +144,34 @@ html[data-ui-style="grokbot"] .chat-header {
   height: 52px;
   background: linear-gradient(
     to bottom,
-    var(--bg-chat) 44%,
-    color-mix(in srgb, var(--bg-chat) 84%, transparent) 74%,
+    var(--bg-chat) calc(100% - 10px),
+    color-mix(in srgb, var(--bg-chat) 68%, transparent) calc(100% - 5px),
     transparent
   );
   border-bottom: 0;
 }
 
 html[data-ui-style="grokbot"] .chat-title {
-  height: 34px;
-  min-height: 34px;
+  height: 38px;
+  min-height: 38px;
   padding: 0 12px 0 6px;
   border-radius: 9999px;
   border: 0.5px solid var(--sand-border-secondary, var(--border-strong));
-  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
-  backdrop-filter: blur(var(--sand-blur));
-  -webkit-backdrop-filter: blur(var(--sand-blur));
-  box-shadow: var(--sand-shadow-inline, var(--shadow-pop));
+  background: color-mix(in srgb, var(--bg-elevated) 94%, transparent);
+  backdrop-filter: blur(var(--sand-blur)) saturate(125%);
+  -webkit-backdrop-filter: blur(var(--sand-blur)) saturate(125%);
+  box-shadow:
+    var(--sand-shadow-inline, var(--shadow-pop)),
+    inset 0 1px 0 var(--sand-specular-secondary, transparent);
   transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-ui-style="grokbot"] .chat-title { transition: none; }
+}
+
+html[data-ui-style="grokbot"] .chat-title .chat-status {
+  color: color-mix(in srgb, var(--fg) 80%, var(--bg-elevated));
 }
 
 html[data-ui-style="grokbot"] .chat-title:hover {
@@ -192,6 +202,18 @@ html[data-ui-style="grokbot"] .chat-header .computer-return:hover {
 }
 
 /* ---------- Transcript & specular borderless bubbles ---------- */
+/* End the scrollport below the title, including for hit testing. Only the
+   soft edge of the scrim overlaps it. Leave 4px beyond the fade for focus. */
+html[data-ui-style="grokbot"] .chat-header + .chat-scroller {
+  margin-top: 46px;
+  scroll-padding-top: 24px;
+  mask-image: linear-gradient(transparent, black 18px, black calc(100% - 12px), transparent);
+}
+
+html[data-ui-style="grokbot"] .chat-header + .chat-scroller .chat-messages {
+  padding-top: 22px;
+}
+
 html[data-ui-style="grokbot"] .chat-messages {
   max-width: 780px;
 }
@@ -306,7 +328,7 @@ html[data-ui-style="grokbot"] .chat-reply-chip {
 }
 
 /* ---------- Inline chat cards (questions, approvals, subagents, files) ---------- */
-html[data-ui-style="grokbot"] .question-card {
+html[data-ui-style="grokbot"] .request-card {
   border-radius: 20px;
   background: var(--bg-card);
   border: 0.5px solid var(--sand-border-tertiary, var(--border-strong));
@@ -315,22 +337,6 @@ html[data-ui-style="grokbot"] .question-card {
 
 html[data-ui-style="grokbot"] .question-options .question-option {
   border: 0.5px solid var(--sand-border-tertiary, var(--border));
-  background: var(--bg-hover);
-}
-
-html[data-ui-style="grokbot"] .question-options .question-option:hover:not(:disabled) {
-  background: var(--bg-active);
-}
-
-html[data-ui-style="grokbot"] .question-options:not([data-checklist]) .question-option:first-child:not([aria-pressed="true"]) {
-  background: var(--pill);
-  color: var(--pill-fg);
-  border-color: transparent;
-}
-
-html[data-ui-style="grokbot"] .question-options:not([data-checklist]) .question-option:first-child:hover:not(:disabled) {
-  background: var(--pill);
-  filter: brightness(1.08);
 }
 
 html[data-ui-style="grokbot"] .subagent-card,
@@ -381,13 +387,6 @@ html[data-ui-style="grokbot"] .composer-shell:focus-within {
 html[data-ui-style="grokbot"] .composer-controls {
   padding: 5px 6px;
   gap: 4px;
-  align-items: center;
-}
-
-html[data-ui-style="grokbot"] .composer-controls > button,
-html[data-ui-style="grokbot"] .composer-controls button[aria-label="Composer actions"] {
-  width: 30px;
-  height: 30px;
 }
 
 html[data-ui-style="grokbot"] .composer-controls button[aria-label="Composer actions"] {
@@ -669,16 +668,12 @@ html[data-ui-style="grokbot"] .new-bot-sheet .dialog-footer {
   padding: 12px 18px 16px;
 }
 
-/* Frosted popover menus (exact --sand-menu-radius: 16px, row radius: 10px) */
+/* Keep the shared opaque menu surface under the Sand corners and shadow. */
 html[data-ui-style="grokbot"] .app-menu,
 html[data-ui-style="grokbot"] .chat-attachment-menu,
-html[data-ui-style="grokbot"] .chat-message-action-menu,
+html[data-ui-style="grokbot"] .chat-message-action-menu:not([data-mobile="true"]),
 html[data-ui-style="grokbot"] .chat-selection-bar {
   border-radius: 16px;
-  border: 0.5px solid var(--sand-border-secondary, var(--border-strong));
-  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
-  backdrop-filter: blur(var(--sand-blur));
-  -webkit-backdrop-filter: blur(var(--sand-blur));
   box-shadow: var(--sand-shadow-popover, var(--shadow-pop));
 }
 
@@ -688,7 +683,6 @@ html[data-ui-style="grokbot"] .app-menu {
 
 html[data-ui-style="grokbot"] .app-menu-item {
   border-radius: 10px;
-  height: 32px;
   font-size: 13.5px;
 }
 
@@ -726,8 +720,15 @@ html[data-ui-style="grokbot"] .theme-library-tabs > button[aria-selected="true"]
   border-bottom-color: var(--sand-accent, var(--accent));
 }
 
-html[data-ui-style="grokbot"] .update-button {
+/* Solid accent belongs only to the auto-updating solid download button; unmanaged runtime,
+ * source, and Windows update pills stay subtle bordered buttons so their text and accent dot
+ * stay legible across every palette (including dark AMOLED where --accent is near-white). */
+html[data-ui-style="grokbot"] .update-button[data-update-style="solid"] {
   background: var(--sand-accent, var(--accent));
+  color: var(--bg-app);
+}
+
+html[data-ui-style="grokbot"][data-palette="grokbot"] .update-button[data-update-style="solid"] {
   color: #ffffff;
 }
 
@@ -738,16 +739,17 @@ html[data-ui-style="grokbot"] .update-button {
     border-right: 0;
   }
 
+  /* Height follows the content (one 72px row, or two when it wraps): see mobile.css. */
   html[data-ui-style="grokbot"] .mobile-home .sidebar-header {
-    height: 82px;
-    padding: 14px 16px 24px;
-    justify-content: space-between;
+    height: auto;
+    padding: 14px 16px;
+    justify-content: flex-end;
   }
 
-  html[data-ui-style="grokbot"] .mobile-home .sidebar-header > button,
+  html[data-ui-style="grokbot"] .mobile-home .mobile-header-actions > button,
   html[data-ui-style="grokbot"] .mobile-home .mobile-account {
-    width: 42px;
-    height: 42px;
+    width: 44px;
+    height: 44px;
     border: 0.5px solid var(--sand-border-secondary, var(--border-strong));
     background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
     backdrop-filter: blur(var(--sand-blur));
@@ -756,30 +758,51 @@ html[data-ui-style="grokbot"] .update-button {
     color: var(--fg);
   }
 
-  /* Authentic 3-column centered floating pinned avatars on phones. */
+  /* Beats the 30px desktop header-button rule above, which would otherwise reach Work here. */
+  html[data-ui-style="grokbot"] .mobile-home .sidebar-header > .mobile-work {
+    width: auto;
+    height: auto;
+    min-height: 44px;
+    border: 0.5px solid var(--sand-border-secondary, var(--border-strong));
+    background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
+    backdrop-filter: blur(var(--sand-blur));
+    -webkit-backdrop-filter: blur(var(--sand-blur));
+    box-shadow: var(--sand-shadow-inline, var(--shadow-pop));
+    color: var(--fg);
+  }
+
+  html[data-ui-style="grokbot"] .mobile-home .sidebar-header > .mobile-work[aria-current="page"] {
+    background: var(--bg-active);
+  }
+
+  /* Equal-height tiles keep faces aligned when only one Bot has a role label. */
   html[data-ui-style="grokbot"] .mobile-home .pinned-bots {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px 8px;
-    padding: 8px 16px 18px;
+    gap: 8px;
+    padding: 8px 16px;
     justify-items: center;
   }
 
-  html[data-ui-style="grokbot"] .mobile-home .pinned-bot {
+  html[data-ui-style="grokbot"] .mobile-home .pinned-bots > div {
     width: 100%;
     max-width: 112px;
+    min-width: 0;
+  }
+
+  html[data-ui-style="grokbot"] .mobile-home .pinned-bot {
+    height: 100%;
     flex-direction: column;
-    justify-content: center;
-    align-items: center;
     gap: 8px;
-    padding: 6px 4px;
-    border: 0;
-    border-radius: 18px;
-    background: transparent;
+    padding: 10px 4px 8px;
+    border-color: var(--sand-border-tertiary, var(--border));
+    border-radius: 16px;
+    background: var(--sand-bg-secondary, var(--bg-card));
   }
 
   html[data-ui-style="grokbot"] .mobile-home .pinned-bot:active {
-    background: var(--bg-hover);
+    background: var(--sand-bg-secondary-hover, var(--bg-active));
+    border-color: var(--sand-border-primary, var(--border-strong));
   }
 
   html[data-ui-style="grokbot"] .mobile-home .pinned-bot > span:last-child {
@@ -790,8 +813,8 @@ html[data-ui-style="grokbot"] .update-button {
   }
 
   html[data-ui-style="grokbot"] .mobile-home .bot-section-title {
-    height: 34px;
-    padding: 8px 20px 4px;
+    height: 44px;
+    padding: 0 20px;
     font-size: 13px;
     font-weight: var(--sand-font-weight-medium);
     text-transform: none;
@@ -827,12 +850,10 @@ html[data-ui-style="grokbot"] .update-button {
     height: 68px;
     padding: 10px 14px;
     justify-content: space-between;
-    background: linear-gradient(
-      to bottom,
-      var(--bg-chat) 48%,
-      color-mix(in srgb, var(--bg-chat) 82%, transparent) 78%,
-      transparent
-    );
+  }
+
+  html[data-ui-style="grokbot"] .chat-header + .chat-scroller {
+    margin-top: 60px;
   }
 
   html[data-ui-style="grokbot"] .chat-header .chat-back,
@@ -849,8 +870,8 @@ html[data-ui-style="grokbot"] .update-button {
   }
 
   html[data-ui-style="grokbot"] .chat-header .chat-title {
-    height: 40px;
-    min-height: 40px;
+    height: 44px;
+    min-height: 44px;
     padding: 0 14px 0 8px;
     margin-inline: auto;
   }

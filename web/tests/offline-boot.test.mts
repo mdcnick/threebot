@@ -53,6 +53,7 @@ test('with a copy on the device, an unreachable gateway opens the app instead of
   assert.equal(state.offline, true, 'and the check that could not reach the gateway says it is not live');
   assert.equal(state.botsRoot, '/bots');
   assert.equal(state.settings?.userName, 'Cristian');
+  assert.equal(state.settingsConfirmed, false, 'settings from the copy are not yet confirmed by the gateway (Labs features wait for it)');
   assert.equal(state.bots.alpha?.mainThreadId, 'thread-alpha');
   watchThread('thread-alpha');
   await settle();
@@ -72,4 +73,18 @@ test('a socket that stayed open does not leave the app offline when the radio re
   useApp.setState({ offline: true, connection: 'open' });
   listeners.get('online')?.(new Event('online'));
   assert.equal(useApp.getState().offline, false);
+});
+
+test('once the gateway answers again, the settings are read from it and confirmed', async () => {
+  assert.equal(useApp.getState().settingsConfirmed, false);
+  api.settings = async () => ({ ...settings, beta: { projects: false } });
+  try {
+    listeners.get('online')?.(new Event('online'));
+    await settle();
+    await settle();
+    assert.equal(useApp.getState().settingsConfirmed, true);
+    assert.equal(useApp.getState().settings?.beta?.projects, false, "the gateway's answer replaces the saved copy");
+  } finally {
+    api.settings = async () => { throw new TypeError('Failed to fetch'); };
+  }
 });

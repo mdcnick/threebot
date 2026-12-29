@@ -378,44 +378,20 @@ async function celebrate(onFinish: (bot: Bot | null) => void) {
   return root;
 }
 
-test("the last step asks once about anonymous usage stats, off by default, and saves the answer on the way out", async () => {
-  telemetry = { asked: false, blockedBy: null };
-  const finished: Array<Bot | null> = [];
-  const root = await celebrate((bot) => finished.push(bot));
-  const stats = document.querySelector("[data-wizard-stats]");
-  assert.ok(stats, "the stats opt-in shows");
-  assert.match(stats!.textContent ?? "", /Only Threebot version, OS, and token counts per model/);
-  assert.ok(stats!.querySelector(`a[href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md"]`));
-  const previewBtn = stats!.querySelector("[data-wizard-stats-preview]") as HTMLButtonElement;
-  assert.ok(previewBtn, "inline Preview payload toggle shows");
-  assert.equal(previewBtn.getAttribute("aria-expanded"), "false");
-  await click(previewBtn);
-  assert.equal(previewBtn.getAttribute("aria-expanded"), "true");
-  assert.match(stats!.querySelector("pre")?.textContent ?? "", /"installType": "exe"/);
-  await click(previewBtn);
-  assert.equal(stats!.querySelector("pre"), null, "toggle collapses preview cleanly");
-  const toggle = stats!.querySelector('[role="switch"]') as HTMLButtonElement;
-  assert.equal(toggle.getAttribute("aria-checked"), "false");
-  assert.ok(document.querySelector("[data-wizard-star]"), "the star ask sits beside it");
-  await click(toggle);
-  await click(button(/Say hi to/));
-  assert.deepEqual(calls.filter((call) => call.path === "/api/telemetry" && call.body).map((call) => call.body), [{ enabled: true }], "the choice is saved, so the sidebar's stats card doesn't ask again");
-  assert.equal(localStorage.getItem("bot.statsReminder.asked"), "1", "and this browser remembers it too");
-  assert.equal(finished.length, 1);
-  await act(async () => root.unmount());
-});
-
-test("an install that was already asked, or blocks stats, or a gateway that doesn't answer, gets no stats question", async () => {
-  for (const answer of [{ asked: true, blockedBy: null }, { asked: false, blockedBy: "DO_NOT_TRACK" }, null]) {
+test("setup never asks about usage stats: nothing is shown, fetched or saved before a Bot has answered", async () => {
+  for (const answer of [{ asked: false, blockedBy: null }, { asked: true, blockedBy: null }, null]) {
     telemetry = answer;
     calls.length = 0;
     localStorage.clear();
     document.body.innerHTML = "";
     const finished: Array<Bot | null> = [];
     const root = await celebrate((bot) => finished.push(bot));
-    assert.equal(document.querySelector("[data-wizard-stats]"), null);
+    assert.equal(document.querySelector("[data-wizard-stats]"), null, "no stats question on the last step");
+    assert.doesNotMatch(text(), /usage stats|Preview payload/i);
+    assert.ok(document.querySelector("[data-wizard-star]"), "the star ask is still offered");
     await click(button(/Say hi to/));
-    assert.equal(calls.filter((call) => call.path === "/api/telemetry" && call.body).length, 0, "nothing saved without asking");
+    assert.equal(calls.filter((call) => call.path === "/api/telemetry").length, 0, "the stats setting is neither read nor saved");
+    assert.equal(localStorage.getItem("bot.statsReminder.asked"), null, "so the sidebar can still ask once, after a Bot answers");
     assert.equal(finished.length, 1);
     await act(async () => root.unmount());
   }

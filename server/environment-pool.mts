@@ -12,11 +12,6 @@ type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
 const LOCAL_KEY = "local";
 
-/** Normalize an environment identifier: undefined, empty, "local", or the local id all map to "local". */
-export function isLocalEnv(environmentId: string | null | undefined, localId?: string | null): boolean {
-  return !environmentId || environmentId === LOCAL_KEY || (Boolean(localId) && environmentId === localId);
-}
-
 export function createEnvironmentPool({
   localConnect,
   localDescriptor,
@@ -42,6 +37,8 @@ export function createEnvironmentPool({
   const slots = new Map<string, Slot>();
   const adapters = new Map<string, T3Adapter>();
   const coalescer = createInFlightCoalescer();
+  /** Counts pairings changed or closed, so a lookup that began before one can't bring the old token back. */
+  let changes = 0;
 
   async function keyOf(environmentId?: string | null): Promise<string> {
     if (!environmentId || environmentId === LOCAL_KEY) return LOCAL_KEY;
@@ -54,11 +51,13 @@ export function createEnvironmentPool({
     if (key === LOCAL_KEY) return localDescriptor();
     const existing = slots.get(key);
     if (existing?.descriptorCache && Date.now() - existing.descriptorCache.at < maxAgeMs) return existing.descriptorCache.value;
+    const before = changes;
     const target = await resolveEnvironment(key);
     const res = await fetcher(target.baseUrl + "/.well-known/t3/environment", { redirect: "error", signal: AbortSignal.timeout(8_000) }).catch(() => null);
     const value = res?.ok ? (await res.json().catch(() => null)) as T3Descriptor | null : null;
+    if (before !== changes) return value;
+    // An existing slot keeps the target its socket was opened with: connect() compares it to notice a new pairing.
     const slot = slots.get(key) ?? { target, client: null, connecting: null, descriptorCache: null };
-    slot.target = target;
     slot.descriptorCache = { at: Date.now(), value };
     slots.set(key, slot);
     return value;
@@ -67,7 +66,12 @@ export function createEnvironmentPool({
   async function connect(environmentId?: string | null): Promise<T3Client> {
     const key = await keyOf(environmentId);
     if (key === LOCAL_KEY) return localConnect();
-    const target = await resolveEnvironment(key);
+    let before = changes;
+    let target = await resolveEnvironment(key);
+    while (before !== changes) {
+      before = changes;
+      target = await resolveEnvironment(key);
+    }
     let slot = slots.get(key);
     // Target URL or token rotated: drop the stale socket so the new session takes over.
     if (slot && (slot.target.baseUrl !== target.baseUrl || slot.target.token !== target.token)) {
@@ -86,6 +90,11 @@ export function createEnvironmentPool({
       const promise = (async () => {
         const client = createClient(current.target);
         await client.connect();
+        // Unpaired or paired again while the socket was opening: nothing would ever close it, and it is signed in with the old token.
+        if (slots.get(key) !== current) {
+          client.close();
+          throw new Error("The machine's connection changed while connecting. Try again.");
+        }
         client.ws?.addEventListener("close", () => {
           coalescer.clear(client);
           if (current.client === client) current.client = null;
@@ -209,6 +218,7 @@ export function createEnvironmentPool({
 
   /** Forget a cached socket and descriptor (e.g. after unpairing or re-pairing a machine). */
   function invalidate(environmentId: string) {
+    changes++;
     const slot = slots.get(environmentId);
     if (slot?.client) coalescer.clear(slot.client);
     slot?.client?.close();
@@ -217,6 +227,7 @@ export function createEnvironmentPool({
   }
 
   function closeAll() {
+    changes++;
     for (const slot of slots.values()) {
       if (slot.client) coalescer.clear(slot.client);
       slot.client?.close();

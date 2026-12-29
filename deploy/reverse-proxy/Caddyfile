@@ -1,0 +1,32 @@
+# Caddy in front of Threebot on the same server: automatic HTTPS (Let's Encrypt) for your domain.
+#
+#   sudo apt install caddy
+#   sudo cp deploy/reverse-proxy/Caddyfile /etc/caddy/Caddyfile   # then change the domain below
+#   sudo systemctl reload caddy
+#
+# Point the domain's DNS A/AAAA record at the server and open ports 80 and 443 first. Keep Threebot on
+# HOST=127.0.0.1 (the default) and set a password (`threebot password`) before exposing it.
+#
+# Caddy already does what Threebot needs from a proxy: it passes WebSocket upgrades through, keeps the
+# original Host header (the gateway checks requests' Origin against it), and sets X-Forwarded-For and
+# X-Forwarded-Proto. Threebot trusts X-Forwarded-For only from a proxy on this same machine, so the
+# sign-in lockout counts each real client separately.
+
+threebot.example.com {
+	reverse_proxy 127.0.0.1:3780 {
+		# Stream replies (chat, live updates) as they come instead of buffering them.
+		flush_interval -1
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Bots' file uploads and voice notes can be large.
+	request_body {
+		max_size 100MB
+	}
+}

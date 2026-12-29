@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { buildOnce, entryChunk } from "./support.mts";
 
-const src = new URL("../src/lib/", import.meta.url).pathname;
+// A file path, not URL.pathname: a checkout under C:\Users\Some Name would give `Some%20Name` (#362).
+const src = fileURLToPath(new URL("../src/lib/", import.meta.url));
 const bundle = await buildOnce({
   configFile: false,
   logLevel: "silent",
@@ -19,6 +21,7 @@ const {
   totalIn,
   formatTokens,
   groupProviderLimits,
+  groupProviderLimitsByAccount,
   parseProviderUsageLimits,
   mergeProviderUsageWithConfig,
   isUsageWarning,
@@ -299,13 +302,67 @@ test("countdown parts back the localized reset text", () => {
   assert.equal(resetsInPart("2026-12-11T11:00:00Z", now), null);
 });
 
+test("groupProviderLimitsByAccount groups Antigravity accounts x4 windows, OpenCode and Codex without averaging", () => {
+  const antiWindows = (prefix: string) => [
+    { id: `${prefix}-gemini-weekly`, label: "Gemini Models · Weekly", usedPercent: 42, resetsAt: "2026-12-20T00:00:00Z" },
+    { id: `${prefix}-3p-session`, label: "Claude and GPT models · 5-hour", usedPercent: 81, resetsAt: "2026-12-19T18:00:00Z" },
+    { id: `${prefix}-gemini-session`, label: "Gemini Models · 5-hour", usedPercent: 10, resetsAt: "2026-12-19T18:00:00Z" },
+    { id: `${prefix}-3p-weekly`, label: "Claude and GPT weekly", usedPercent: 100, resetsAt: "2026-12-20T00:00:00Z" },
+  ];
+  const providers = parseProviderUsageLimits({
+    providers: [
+      { instanceId: "anti-1", driver: "antigravity", displayName: "Cristian", usageLimits: { windows: antiWindows("a1") } },
+      { instanceId: "anti-2", driver: "antigravity", displayName: "Work", usageLimits: { windows: antiWindows("a2") } },
+      { instanceId: "oc-1", driver: "opencode", displayName: "OpenCode Go", usageLimits: { windows: [{ id: "weekly", label: "Weekly", usedPercent: 5 }] } },
+      { instanceId: "cx-1", driver: "codex", displayName: "Codex", usageLimits: { windows: [{ id: "weekly", label: "Weekly", usedPercent: 87 }] } },
+    ],
+  });
+  const now = Date.parse("2026-12-19T12:00:00Z");
+  const groups = groupProviderLimitsByAccount(providers, now);
+  assert.deepEqual(groups.map((g) => [g.driver, g.providerName, g.accountCount, g.needsAttention]), [
+    ["antigravity", "Antigravity", 2, true],
+    ["opencode", "OpenCode", 1, false],
+    ["codex", "Codex", 1, true],
+  ]);
+  // Every window survives, most urgent first (0% left exhausted, then 19% left low).
+  assert.deepEqual(groups[0]!.accounts[0]!.windows.map((w) => w.window.id), ["a1-3p-weekly", "a1-3p-session", "a1-gemini-weekly", "a1-gemini-session"]);
+  assert.equal(groups[0]!.accounts[1]!.windows.length, 4);
+  assert.equal(groups[0]!.accounts[0]!.windows[0]!.description.remainingPercent, 0);
+  assert.equal(groups[0]!.accounts[0]!.windows[1]!.description.remainingPercent, 19);
+
+  // Driver aliases normalize into one provider group, unknown drivers title by driver (not account name),
+  // and unavailable accounts never emit windows or force needsAttention.
+  const normalized = groupProviderLimitsByAccount([
+    { id: "c1", name: "Claude Work", driver: "claudeAgent", lab: "anthropic", windows: [{ id: "w", label: "Weekly", kind: "weekly", usedPercent: 20, resetsAt: null, startsAt: null, windowDays: 7 }], checkedAt: null, unavailable: false, resetCredits: null, externalUrl: null },
+    { id: "c2", name: "Anthropic Direct", driver: "anthropic", lab: "anthropic", windows: [{ id: "w", label: "Weekly", kind: "weekly", usedPercent: 30, resetsAt: null, startsAt: null, windowDays: 7 }], checkedAt: null, unavailable: false, resetCredits: null, externalUrl: null },
+    { id: "k1", name: "My Cursor", driver: "cursor", lab: "other", windows: [{ id: "w", label: "Weekly", kind: "weekly", usedPercent: 10, resetsAt: null, startsAt: null, windowDays: 7 }], checkedAt: null, unavailable: false, resetCredits: null, externalUrl: null },
+    { id: "u1", name: "Broken Account", driver: "pi", lab: "other", windows: [{ id: "w", label: "Weekly", kind: "weekly", usedPercent: 95, resetsAt: null, startsAt: null, windowDays: 7 }], checkedAt: null, unavailable: true, resetCredits: null, externalUrl: null },
+  ], now);
+  assert.deepEqual(normalized.map((g) => [g.driver, g.providerName, g.accountCount, g.needsAttention]), [
+    ["claudeAgent", "Claude", 2, false],
+    ["cursor", "Cursor", 1, false],
+    ["pi", "Pi", 1, false],
+  ]);
+  assert.deepEqual(normalized[2]!.accounts[0]!.windows, [], "unavailable account windows stay omitted");
+});
+
 test("every locale translates the quota labels shown in Settings → Models and Usage", async () => {
   const { en } = await import("../../shared/i18n/en.mts");
   const { validateCatalog } = await import("../../shared/i18n/validate.mts");
   const labels = [
     "settings.usage.limitsAria",
-    "settings.usage.percentUsed",
-    "settings.usage.almostUsed",
+    "settings.usage.percentLeft",
+    "settings.usage.percentLeftSubOne",
+    "settings.usage.low",
+    "settings.usage.lastReported",
+    "settings.usage.awaitingRefresh",
+    "settings.usage.limitsNeedRefresh",
+    "settings.usage.lowestDetail",
+    "settings.usage.providerLimitsTitle",
+    "settings.usage.providerLimitsSubtitle",
+    "settings.usage.botUsageTitle",
+    "settings.usage.botUsageSubtitle",
+    "settings.usage.otherModels",
     "settings.usage.limitReached",
     "settings.usage.resetsIn",
     "settings.usage.resetsSoon",
@@ -313,6 +370,10 @@ test("every locale translates the quota labels shown in Settings → Models and 
     "settings.usage.sessionLimits",
     "settings.usage.weeklyLimits",
     "settings.usage.loadFailed",
+    "nav.usagePercentLeft",
+    "nav.usageSubOneLeft",
+    "nav.limitsNeedRefresh",
+    "nav.usageLowestDetail",
   ] as const;
   for (const locale of ["de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN"] as const) {
     const { catalog } = await import(`../../shared/i18n/locales/${locale}.mts`);

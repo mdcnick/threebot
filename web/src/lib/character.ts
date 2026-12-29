@@ -7,12 +7,10 @@ import { Character as Engine } from "../../../server/character.mts";
 export type AppAvatarState = "idle" | "working" | "thinking" | "waiting" | "sleeping" | "happy" | "failed";
 export type AvatarState = keyof typeof config.states;
 export const SHAPE_NAMES = config.shapes;
-export const SPECIAL_AVATARS = config.specialShapes;
 export const PICKER_SHAPES = config.pickerShapes;
 export const PICKER_COLORS = config.pickerColors;
 export const DEFAULT_AVATAR = config.defaultAvatar;
 export const COLORS: Record<string, string> = NAMED_COLORS;
-export const COLOR_NAMES = Object.keys(COLORS);
 const shapeAliases: Record<string, string> = config.shapeAliases;
 
 export function avatarShape(name: string) {

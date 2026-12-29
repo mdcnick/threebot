@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
-import { ACTIVITY_SAMPLES, AVATAR_PROVIDERS, AVATAR_SAMPLES, LANDING_SAMPLES, fixtureReleases, landingData, seedActivity, seedAvatars, seedInteractions, seedLatestT3, seedThreadGroupPeer, seedWork, seedMcp, validateScenario, FIXTURE_SPEECH_MAX_BODY, THREAD_GROUPS_OFF } from './fixture-scenarios.mts';
+import { ACTIVITY_SAMPLES, AVATAR_PROVIDERS, AVATAR_SAMPLES, LANDING_SAMPLES, fixtureReleases, hubNativeLimits, hubUsageSources, landingData, seedActivity, seedAvatars, seedInteractions, seedLatestT3, seedTopics, seedThreadGroupPeer, seedWork, seedMcp, validateScenario, FIXTURE_SPEECH_MAX_BODY, THREAD_GROUPS_OFF } from './fixture-scenarios.mts';
 import type { ThreadGroupPeer, FixtureInteractions, FixtureItem, FixtureModel, FixtureProject, FixtureRequest, FixtureRun, FixtureSample, FixtureThread } from './fixture-scenarios.mts';
 const require = createRequire(new URL('../server/package.json', import.meta.url));
 const { WebSocketServer } = require('ws');
@@ -230,7 +230,8 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
   const activity = scenario === 'activity' ? seedActivity({ threads, items, runs, model: MODEL }) : null;
   const work = scenario === 'work' ? seedWork({ threads, items, runs, model: MODEL, routineDelegated: links?.some((link) => link.tasks?.some((task) => task.parentThreadId === 'thread-work-routine')) }) : null;
   const mcp = scenario === 'mcp' ? seedMcp({ projects, items, stamp: STAMP }) : null;
-  const interactions: FixtureInteractions | null = scenario === 'interactions' ? seedInteractions({ threads, items, stamp: STAMP }) : landing ? landingInteractions! : latest ?? avatars ?? work ?? mcp;
+  const topics = scenario === 'topics' ? seedTopics({ threads, items, runs, model: MODEL }) : null;
+  const interactions: FixtureInteractions | null = scenario === 'interactions' ? seedInteractions({ threads, items, stamp: STAMP }) : landing ? landingInteractions! : latest ?? avatars ?? work ?? topics ?? mcp;
   // Revert: one Bot conversation as three finished turns with T3 checkpoints after each, so a
   // message can be reverted. Rollback runs as T3 Code's does; restoring files in a Bot's shared
   // workspace fails the way T3 refuses it.
@@ -253,6 +254,10 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
   const receipts = new Map<string, { sequence: number }>();
   // Labs → Thread groups: undefined is a T3 Code from before it (no setting, no command).
   const threadGroupsEnabled = groupPeer ? groupPeer.threadGroupsEnabled : latest ? true : undefined;
+  // T3 publishes CLIProxyAPI hub accounts on the config stream, never in `providers[]`. The `hub` scenario
+  // sends the sources in the follow-up frame, like the build in #487; every other scenario has none.
+  const hub = scenario === 'hub';
+  const hubSources = hub ? hubUsageSources() : [];
   const subscriptions = new Map<FixtureSocket, Map<string, { tag: string; threadId?: string; omitIdleSubagents?: boolean }>>();
   let nextAttachment = 0;
   let sequence = 0;
@@ -263,7 +268,7 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
     title: task.title, prompt: task.title, childThreadId: null, createdAt: STAMP, updatedAt: STAMP, startedAt: STAMP, completedAt: null,
     remoteChild: { environmentId: link.environmentId, threadId: task.threadId, label: link.label, title: task.title },
   })));
-  const serverConfig = () => ({ providers: providerOverride ?? [landing ? { instanceId: 'fixture', driver: 'fixture', displayName: 'Claude Code', enabled: true, status: 'ready', models: [{ slug: MODEL.model, name: 'Opus 5.5', isDefault: true }] } : { instanceId: 'fixture', driver: 'fixture', displayName: 'Fixture provider (no inference)', enabled: true, status: 'ready', models: [{ slug: MODEL.model, name: 'Fixture idle model', isDefault: true }], ...(latest ? { usageLimits: latest.usageLimits } : {}) }, ...(avatars ? AVATAR_PROVIDERS : [])], shellOlderSettled: true, threadFind: true, threadResumeCompletionMarker: true, ...(!latest && !avatars && links?.some((link) => link.threads.some((thread) => thread.runtimeRequests)) ? { environment: { capabilities: { linkThreadStream: true } } } : {}), ...(latest ?? avatars ? { environment: { capabilities: (latest ?? avatars)!.capabilities, ...(latest ? { serverVersion: latest.serverVersion } : {}) } } : {}), settings: settings() });
+  const serverConfig = () => ({ providers: providerOverride ?? [landing ? { instanceId: 'fixture', driver: 'fixture', displayName: 'Claude Code', enabled: true, status: 'ready', models: [{ slug: MODEL.model, name: 'Opus 5.5', isDefault: true }] } : { instanceId: 'fixture', driver: 'fixture', displayName: 'Fixture provider (no inference)', enabled: true, status: 'ready', models: [{ slug: MODEL.model, name: 'Fixture idle model', isDefault: true }], ...(latest ? { usageLimits: latest.usageLimits } : hub ? { usageLimits: hubNativeLimits() } : {}) }, ...(avatars ? AVATAR_PROVIDERS : [])], shellOlderSettled: true, threadFind: true, threadResumeCompletionMarker: true, ...(!latest && !avatars && links?.some((link) => link.threads.some((thread) => thread.runtimeRequests)) ? { environment: { capabilities: { linkThreadStream: true } } } : {}), ...(latest ?? avatars ? { environment: { capabilities: (latest ?? avatars)!.capabilities, ...(latest ? { serverVersion: latest.serverVersion } : {}) } } : {}), settings: settings() });
   const settings = () => ({ providerModelPreferences: {}, snoozePresets: [{ kind: "after", minutes: 60 }, { kind: "after", minutes: 180 }, { kind: "at", day: "tomorrow", time: "09:00" }], ...(threadGroupsEnabled === undefined ? {} : { threadGroupsEnabled }) });
   const subagents = (threadId: string) => [...remoteTasks(threadId), ...(work?.subagents.get(threadId) ?? [])];
   const shellSnapshot = (omitIdleSubagents?: boolean) => ({ projects, threads: threads.filter((thread) =>
@@ -449,7 +454,7 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
           subs.set(id, { tag, omitIdleSubagents: payload.omitIdleSubagents === true });
           return chunk(ws, id, { kind: 'snapshot', snapshot: shellSnapshot(payload.omitIdleSubagents) });
         }
-        if (tag === 'scheduledTasks.subscribe') { subs.set(id, { tag }); return chunk(ws, id, { tasks: landing?.tasks ?? latest?.tasks ?? work?.tasks ?? [] }); }
+        if (tag === 'scheduledTasks.subscribe') { subs.set(id, { tag }); return chunk(ws, id, { tasks: landing?.tasks ?? latest?.tasks ?? work?.tasks ?? topics?.tasks ?? [] }); }
         if (tag === 'orchestration.getThreadProjection') {
           if (!items.has(payload.threadId)) return fail(ws, id, 'Unknown fixture thread');
           return exit(ws, id, projection(payload.threadId));
@@ -483,7 +488,14 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
           return exit(ws, id, { sequence: ++sequence });
         }
         // Settings › Usage watches provider limits: a snapshot, then pushes T3 never sends here.
-        if (tag === 'subscribeServerConfig') { subs.set(id, { tag }); return chunk(ws, id, { type: 'snapshot', config: serverConfig() }); }
+        if (tag === 'subscribeServerConfig') {
+          subs.set(id, { tag });
+          chunk(ws, id, { type: 'snapshot', config: serverConfig() });
+          // T3 always follows the snapshot with the sources, even an empty list, so a reader that only
+          // takes the first frame would miss every hub account.
+          chunk(ws, id, { type: 'usageLimitSourcesUpdated', payload: { sources: hubSources } });
+          return;
+        }
         if (tag === 'orchestration.getThreadFamily') return exit(ws, id, { threads: threads.filter((thread) => thread.lineage.rootThreadId === threads.find((t) => t.id === payload.threadId)?.lineage.rootThreadId) });
         if (tag === 'orchestration.getArchivedShellSnapshot') return exit(ws, id, { snapshotSequence: sequence, projects, threads: threads.filter((t) => t.archivedAt) });
         if (tag === 'orchestration.getOlderSettledThreads') return exit(ws, id, { snapshotSequence: sequence, threads: threads.filter((t) => t.settledAt && !t.archivedAt && (t.settledAt < payload.before.settledAt || (t.settledAt === payload.before.settledAt && t.id > (payload.before.threadId ?? '\uffff')))).sort((a,b) => b.settledAt!.localeCompare(a.settledAt!) || a.id.localeCompare(b.id)).slice(0, payload.limit), counts: [] });

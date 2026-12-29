@@ -1,0 +1,26 @@
+Threebot for Mac
+
+For an ad hoc local test, open Terminal in this folder and run
+
+    bash distribute.sh --local
+
+For distribution, use a Mac with full Xcode, a Developer ID Application
+certificate with its private key, and a notarytool Keychain profile for
+that team. Keep all credentials on that Mac. To create a profile once, run
+
+    xcrun notarytool store-credentials "Threebot"
+
+Then substitute your actual certificate name and team ID below.
+
+    bash distribute.sh "Developer ID Application: Name (TEAMID)" "Threebot"
+
+Send build/Threebot.dmg after the command succeeds. The script builds
+the Xcode project, signs the embedded Node runtime and native libraries,
+signs the app and disk image, submits the DMG for notarization and
+staples the ticket. It does not publish to a store.
+
+The app needs macOS 14 or newer. It includes the web UI, Node and the
+gateway. Local setup downloads T3 Code if missing. The first run may
+need an internet connection and a provider sign-in. Existing Threebot
+installations stay in place. Quit stops only the gateway launched by
+this app. T3 Code runs separately.

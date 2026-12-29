@@ -32,12 +32,15 @@ export interface BotRef {
 export interface AutoUpdateNotice { kind: "updated" | "rolledBack" | "failed" | "waited"; version: string; from: string; url: string; at: string }
 /** What auto-update.json holds. */
 export interface AutoUpdateState {
-  auto: boolean;
+  /** Explicit user preference saved on disk; omitted until set so the channel/install default applies. */
+  auto?: boolean;
   pending?: { from: string; to: string; url: string; at: string } | null;
   waiting?: { version: string; since: number } | null;
   skip?: string[];
   gaveUp?: string | null;
   notice?: AutoUpdateNotice | null;
+  /** The `at` of the desktop launcher's last windows-update.json this gateway has acted on. */
+  windowsRecordAt?: string | null;
 }
 export type AutoUpdateStore = ReturnType<typeof createAutoUpdateStore>;
 /** The fields of an update check's answer (release.mts's UpdateStatus) this file reads. */
@@ -71,9 +74,36 @@ export function botThreads<T extends Pick<BotThread, "id" | "projectId" | "linea
   return threads.filter(botThreadOwner(bots));
 }
 
-export function createAutoUpdateStore(file: string) {
+export function createAutoUpdateStore(file: string, { log = () => {} }: { log?: (line: string) => void } = {}) {
   let state: AutoUpdateState | null = null;
-  const read = async (): Promise<AutoUpdateState> => state ??= { auto: false, ...(JSON.parse(await fs.readFile(file, "utf8").catch(() => "{}")) || {}) };
+  let loading: Promise<AutoUpdateState> | null = null;
+  let unreadable: Error | null = null;
+  const read = (): Promise<AutoUpdateState> => {
+    if (state) return Promise.resolve(state);
+    return loading ??= (async () => {
+      try {
+        const raw = await fs.readFile(file, "utf8");
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("expected a JSON object");
+        }
+        state = { ...(parsed as AutoUpdateState) };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          state = {};
+        } else {
+          // Fail closed: an unreadable or malformed file must never enable automatic updates or be overwritten.
+          unreadable = new Error(
+            `Threebot couldn't read ${file}, so automatic updates stay off and the file won't be overwritten.`,
+            { cause: error },
+          );
+          log(`auto-update: couldn't read ${file} (${error instanceof Error ? error.message : String(error)}); keeping automatic updates off`);
+          state = { auto: false };
+        }
+      }
+      return state;
+    })();
+  };
   let chain: Promise<unknown> = Promise.resolve();
   return {
     read,
@@ -81,6 +111,7 @@ export function createAutoUpdateStore(file: string) {
     update(change: (state: AutoUpdateState) => Partial<AutoUpdateState>): Promise<AutoUpdateState> {
       const next = chain.then(async () => {
         const s = await read();
+        if (unreadable) throw unreadable;
         state = { ...s, ...change(s) };
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(`${file}.tmp`, JSON.stringify(state, null, 2) + "\n");
@@ -98,17 +129,32 @@ export function createAutoUpdateStore(file: string) {
  * once it's running; `onExit` from the gateway reports an updater that ended while this process lives,
  * which only happens when it failed before swapping. `isBusy()` resolves to the busy Bot threads.
  */
-export function createAutoUpdater({ store, version, isBusy, install, installed = () => false, now = Date.now, maxWaitMs = MAX_WAIT_MS, log = () => {} }: {
+export function createAutoUpdater({
+  store,
+  version,
+  isBusy,
+  install,
+  installed = () => false,
+  canAutoUpdate = true,
+  defaultAuto = () => false,
+  now = Date.now,
+  maxWaitMs = MAX_WAIT_MS,
+  log = () => {},
+}: {
   store: AutoUpdateStore;
   version: string;
   isBusy: () => Promise<unknown[]>;
   install: (version: string) => Promise<unknown>;
   installed?: (version: string) => boolean;
+  canAutoUpdate?: boolean;
+  defaultAuto?: boolean | (() => boolean);
   now?: () => number;
   maxWaitMs?: number;
   log?: (line: string) => void;
 }) {
   let lastCheckedAt: string | null = null, running = false;
+  const resolveDefaultAuto = () => (typeof defaultAuto === "function" ? Boolean(defaultAuto()) : Boolean(defaultAuto));
+  const isAutoEnabled = (s: AutoUpdateState) => canAutoUpdate && (typeof s.auto === "boolean" ? s.auto : resolveDefaultAuto());
 
   /** On start-up: an update this gateway's predecessor began either worked (we run its version) or didn't. */
   async function settle() {
@@ -132,7 +178,11 @@ export function createAutoUpdater({ store, version, isBusy, install, installed =
     lastCheckedAt = result.checkedAt;
     let s = await store.read();
     if (s.pending && now() - Date.parse(s.pending.at) >= PENDING_MS) { await failed(s.pending.to, new Error("it didn't finish")); s = await store.read(); }
-    if (!s.auto || running || s.pending) return;
+    if (!isAutoEnabled(s)) {
+      if (s.waiting) await store.update(() => ({ waiting: null })).catch(() => {});
+      return;
+    }
+    if (running || s.pending) return;
     if (result.error || !result.updateAvailable || !result.latest) return;
     const target = result.latest.version, url = result.latest.url;
     if (s.skip?.includes(target) || s.gaveUp === target) return;
@@ -170,7 +220,11 @@ export function createAutoUpdater({ store, version, isBusy, install, installed =
 
   return {
     settle, consider, failed,
-    async status() { const s = await store.read(); return { auto: Boolean(s.auto), waiting: s.waiting ?? null, notice: s.notice ?? null }; },
+    async status() {
+      const s = await store.read();
+      const auto = isAutoEnabled(s);
+      return { auto, waiting: auto ? (s.waiting ?? null) : null, notice: s.notice ?? null };
+    },
     /** Turning it on (again) gives a release that was given up on another chance. */
     setAuto: (auto: unknown) => store.update(() => ({ auto: Boolean(auto), waiting: null, gaveUp: null })),
     dismiss: (at?: string | null) => store.update((cur) => (cur.notice && (!at || cur.notice.at === at) ? { notice: null } : {})),

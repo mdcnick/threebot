@@ -70,7 +70,10 @@ export function createMcpRoutes({ mcp, events, send, readBody, requireJson }: {
     changed("fleet");
     return result;
   }));
-  router.get("/api/mcp/gateway", safe(({ url }) => mcp.gatewayServers(envOf(url))));
+  router.get("/api/mcp/gateway", safe(({ url }) => {
+    const projectId = url.searchParams.has("projectId") ? url.searchParams.get("projectId")! : undefined;
+    return mcp.gatewayServers(envOf(url), projectId);
+  }));
   router.get("/api/mcp/icons", safe(({ url }) => mcp.icons(envOf(url))));
   router.post(/^\/api\/mcp\/gateway\/(start|complete|sign-out)$/, safe(async ({ req, url, match }) => {
     const step = match![1] === "sign-out" ? "signOut" : match![1] as "start" | "complete";

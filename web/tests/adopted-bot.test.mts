@@ -38,9 +38,19 @@ test('a project offers its own top-level, unarchived threads as the main convers
     thread('gone', { archivedAt: '2026-01-02T00:00:00Z' }),
     thread('elsewhere', { projectId: 'q' }),
     thread('worktree', { worktreePath: '/work/repo-wt' }),
+    thread('traversal', { worktreePath: '/work/repo/../outside' }),
+    thread('bot-internal', { worktreePath: '/work/repo/.bot/memory' }),
+    thread('git-internal', { worktreePath: '/work/repo/.git/hooks' }),
+    thread('scratch-child', { worktreePath: '/work/repo/thread-1', latestUserMessageAt: '2025-12-15T00:00:00Z' }),
     thread('root', { worktreePath: '/work/repo/', latestUserMessageAt: '2025-12-01T00:00:00Z' }),
   ], 'p', '/work/repo');
-  assert.deepEqual(choices.map((t: { id: string }) => t.id), ['new', 'old', 'root']);
+  assert.deepEqual(choices.map((t: { id: string }) => t.id), ['new', 'old', 'scratch-child', 'root']);
+  // Windows drive/separator normalization.
+  const winChoices = mainThreadChoices([
+    thread('win-child', { worktreePath: 'c:\\Work\\Scratch\\thread-1' }),
+    thread('win-outside', { worktreePath: 'C:\\Work\\Scratch-wt' }),
+  ], 'p', 'C:\\Work\\Scratch\\');
+  assert.deepEqual(winChoices.map((t: { id: string }) => t.id), ['win-child']);
 });
 
 test('the adopt dialog survives a reload from browser history', () => {

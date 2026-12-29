@@ -1,7 +1,15 @@
 // Lightweight composable HTTP router for the Bot gateway.
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
+import type { PeerDiagnostic } from "../../shared/peer-diagnostics.mts";
 
-export type HttpError = Error & { status?: number; code?: string };
+export type HttpError = Error & {
+  status?: number;
+  code?: string;
+  targetEnvironmentId?: string;
+  targetLabel?: string;
+  requestedModel?: string;
+  diagnostic?: PeerDiagnostic;
+};
 
 export type RouteContext = {
   req: IncomingMessage;

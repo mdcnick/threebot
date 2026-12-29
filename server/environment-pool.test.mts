@@ -201,3 +201,81 @@ test("active shell reads skip repository enrichment, release the stream and keep
   await assert.rejects(adapter.getShellSnapshot(false, 20), /Timed out/);
   assert.equal(releases, 3);
 });
+
+test("a machine unpaired while its socket is opening doesn't keep that socket, and the next call uses the new pairing", async () => {
+  let token = "old-token";
+  let release!: () => void;
+  const opening = new Promise<void>((resolve) => { release = resolve; });
+  const made: { token: string; fake: ReturnType<typeof fakeClient> }[] = [];
+  const pool = createEnvironmentPool({
+    localConnect: async () => { throw new Error("not local"); }, localDescriptor: async () => null, localId: async () => "env-local",
+    resolveEnvironment: async () => ({ baseUrl: "https://nas.ts.net", token }),
+    createClient: (target) => {
+      const fake = fakeClient(target.token);
+      if (!made.length) (fake.client as { connect: () => Promise<void> }).connect = () => opening;
+      made.push({ token: target.token, fake });
+      return fake.client;
+    },
+  });
+  const first = pool.connect("env-nas");
+  first.catch(() => {});
+  while (!made.length) await new Promise((resolve) => setImmediate(resolve));
+  pool.invalidate("env-nas");
+  token = "new-token";
+  release();
+  await assert.rejects(first, /connection changed/);
+  assert.equal(made[0].fake.isClosed(), true, "a socket signed in with the removed pairing must not stay open");
+  assert.deepEqual(await pool.call("env-nas", "ping"), { from: "new-token", tag: "ping", payload: {} });
+  pool.closeAll();
+});
+
+test("reading a machine's descriptor doesn't hide that its pairing changed", async () => {
+  let token = "old-token";
+  const made: ReturnType<typeof fakeClient>[] = [];
+  const pool = createEnvironmentPool({
+    localConnect: async () => { throw new Error("not local"); }, localDescriptor: async () => null, localId: async () => "env-local",
+    resolveEnvironment: async () => ({ baseUrl: "https://nas.ts.net", token }),
+    createClient: (target) => { const fake = fakeClient(target.token); made.push(fake); return fake.client; },
+    fetcher: async () => Response.json({ environmentId: "env-nas" }),
+  });
+  await pool.call("env-nas", "ping");
+  token = "new-token";
+  await pool.descriptor("env-nas");
+  assert.deepEqual(await pool.call("env-nas", "ping"), { from: "new-token", tag: "ping", payload: {} });
+  assert.equal(made[0].isClosed(), true);
+  pool.closeAll();
+});
+
+for (const paired of [false, true]) {
+  test(`a call that looked a machine up before it was ${paired ? "paired again" : "unpaired"} never connects with the old token`, async () => {
+    let answer: () => Promise<{ baseUrl: string; token: string }>;
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    let asked = 0;
+    const old = { baseUrl: "https://nas.ts.net", token: "old-token" };
+    answer = async () => { await slow; return old; };
+    const made: { token: string; fake: ReturnType<typeof fakeClient> }[] = [];
+    const pool = createEnvironmentPool({
+      localConnect: async () => { throw new Error("not local"); }, localDescriptor: async () => null, localId: async () => "env-local",
+      resolveEnvironment: () => { asked++; return answer(); },
+      createClient: (target) => { const fake = fakeClient(target.token); made.push({ token: target.token, fake }); return fake.client; },
+      fetcher: async () => Response.json({ environmentId: "env-nas", label: "stale" }),
+    });
+    const early = pool.connect("env-nas");
+    early.catch(() => {});
+    const earlyDescriptor = pool.descriptor("env-nas").catch(() => null);
+    while (asked < 2) await new Promise((resolve) => setImmediate(resolve));
+    pool.invalidate("env-nas");
+    answer = async () => {
+      if (!paired) throw Object.assign(new Error("Unknown machine"), { status: 403 });
+      return { ...old, token: "new-token" };
+    };
+    const later = paired ? await pool.connect("env-nas") : null;
+    release();
+    await earlyDescriptor;
+    if (paired) assert.equal(await early, later, "both callers share the new connection");
+    else await assert.rejects(early, { status: 403 });
+    assert.deepEqual(made.map(({ token, fake }) => [token, fake.isClosed()]), paired ? [["new-token", false]] : []);
+    pool.closeAll();
+  });
+}

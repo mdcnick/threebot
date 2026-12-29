@@ -116,7 +116,7 @@ export function ShareDialog({ shareId }: { shareId: string }) {
       onClick={() => setChoice(bot.slug)}
       className="share-bot-row"
     >
-      <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={compact ? 30 : 28} state="idle" />
+      <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={compact ? 30 : 28} state="idle" />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[14px] text-fg">{bot.name}</span>
         {bot.label && bot.label !== bot.name ? <span className="block truncate text-[12px] text-muted">{bot.label}</span> : null}

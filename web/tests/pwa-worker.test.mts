@@ -9,6 +9,7 @@ import { after, before, test } from "node:test";
 import { build } from "vite";
 import { gzipSync } from "node:zlib";
 import { pwaPrecache } from "../plugins/pwaPrecache.ts";
+import { iosStatusBarHtml, iosStatusBarWorker } from "../../server/ios-status-bar.mts";
 import { isShareId, readShare, shareBase, shareMessage } from "../src/lib/shareTarget.ts";
 import { fileURLToPath } from "node:url";
 
@@ -36,6 +37,14 @@ function produced(directory, files) {
   const manifest = JSON.parse(source.match(/^const BUILD = (\{.+\});$/m)[1]);
   return { directory, files, source, manifest };
 }
+/** The gateway rewriting the shell and worker for one iOS status bar style, as it does when serving them. */
+function withStatusBar(build, style) {
+  const files = new Map(build.files);
+  files.set("index.html", Buffer.from(iosStatusBarHtml(files.get("index.html").toString(), style)));
+  const source = iosStatusBarWorker(build.source, style);
+  const manifest = JSON.parse(source.match(/^const BUILD = (\{.+\});$/m)[1]);
+  return { ...build, files, source, manifest };
+}
 async function fixtureBuild(base, revision, lazy = revision) {
   const root = path.join(temporary, revision);
   await mkdir(root);
@@ -50,8 +59,32 @@ async function fixtureBuild(base, revision, lazy = revision) {
 before(async () => {
   temporary = await mkdtemp(path.join(tmpdir(), "bot-pwa-worker-"));
   const outDir = path.join(temporary, "app");
-  await build({ root: web, configFile: path.join(web, "vite.config.ts"), envDir: false, envPrefix: [], logLevel: "silent", build: { outDir, emptyOutDir: true } });
-  app = produced(outDir, await tree(outDir));
+  const chunkModules = new Map<string, string[]>();
+  const normalizedWeb = web.replaceAll("\\", "/");
+  await build({
+    root: web,
+    configFile: path.join(web, "vite.config.ts"),
+    envDir: false,
+    envPrefix: [],
+    logLevel: "silent",
+    build: { outDir, emptyOutDir: true },
+    plugins: [{
+      name: "capture-chunk-modules",
+      generateBundle(_options, bundle) {
+        for (const item of Object.values(bundle)) {
+          if (item.type !== "chunk") continue;
+          const mods = Object.entries(item.modules)
+            .filter(([, info]) => info.renderedLength > 0)
+            .map(([id]) => {
+              const normalized = id.replaceAll("\\", "/");
+              return normalized.startsWith(normalizedWeb) ? normalized.slice(normalizedWeb.length) : normalized;
+            });
+          chunkModules.set(item.fileName, mods);
+        }
+      },
+    }],
+  });
+  app = { ...produced(outDir, await tree(outDir)), chunkModules };
   nested = await fixtureBuild("/nested/bot/", "nested-one");
   update = await fixtureBuild("/", "updated-two");
   later = await fixtureBuild("/", "updated-three");
@@ -167,7 +200,7 @@ function worker(build, caches = cacheStorage()) {
         const tag = options.tag ?? "";
         const kept = tray.filter((notice) => notice.tag !== tag || !tag);
         tray.splice(0, tray.length, ...kept);
-        const notice = { tag, title, body: options.body, close() { const index = tray.indexOf(notice); if (index >= 0) tray.splice(index, 1); } };
+        const notice = { tag, title, body: options.body, data: options.data, close() { const index = tray.indexOf(notice); if (index >= 0) tray.splice(index, 1); } };
         tray.push(notice);
       },
       async getNotifications({ tag }: { tag?: string } = {}) {
@@ -237,6 +270,7 @@ test("actual app build precaches core shell on install and caches optional asset
   const katexFonts = app.manifest.entries.filter((entry) => /\/KaTeX_[^/]+\.woff2$/.test(entry.url));
   assert.ok(katexFonts.length > 0, "the build still ships KaTeX's fonts");
   assert.deepEqual(katexFonts.filter((entry) => !entry.optional), [], "KaTeX fonts are optional, not core");
+  assert.deepEqual([...app.files.keys()].filter((name) => /KaTeX_.*\.(woff|ttf)$/.test(name)), [], "only the woff2 copy of each font ships");
   assert.equal(app.manifest.entries.filter((entry) => /\/katex-[^/]+\.js$/.test(entry.url)).length, 1, "one KaTeX chunk, shared by math and diagrams");
   const cssOf = (entry) => app.files.get(decodeURIComponent(entry.url.slice(1))).toString();
   assert.equal(core.filter((entry) => entry.url.endsWith(".css")).some((entry) => cssOf(entry).includes("KaTeX_Main")), false, "the core stylesheets leave KaTeX's out");
@@ -246,14 +280,89 @@ test("actual app build precaches core shell on install and caches optional asset
   const bytes = js.reduce((sum, entry) => sum + gzipSync(app.files.get(decodeURIComponent(entry.url.slice(1)))).length, 0);
   assert.ok(bytes <= 512 * 1024, `Core JavaScript is ${bytes} gzip bytes. Keep it within 512 KiB.`);
   // Views most sessions never open stay out of the core shell and load on first use.
-  for (const view of ["Details", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane", "ImageAnnotatorModal", "HtmlRenderDialog", "WhatsNewDialog", "MermaidDiagram", "GuestShareDialog"]) {
+  // ModelPicker carries the provider logos; ToolCallGroup carries the tool-call parser (Settings → tool
+  // activity); SideChatPanels, StarterRoutineDialog and HelpTip (with its help text) open on a click.
+  for (const view of ["Details", "SkillsView", "ObjectAvatar", "ImageViewerModal", "RemoteThread", "Cards", "T3Cards", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane", "ImageAnnotatorModal", "HtmlRenderDialog", "WhatsNewDialog", "KeyboardShortcutsDialog", "MermaidDiagram", "GuestShareDialog", "conversationMarkdown", "ModelPicker", "ToolCallGroup", "SideChatPanels", "StarterRoutineDialog", "HelpTip"]) {
     const chunks = app.manifest.entries.filter((entry) => new RegExp(`/${view}-[^/]+\\.js$`).test(entry.url));
     assert.equal(chunks.length, 1, `${view} has its own chunk`);
     assert.equal(chunks[0].optional, true, `${view} is optional`);
   }
+  // The chat has its own chunk, so the Bot list and the sign-in page don't wait for the transcript, the
+  // composer and the Markdown parser. It still installs with the shell: a chat must open offline.
+  const modulesOf = (url: string) => app.chunkModules.get(decodeURIComponent(url.slice(1))) ?? [];
+  const chat = app.manifest.entries.filter((entry) => modulesOf(entry.url).includes("src/components/Chat.tsx"));
+  assert.equal(chat.length, 1, "the chat has its own chunk");
+  assert.equal(chat[0].optional, undefined, "the chat installs with the shell");
+  const page = app.files.get("index.html").toString();
+  const startup = js.filter((entry) => page.includes(entry.url));
+  assert.ok(startup.some((entry) => modulesOf(entry.url).includes("src/main.tsx")), "the page names its entry chunk");
+  for (const late of ["src/components/Chat.tsx", "src/components/ChatComposer.tsx", "src/components/RunControls.tsx", "src/components/RichMarkdown.tsx"]) {
+    assert.equal(startup.some((entry) => modulesOf(entry.url).includes(late)), false, `${late} stays out of the startup scripts`);
+  }
+  assert.equal(startup.some((entry) => page.includes(entry.url) && app.files.get(decodeURIComponent(entry.url.slice(1))).toString().includes(`import"./${chat[0].url.split("/").pop()}"`)), false, "no startup script imports the chat statically");
+  // What the chat imports statically has to install too, or an offline chat would fail on its first import.
+  const coreUrls = new Set(core.map((entry) => entry.url));
+  const missing = [...app.files.get(decodeURIComponent(chat[0].url.slice(1))).toString().matchAll(/(?:from|import)\s*["']\.\/([^"']+\.js)["']/g)].map((match) => `/assets/${match[1]}`).filter((url) => !coreUrls.has(url));
+  assert.deepEqual(missing, [], "every chunk the chat imports is part of the core shell");
+  // Moving the chat's stylesheets out of the shell would let them override threebot.css and the themes.
+  const shellCss = core.filter((entry) => entry.url.endsWith(".css"));
+  assert.equal(shellCss.length, 1, "one stylesheet, loaded with the page");
+  assert.ok(page.includes(shellCss[0].url));
+  const markdownExporter = optional.find((entry) => /\/conversationMarkdown-[^/]+\.js$/.test(entry.url));
+  assert.ok(markdownExporter, "conversation Markdown exporter is a lazy chunk");
+  assert.ok(app.files.get(decodeURIComponent(markdownExporter.url.slice(1))).toString().includes("text/markdown;charset=utf-8"), "Markdown download implementation lives in the lazy chunk");
+  assert.equal(core.some((entry) => entry.url.endsWith(".js") && app.files.get(decodeURIComponent(entry.url.slice(1))).toString().includes("text/markdown;charset=utf-8")), false, "Markdown export adds zero bytes to core JavaScript");
+  // Extracted dependencies must also stay out of every core JS chunk, not just their lazy entry views.
+  const coreModules = new Set(js.flatMap((entry) => app.chunkModules.get(decodeURIComponent(entry.url.slice(1))) ?? []));
+  assert.ok(coreModules.has("src/main.tsx"), "module attribution captured the core entry");
+  for (const extracted of [
+    "src/components/ModelPicker.tsx",
+    "src/components/ProviderInstanceIcon.tsx",
+    "src/components/ModelPickerAccount.tsx",
+    "src/components/AddProviderButton.tsx",
+    "src/lib/modelPicker.ts",
+    "src/lib/useModelPickerData.ts",
+    "src/components/ToolCallGroup.tsx",
+    "src/lib/toolCalls.ts",
+    "src/components/SideChatPanels.tsx",
+    "src/components/HelpTip.tsx",
+    "src/lib/helpTopics.ts",
+    "src/lib/remoteSetup.ts",
+    "src/components/StarterRoutineDialog.tsx",
+    "src/lib/starterRoutines.ts",
+    "src/lib/routines.ts",
+    "src/components/ThreadFamily.tsx",
+    "src/store/routineRuns.ts",
+    "src/store/avatarDrawings.ts",
+    "src/components/useAvatarDrawing.ts",
+    "src/lib/avatarDrawing.ts",
+    "src/lib/voiceChat.ts",
+    "src/lib/usageApi.ts",
+  ]) {
+    assert.equal(coreModules.has(extracted), false, `${extracted} stays out of core JS`);
+  }
   // Both avatar validators share their error text; only the current one installs with the shell.
   const validators = app.manifest.entries.filter((entry) => entry.url.endsWith(".js") && app.files.get(decodeURIComponent(entry.url.slice(1))).includes("leaves the safe area"));
   assert.deepEqual(validators.map((entry) => Boolean(entry.optional)).sort(), [false, true], "the 0.2 avatar validator is optional");
+  // Core JS wraps dynamic imports of optional chunks with the retry helper so WebKit bug 327747 cannot poison retries.
+  const coreEntryJs = js.map((entry) => app.files.get(decodeURIComponent(entry.url.slice(1))).toString()).join("\n");
+  const retryHelperMatch = /function\s+([$\w]+)\([^)]*\)\{const u=new URL\(s,import\.meta\.url\)\.href;return globalThis\.__threebotRetryImport\?globalThis\.__threebotRetryImport\(/.exec(coreEntryJs);
+  assert.ok(retryHelperMatch, "core entry defines the dynamic-import retry helper");
+  const retryHelper = retryHelperMatch[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const view of ["ModelPicker", "ToolCallGroup", "SideChatPanels", "StarterRoutineDialog"]) {
+    const chunkName = app.manifest.entries.find((entry) => new RegExp(`/${view}-[^/]+\\.js$`).test(entry.url))!.url.split("/").pop()!;
+    const escapedChunk = chunkName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.match(coreEntryJs, new RegExp(`${retryHelper}\\((['"\`])\\.\\/${escapedChunk}\\1\\)`), `${view} dynamic import is wrapped with retry helper`);
+  }
+  // Vite's CSS preload maps and CSS-only chunk pruning must remain intact after the retry transform.
+  for (const cssPrefix of ["ModelPicker-", "ToolCallGroup-", "katex-"]) {
+    const cssEntry = optional.find((entry) => entry.url.endsWith(".css") && entry.url.includes(`/${cssPrefix}`));
+    assert.ok(cssEntry, `${cssPrefix} stylesheet is emitted as an optional asset`);
+    assert.equal(coreEntryJs.includes(cssEntry.url.slice(1)), true, `${cssPrefix} stylesheet stays referenced in Vite preload deps`);
+  }
+  const wrappedTargets = [...coreEntryJs.matchAll(new RegExp(`${retryHelper}\\((['"\`])\\.\\/([^'"\`]+)\\1\\)`, "g"))].map((match) => `assets/${match[2]}`);
+  assert.ok(wrappedTargets.length > 0, "core entry wraps dynamic chunk imports");
+  assert.deepEqual(wrappedTargets.filter((target) => !app.files.has(target)), [], "every wrapped dynamic import resolves to an emitted chunk (no pruned CSS-only chunks)");
   const runtime = worker(app);
   await runtime.lifecycle("install");
   assert.equal(runtime.claimCalls, 0, "installation must finish before activation claims pages");
@@ -283,6 +392,42 @@ test("actual app build precaches core shell on install and caches optional asset
   const lazyOffline = await runtime.request(lazyEntry.url);
   assert.equal(digest(Buffer.from(await lazyOffline.arrayBuffer())), lazyEntry.sha256);
   assert.equal(seen.length, 0, "subsequent load uses the stored cache without network");
+  // Cache-busted `?retry=N` requests for optional JS chunks resolve to their canonical verified
+  // entry and cache key, and propagate `?retry=N` to transitive optional static imports (never
+  // core chunks) so WebKit bypasses poisoned module-map entries at every depth.
+  const coreIndexFile = path.posix.basename(core.find((item) => /\/index-[^/]+\.js$/.test(item.url))!.url);
+  for (const view of ["ModelPicker", "ToolCallGroup", "SideChatPanels", "HelpTip"]) {
+    const entry = optional.find((item) => new RegExp(`/${view}-[^/]+\\.js$`).test(item.url))!;
+    offline = false; seen.length = 0;
+    const retriedOnline = await runtime.request(`${entry.url}?retry=1`);
+    assert.ok(retriedOnline, `${view}?retry=1 is handled by the service worker`);
+    const retriedBody = await retriedOnline.text();
+    assert.equal(seen.includes(entry.url), true, `${view}?retry=1 fetches canonical URL`);
+    assert.equal(retriedBody.includes(`${coreIndexFile}?retry=1`), false, `${view}?retry=1 keeps core chunk import canonical`);
+    if (view === "SideChatPanels") {
+      const helpTipFile = path.posix.basename(optional.find((item) => /\/HelpTip-[^/]+\.js$/.test(item.url))!.url);
+      assert.ok(retriedBody.includes(`./${helpTipFile}?retry=1`), "SideChatPanels?retry=1 propagates ?retry=1 to HelpTip");
+    }
+    if (view === "HelpTip") {
+      const iconFile = path.posix.basename(optional.find((item) => /\/circle-question-mark-[^/]+\.js$/.test(item.url))!.url);
+      assert.ok(retriedBody.includes(`./${iconFile}?retry=1`), "HelpTip?retry=1 propagates ?retry=1 to circle-question-mark");
+    }
+    offline = true; seen.length = 0;
+    const canonicalOffline = await runtime.request(entry.url);
+    assert.ok(canonicalOffline, `${view} canonical URL is served from cache offline`);
+    assert.equal(digest(Buffer.from(await canonicalOffline.arrayBuffer())), entry.sha256, `${view} cached canonical bytes remain unmodified and SHA-256 verified`);
+    assert.equal(seen.length, 0);
+    const retriedOffline = await runtime.request(`${entry.url}?retry=2`);
+    assert.ok(retriedOffline, `${view}?retry=2 serves cached canonical entry offline`);
+    const retriedOfflineBody = await retriedOffline.text();
+    assert.equal(retriedOfflineBody.includes(`${coreIndexFile}?retry=2`), false, `${view}?retry=2 keeps core chunk import canonical`);
+    if (view === "SideChatPanels") {
+      const helpTipFile = path.posix.basename(optional.find((item) => /\/HelpTip-[^/]+\.js$/.test(item.url))!.url);
+      assert.ok(retriedOfflineBody.includes(`./${helpTipFile}?retry=2`), "SideChatPanels?retry=2 propagates ?retry=2 offline");
+    }
+    assert.equal(seen.length, 0);
+    assert.equal(await runtime.request(`${entry.url}?other=1`), undefined, "non-retry query params are not intercepted");
+  }
   const total = app.manifest.entries.reduce((sum, entry) => sum + app.files.get(decodeURIComponent(entry.url.slice(1))).length, 0);
   const coreBytes = core.reduce((sum, entry) => sum + app.files.get(decodeURIComponent(entry.url.slice(1))).length, 0);
   t.diagnostic(`Total assets ${app.manifest.entries.length} (${total} bytes); Core precache ${core.length} files (${coreBytes} bytes); Optional ${optional.length} files.`);
@@ -421,6 +566,34 @@ test("an update after a rollback retains the last active shell", async () => {
   assert.deepEqual(seen.filter((url) => url !== "/"), [], "the rollback reuses every entry of the last active build");
 });
 
+test("changing the iOS status bar style replaces the precached shell, and switching back replaces it again", async () => {
+  const translucent = withStatusBar(app, "black-translucent");
+  assert.notEqual(translucent.manifest.revision, app.manifest.revision);
+  const indexMarkers = (build) => build.manifest.entries.find((entry) => entry.url.endsWith("/index.html")).markers;
+  assert.ok(indexMarkers(app).includes('name="apple-mobile-web-app-status-bar-style" content="default"'), "the built shell requires the default marker");
+  assert.ok(indexMarkers(translucent).includes('name="apple-mobile-web-app-status-bar-style" content="black-translucent"'), "the rewritten worker requires the translucent marker");
+  const caches = cacheStorage();
+  serve(app);
+  const first = worker(app, caches);
+  await first.lifecycle("install"); await first.lifecycle("activate");
+  offline = true;
+  assert.match(await (await first.request("/", { navigate: true })).text(), /content="default"/);
+  offline = false;
+  // A different style cannot reuse the old cached index.html: the markers do not match, so it fetches the rewritten page.
+  serve(translucent);
+  const second = worker(translucent, caches);
+  await second.lifecycle("install"); await second.lifecycle("activate");
+  offline = true;
+  assert.match(await (await second.request("/", { navigate: true })).text(), /content="black-translucent"/);
+  offline = false;
+  // Returning to default needs the same refresh in reverse.
+  serve(app);
+  const third = worker(app, caches);
+  await third.lifecycle("install"); await third.lifecycle("activate");
+  offline = true;
+  assert.match(await (await third.request("/", { navigate: true })).text(), /content="default"/);
+});
+
 test("non-root base emits scoped manifest, cache and offline navigation without intercepting sibling apps", async () => {
   serve(nested);
   const manifest = JSON.parse(nested.files.get("manifest.webmanifest"));
@@ -503,6 +676,28 @@ test("a push shows the Bot's icon, badge and timestamp", async () => {
   assert.equal(options.timestamp, 1_700_000_000_000);
   assert.equal((options.data as { url?: string }).url, "/?bot=alpha&thread=thread-1");
   assert.equal("renotify" in options, false, "a replacement stays quiet");
+
+  const renotified = await runtime.push({
+    title: "Alpha",
+    body: "Waiting for you",
+    tag: "waiting:alpha:thread-1",
+    url: "/?bot=alpha&thread=thread-1&request=req-2",
+    renotify: true,
+    kind: "waiting",
+  });
+  assert.ok(renotified);
+  assert.equal((renotified.options as NotificationOptions & { renotify?: boolean }).renotify, true, "a newly arrived waiting request sets renotify");
+});
+
+test("a delayed resolved push does not close or overwrite a newer waiting notice with the same tag", async () => {
+  const runtime = worker(app);
+  // Even if the newer wait's display timestamp is earlier than the old resolution's wall clock, monotonic sentAt orders them.
+  await runtime.push({ title: "Alpha", body: "Waiting for you", tag: "waiting:alpha:thread-1", url: "/?bot=alpha&thread=thread-1&request=req-2", timestamp: 1_000, sentAt: 3_000, kind: "waiting", renotify: true });
+  await runtime.push({ title: "Alpha", body: "Answered", tag: "waiting:alpha:thread-1", url: "/?bot=alpha&thread=thread-1", timestamp: 2_500, sentAt: 2_000, kind: "resolved", show: true });
+  assert.deepEqual(runtime.tray.map((notice) => [notice.tag, notice.body]), [["waiting:alpha:thread-1", "Waiting for you"]]);
+  // A resolution at or after the waiting notice's sentAt still closes it cleanly.
+  await runtime.push({ title: "Alpha", body: "Answered", tag: "waiting:alpha:thread-1", url: "/?bot=alpha&thread=thread-1", timestamp: 4_000, sentAt: 4_000, kind: "resolved" });
+  assert.deepEqual(runtime.tray.map((notice) => [notice.tag, notice.body]), [["waiting:alpha:thread-1", "Answered"]]);
 });
 
 test("a resolved push closes that conversation's notice and shows nothing", async () => {
@@ -756,4 +951,26 @@ test("a nested app scope stores a share under its own base", async () => {
   const read = await readShare(runtime.caches, shareBase(location.href), id);
   assert.equal(read.state, "ready");
   assert.equal(read.payload.text, "Nested");
+});
+
+test("libraries keep their file names when only the app changes, so an update doesn't download them again", () => {
+  // A chunk's name covers what it imports, so a library chunk that imports app code is renamed by every app change.
+  const chunks = ([...app.chunkModules.keys()] as string[]).filter((name) => app.files.has(name));
+  const imports = new Map(chunks.map((name) => [name, [...app.files.get(name).toString().matchAll(/(?:from|import)\s*["']\.\/([^"']+\.js)["']/g)].map((match) => `assets/${match[1]}`)]));
+  const reaches = (name: string, seen = new Set<string>()): Set<string> => {
+    if (!seen.has(name)) { seen.add(name); for (const next of imports.get(name) ?? []) reaches(next, seen); }
+    return seen;
+  };
+  const isApp = (id: string) => !id.includes("node_modules/") && !id.startsWith("\0") && !id.includes("rolldown/runtime");
+  const holding = (pattern: RegExp) => {
+    const found = chunks.filter((name) => app.chunkModules.get(name).some((id) => pattern.test(id)));
+    assert.ok(found.length > 0, `a chunk holds ${pattern}`);
+    return found;
+  };
+  for (const library of [/node_modules\/react-dom\//, /node_modules\/micromark\//, /node_modules\/mermaid\//, /node_modules\/katex\//, /node_modules\/pdfjs-dist\/.*pdf\.mjs$/]) {
+    for (const chunk of holding(library)) for (const reached of reaches(chunk)) {
+      assert.deepEqual(app.chunkModules.get(reached).filter(isApp), [], `${chunk} depends on app code in ${reached}`);
+    }
+  }
+  assert.equal(chunks.some((name) => app.chunkModules.get(name).some((id) => id.includes("/mdast-util-to-markdown/"))), false, "the unused Markdown writer stays out");
 });

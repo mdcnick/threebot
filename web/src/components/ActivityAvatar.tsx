@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useSyncExternalStore, type ComponentProps } from "react";
 import { Avatar, useObjectDefinition } from "./Avatar";
 import { useApp, type ThreadData } from "../store";
-import { deriveActivity, holdStep, holdWake, type Hold, type LocalActivity } from "../lib/avatarActivity";
+import { deriveActivity, holdStep, holdWake, isBusy, type Hold, type LocalActivity } from "../lib/avatarActivity";
 import type { AvatarState } from "../lib/character";
 import { isLegacyDefinition } from "../lib/objectAvatars";
 
@@ -53,9 +53,12 @@ export function useAvatarActivity(threadId: string | null | undefined, status: s
 }
 
 /** An Avatar that acts out what its thread is doing. Replaces passing a state by hand. */
-export function ActivityAvatar({ threadId, status, quietWaiting, ...props }: Omit<ComponentProps<typeof Avatar>, "state"> & { threadId: string | null | undefined; status: string | null | undefined; quietWaiting?: boolean }) {
+export function ActivityAvatar({ threadId, status, quietWaiting, keepFace, ...props }: Omit<ComponentProps<typeof Avatar>, "state"> & { threadId: string | null | undefined; status: string | null | undefined; quietWaiting?: boolean; keepFace?: boolean }) {
   const object = useObjectDefinition(props, quietWaiting === true);
   const showsWaiting = object && !isLegacyDefinition(object);
   const state = useAvatarActivity(threadId, status, { quietWaiting: quietWaiting && !showsWaiting });
-  return <Avatar {...props} state={state} />;
+  // Some activity poses fold the face into dots. Pinned tiles show progress separately
+  // so the full silhouette stays behind the role badge throughout the turn.
+  const pose = keepFace && isBusy(state) ? "working" : state;
+  return <Avatar {...props} state={pose} />;
 }

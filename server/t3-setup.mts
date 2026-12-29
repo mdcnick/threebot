@@ -102,7 +102,11 @@ export function isLoopbackT3Url(t3Url: string): boolean {
   }
 }
 
-/** Locate the `t3` CLI on PATH, in T3 Desktop's ~/.t3/bin, or in the standalone installer's ~/.local/bin. */
+/**
+ * Locate the `t3` CLI: `THREEBOT_T3_BIN` when it names a file, then PATH, T3 Desktop's ~/.t3/bin, the
+ * standalone installer's ~/.local/bin, and where npm and Homebrew put global commands. Those last ones
+ * matter when Threebot runs from a launcher or service whose PATH is shorter than the user's shell's.
+ */
 export function findT3({
   platform = process.platform,
   env = process.env,
@@ -111,12 +115,25 @@ export function findT3({
 }: Pick<T3SetupDeps, "platform" | "env" | "home" | "exists"> = {}): string | null {
   const names = platform === "win32" ? ["t3.cmd", "t3.exe", "t3.ps1", "t3"] : ["t3"];
   const pathApi = platform === "win32" ? path.win32 : path.posix;
+  const override = env.THREEBOT_T3_BIN?.trim();
+  // A script override (a dev checkout's bin.mjs) needs `node` in front; only profile-t3-manager starts those.
+  if (override && pathApi.isAbsolute(override) && !/\.(?:mjs|cjs|js|mts)$/i.test(override)) {
+    try {
+      if (exists(override)) return override;
+    } catch {
+      // An unreadable override falls through to the usual places.
+    }
+  }
   const delimiter = platform === "win32" ? ";" : ":";
   const pathDirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter(Boolean);
+  const globalDirs = platform === "win32"
+    ? (env.APPDATA ? [pathApi.join(env.APPDATA, "npm")] : [])
+    : [...(platform === "darwin" ? ["/opt/homebrew/bin"] : []), "/usr/local/bin"];
   const fallbackDirs = [
     ...(env.T3CODE_INSTALL_BIN_DIR ? [env.T3CODE_INSTALL_BIN_DIR] : []),
     pathApi.join(env.T3CODE_HOME || pathApi.join(home, ".t3"), "bin"),
     pathApi.join(home, ".local", "bin"),
+    ...globalDirs,
   ];
   const seen = new Set<string>();
   for (const dir of [...pathDirs, ...fallbackDirs]) {
@@ -154,6 +171,81 @@ export async function probeT3(
   } catch {
     return { reachable: false, environmentId: null, label: null, version: null };
   }
+}
+
+/** A `t3 --version` answer ("t3 v0.1.17-nightly.20261216.6339") as a bare version, or null. */
+export function parseT3CliVersion(output: string): string | null {
+  const match = /(?:^|\s)v?(\d{1,4}\.\d{1,4}\.\d{1,6}(?:[-+][0-9A-Za-z.-]{1,48})?)(?=\s|$)/.exec(output.trim());
+  return match ? match[1] : null;
+}
+
+/**
+ * The installed CLI's version, read without T3 Code running (`t3 --version`), or null. Lets Threebot tell
+ * "installed but stopped" from "not installed" when the server doesn't answer.
+ */
+export async function readT3CliVersion(
+  t3Path: string,
+  { runImpl = run, env = process.env, timeoutMs = 5_000 }: Pick<T3SetupDeps, "runImpl" | "env"> & { timeoutMs?: number } = {},
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const output = await runImpl(t3Path, ["--version"], { env: { ...env, NO_COLOR: "1", TERM: "dumb" }, signal: controller.signal, killSignal: "SIGKILL" });
+    return parseT3CliVersion(output);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export type T3TokenCheck = "accepted" | "rejected" | "unreachable";
+
+/**
+ * Whether T3 Code at `t3Url` accepts Threebot's saved session token. A token T3 no longer knows (T3 was
+ * reinstalled, its auth data reset, the session revoked or expired) answers 401/403: the server is running
+ * but Threebot can't use it until a new token is issued. Anything else that fails is "unreachable".
+ */
+export async function checkT3Token(
+  t3Url: string,
+  token: string,
+  { fetchImpl = fetch, timeoutMs = 3_000 }: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<T3TokenCheck> {
+  if (!token.trim()) return "rejected";
+  const base = t3Url.replace(/\/$/, "");
+  try {
+    // The same call every Threebot connection starts with; it mints a one-off ticket and changes nothing else.
+    const res = await fetchImpl(`${base}/api/auth/websocket-ticket/rpc`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token.trim()}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    await res.body?.cancel().catch(() => {});
+    if (res.ok) return "accepted";
+    return res.status === 401 || res.status === 403 ? "rejected" : "unreachable";
+  } catch {
+    return "unreachable";
+  }
+}
+
+/**
+ * Where the local T3 Code connection stands, most actionable first:
+ * - `needs-setup`: Threebot has no T3 token yet (the first-run setup screen covers it)
+ * - `not-installed`: a token exists but no `t3` here and nothing answers
+ * - `not-running`: `t3` is installed (or was) but its server doesn't answer
+ * - `token-rejected`: T3 Code runs but no longer accepts Threebot's token
+ * - `ready`: connected
+ * `remote-only` installs use T3 Code on other machines and have nothing to fix here.
+ */
+export type T3Health = "ready" | "needs-setup" | "not-installed" | "not-running" | "token-rejected" | "remote-only";
+
+export function t3HealthOf({ remoteOnly, hasToken, installed, reachable, token }: {
+  remoteOnly: boolean; hasToken: boolean; installed: boolean; reachable: boolean; token: T3TokenCheck | null;
+}): T3Health {
+  if (remoteOnly) return "remote-only";
+  if (!hasToken) return "needs-setup";
+  if (!reachable) return installed ? "not-running" : "not-installed";
+  return token === "rejected" ? "token-rejected" : "ready";
 }
 
 /** Download and run T3 Code's official standalone CLI installer, returning the installed `t3` binary path. */

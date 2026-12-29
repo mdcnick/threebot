@@ -6,8 +6,11 @@ import WebKit
 /// Owns the web view that shows the Threebot page, and answers WebKit for it: what may load
 /// (`WebPolicy`), new windows, camera and microphone, JavaScript dialogs, downloads and failures.
 ///
-/// The page gets no script message handler and no injected script: nothing it runs can reach native
-/// code. The app reads the page's address and theme colour, and loads URLs into it.
+/// The page gets no injected script and only origin-gated attachment picker script message handlers
+/// (`threebotAttachmentPicker`, plus `threebotPhotoPicker` for older web bundles), restricted to
+/// the trusted gateway main frame so Files, Camera (Photo/Video), and Photo Library open directly
+/// without WebKit's extra action sheet. The app reads the page's address and theme colour, and
+/// loads URLs into it.
 @MainActor @Observable
 final class WebController: NSObject {
     struct Document: Identifiable { let id = UUID(); let request: URLRequest }
@@ -32,10 +35,17 @@ final class WebController: NSObject {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var popups: [ObjectIdentifier: WKWebView] = [:]
     @ObservationIgnored private var downloads: [ObjectIdentifier: URL] = [:]
+    @ObservationIgnored private var photoPickerBridge: PhotoPickerBridge?
+    /// The page's open alert, confirm or prompt. Weak: only its alert's buttons keep it, so an alert
+    /// that goes away without a tap takes the dialog with it, which answers WebKit.
+    @ObservationIgnored private weak var activeDialog: ScriptDialog?
+    /// The alert that shows `activeDialog`: the only thing cancelling takes off screen.
+    @ObservationIgnored private weak var activeAlert: UIAlertController?
     /// The person tapped a link or sent a form; the page's next navigations may leave the app.
     @ObservationIgnored private var userNavigation = false
     /// The page went to Cloudflare Access's sign-in and has not come back to the gateway yet.
     @ObservationIgnored private var signingIn = false
+    private var cookieStore: WKHTTPCookieStore { webView.configuration.websiteDataStore.httpCookieStore }
 
     init(origin: GatewayOrigin) {
         self.origin = origin
@@ -55,6 +65,19 @@ final class WebController: NSObject {
 
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        let pickerBridge = PhotoPickerBridge(controller: self)
+        self.photoPickerBridge = pickerBridge
+        let proxy = WeakScriptMessageReplyProxy(bridge: pickerBridge)
+        webView.configuration.userContentController.addScriptMessageHandler(
+            proxy,
+            contentWorld: .page,
+            name: PhotoPickerBridge.attachmentHandlerName
+        )
+        webView.configuration.userContentController.addScriptMessageHandler(
+            proxy,
+            contentWorld: .page,
+            name: PhotoPickerBridge.photoHandlerName
+        )
         // The page draws its own back swipe from the left edge (web/src/lib/useEdgeSwipe.ts).
         webView.allowsBackForwardNavigationGestures = false
         // The page pads itself with env(safe-area-inset-*) (viewport-fit=cover); a scroll inset would double it.
@@ -84,7 +107,28 @@ final class WebController: NSObject {
     func load(_ url: URL) {
         guard origin.matches(url) else { return }
         failure = nil
+        // An open alert, confirm or prompt holds the page's process until it is answered, and the load with it.
+        cancelActiveDialog()
         webView.load(URLRequest(url: url))
+    }
+
+    /// The `Cookie` header the page would send to this gateway path, for the app's own requests.
+    func cookieHeader(for path: String) async -> String? {
+        guard let url = URL(string: path, relativeTo: origin.url)?.absoluteURL else { return nil }
+        return GatewayCookies.header(for: url, from: await cookieStore.allCookies())
+    }
+
+    /// Removes what the page kept for the gateway: every cookie it sends there (its session and
+    /// Cloudflare Access's) and the site's storage, where the web app keeps its offline copy of
+    /// conversations (what the page's own sign-out clears with forgetDeviceCopy).
+    func removeGatewayData() async {
+        for cookie in await cookieStore.allCookies() where GatewayCookies.belongs(cookie, to: origin.url) {
+            await cookieStore.deleteCookie(cookie)
+        }
+        let store = webView.configuration.websiteDataStore
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types).filter { GatewayCookies.siteRecord(named: $0.displayName, matches: origin.url) }
+        await store.removeData(ofTypes: types, for: records)
     }
 
     func open(bot slug: String) {
@@ -135,6 +179,22 @@ final class WebController: NSObject {
         for popup in popups.values where !popup.isLoading { closePopup(popup) }
     }
 
+    var topPresenter: UIViewController? { presenter }
+
+    /// Ends the page's dialog and attachment picker bridge before this controller is replaced or
+    /// dropped: an open dialog or picker request is cancelled and answered, and the script message
+    /// handlers are removed.
+    func detach() {
+        cancelActiveDialog()
+        photoPickerBridge?.cancelActiveRequest()
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
+    }
+
+    func allowsNativePhotoPicker(for frame: WKFrameInfo, in view: WKWebView?) -> Bool {
+        guard let view else { return false }
+        return allowsDialogs(frame, in: view)
+    }
+
     private var presenter: UIViewController? {
         var top = webView.window?.rootViewController
         while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
@@ -146,9 +206,49 @@ final class WebController: NSObject {
         return view === webView && presenter != nil
             && policy.allowsDialogs(scheme: origin.protocol, host: origin.host, port: origin.port, isMainFrame: frame.isMainFrame)
     }
+
+    /// Shows a page's dialog, or answers it as cancelled when it can't be shown: UIKit drops a
+    /// presentation while the presenter is mid-transition or already presenting.
+    private func present(_ alert: UIAlertController, for dialog: ScriptDialog, from frame: WKFrameInfo, in view: WKWebView) {
+        // One already answered, or whose alert is off screen, no longer holds its place.
+        if activeAlert?.presentingViewController == nil { cancelActiveDialog() }
+        guard allowsDialogs(frame, in: view), activeDialog == nil,
+              let presenter, presenter.viewIfLoaded?.window != nil,
+              presenter.presentedViewController == nil,
+              !presenter.isBeingDismissed,
+              !presenter.isBeingPresented else {
+            dialog.cancel()
+            return
+        }
+        activeDialog = dialog
+        activeAlert = alert
+        dialog.willPresent()
+        presenter.present(alert, animated: true) { [weak dialog] in dialog?.didPresent() }
+        if alert.presentingViewController == nil { cancelActiveDialog() }
+    }
+
+    /// Answers the open dialog, if any, as cancelled, and takes its alert down once it is fully on screen.
+    private func cancelActiveDialog() {
+        guard let dialog = activeDialog else { return }
+        let alert = activeAlert
+        activeDialog = nil
+        activeAlert = nil
+        dialog.cancel()
+        dialog.whenPresented { [weak alert] in
+            // With something presented over it, `dismiss` would take that down instead of the alert.
+            guard let alert, alert.presentingViewController != nil, alert.presentedViewController == nil,
+                  !alert.isBeingDismissed else { return }
+            alert.dismiss(animated: false)
+        }
+    }
 }
 
 extension WebController: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+                 completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        policy.origin.answer(challenge, completion: completionHandler)
+    }
+
     func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
         let popup = popups[ObjectIdentifier(view)] != nil
@@ -178,7 +278,12 @@ extension WebController: WKNavigationDelegate {
     func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if response.isForMainFrame, let url = response.response.url {
             if view === webView {
-                if origin.matches(url) { signingIn = false } else if policy.isSignInPage(url) { signingIn = true }
+                if origin.matches(url) {
+                    if signingIn { bots.resetSignOutCooldown() }
+                    signingIn = false
+                } else if policy.isSignInPage(url) {
+                    signingIn = true
+                }
             }
             let decision = policy.decideResponse(url: url, userInitiated: userNavigation, inSignInFlow: view === webView && signingIn)
             guard decision == .allow else {
@@ -193,11 +298,25 @@ extension WebController: WKNavigationDelegate {
     }
 
     func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
-        if view === webView { failure = nil }
+        guard view === webView else { return }
+        failure = nil
+        // The page that asked is gone: cancel its dialog, and its picker request and loads.
+        cancelActiveDialog()
+        photoPickerBridge?.cancelActiveRequest()
     }
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-        if view === webView { userNavigation = false }
+        guard view === webView else { return }
+        userNavigation = false
+        // Back on the gateway, perhaps just signed in: native push can register now, and warm the
+        // shared Bot avatar cache for Communication Notifications without hammering signed-out pages.
+        if let url = view.url, origin.matches(url) {
+            PushController.shared.pageLoaded()
+            let cooledDown = bots.lastSignedOutAt.map { Date().timeIntervalSince($0) > 15 } ?? true
+            if bots.bots.isEmpty && bots.state != .loading && (bots.state != .signedOut || cooledDown) {
+                Task { await bots.refresh() }
+            }
+        }
     }
 
     func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(view, error) }
@@ -215,7 +334,10 @@ extension WebController: WKNavigationDelegate {
 
     /// iOS may end the page's process under memory pressure, which leaves a blank view: load it again.
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
-        if view === webView { retry() } else { closePopup(view) }
+        guard view === webView else { closePopup(view); return }
+        cancelActiveDialog()
+        photoPickerBridge?.cancelActiveRequest()
+        retry()
     }
 
     func webView(_ view: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
@@ -264,31 +386,33 @@ extension WebController: WKUIDelegate {
 
     func webView(_ view: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping () -> Void) {
-        guard allowsDialogs(frame, in: view), let presenter else { completionHandler(); return }
+        let dialog = ScriptDialog { completionHandler() }
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
-        presenter.present(alert, animated: true)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in dialog.answer { completionHandler() } })
+        present(alert, for: dialog, from: frame, in: view)
     }
 
     // Memory's Forget asks with confirm(); WebKit answers false unless the app shows it.
     func webView(_ view: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping (Bool) -> Void) {
-        guard allowsDialogs(frame, in: view), let presenter else { completionHandler(false); return }
+        let dialog = ScriptDialog { completionHandler(false) }
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
-        presenter.present(alert, animated: true)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in dialog.cancel() })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in dialog.answer { completionHandler(true) } })
+        present(alert, for: dialog, from: frame, in: view)
     }
 
     // The sidebar names a new section with prompt().
     func webView(_ view: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping (String?) -> Void) {
-        guard allowsDialogs(frame, in: view), let presenter else { completionHandler(nil); return }
+        let dialog = ScriptDialog { completionHandler(nil) }
         let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
         alert.addTextField { $0.text = defaultText }
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in completionHandler(alert?.textFields?.first?.text ?? "") })
-        presenter.present(alert, animated: true)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in dialog.cancel() })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
+            dialog.answer { completionHandler(alert?.textFields?.first?.text ?? "") }
+        })
+        present(alert, for: dialog, from: frame, in: view)
     }
 }
 

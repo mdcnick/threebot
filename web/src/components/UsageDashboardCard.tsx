@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import { ImageDown } from "lucide-react";
 import { useFormat, useT, type MessageKey } from "../i18n";
 import { levelLabel, resetLabel, usageDay } from "../lib/usageLabels";
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -14,6 +15,8 @@ import {
   type UsageLabFilter,
   type UsageSlice,
 } from "../lib/usageApi";
+import { buildUsageShareCardData } from "../lib/usageShareCard";
+import { UsageShareCardDialog } from "./UsageShareCardDialog";
 
 type UsageDashboardCardProps = {
   data: UsageDashboardResponse | null;
@@ -590,6 +593,9 @@ export function UsageDashboardCard({
   const { locale, formatNumber } = useFormat();
   const [groupBy, setGroupBy] = useState<UsageGroupBy>("source");
   const [hoveredSliceId, setHoveredSliceId] = useState<string | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  // Lab-level aggregates only, whatever grouping or lab tab is on screen; null hides the Share button.
+  const shareData = useMemo(() => buildUsageShareCardData(data, days), [data, days]);
   const activeView = data?.views?.[activeLab] ?? data?.view;
   const showLabTabs = (data?.labs.filter(tab => tab.id !== "all").length ?? 0) > 1;
 
@@ -743,7 +749,7 @@ export function UsageDashboardCard({
                       style={{ backgroundColor: selected ? "currentColor" : tab.color }}
                     />
                   )}
-                  <span>{tab.id === "all" ? t("common.all") : tab.shortLabel}</span>
+                  <span>{tab.id === "all" ? t("common.all") : tab.id === "other" ? t("settings.usage.otherModels") : tab.shortLabel}</span>
                   {tab.id !== "all" && tab.limitPercent !== null && (
                     <span className={clsx("tabular-nums", selected ? "opacity-80" : "text-faint")}>
                       {formatLimitPercent(tab.limitPercent)}
@@ -754,7 +760,7 @@ export function UsageDashboardCard({
             })}
           </div>
         ) : (
-          <div className="text-xs font-medium text-muted">{activeLab === "all" ? t("settings.usage.allLabs") : activeView.labLabel}</div>
+          <div className="text-xs font-medium text-muted">{activeLab === "all" ? t("settings.usage.allLabs") : activeLab === "other" ? t("settings.usage.otherModels") : activeView.labLabel}</div>
         )}
 
         <div className="flex flex-wrap items-center gap-2">
@@ -791,6 +797,18 @@ export function UsageDashboardCard({
             >
               {resetPillLabel}
             </span>
+          )}
+
+          {shareData && (
+            <button
+              type="button"
+              data-usage-share-button="true"
+              onClick={() => setShareOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-pill-soft px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
+            >
+              <ImageDown size={13} aria-hidden="true" />
+              {t("settings.usage.shareCard")}
+            </button>
           )}
         </div>
       </div>
@@ -961,6 +979,9 @@ export function UsageDashboardCard({
         />
       )}
 
+      {shareOpen && shareData && (
+        <UsageShareCardDialog data={shareData} onClose={() => setShareOpen(false)} />
+      )}
     </section>
   );
 }

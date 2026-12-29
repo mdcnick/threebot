@@ -4,15 +4,15 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Routines — Threebot Docs</title>
-<meta name="description" content="Automate recurring Bot work on top of T3 Code&#39;s scheduler — with natural-language schedules, quiet (pass) runs, Fallback Model Chains, Zero-Token Gate Scripts, persistent progress notes, and inline editing." />
+<title>Scheduled AI Routines on T3 Code — Threebot Docs</title>
+<meta name="description" content="Schedule recurring Bot work on T3 Code with natural-language schedules, quiet (pass) runs, fallback model chains, zero-token gate scripts and progress notes." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
 <link rel="canonical" href="https://threebot.dev/docs/routines/" />
 <link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
 <link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
-<meta property="og:title" content="Routines — Threebot Docs" />
-<meta property="og:description" content="Automate recurring Bot work on top of T3 Code&#39;s scheduler — with natural-language schedules, quiet (pass) runs, Fallback Model Chains, Zero-Token Gate Scripts, persistent progress notes, and inline editing." />
+<meta property="og:title" content="Scheduled AI Routines on T3 Code — Threebot Docs" />
+<meta property="og:description" content="Schedule recurring Bot work on T3 Code with natural-language schedules, quiet (pass) runs, fallback model chains, zero-token gate scripts and progress notes." />
 <meta property="og:type" content="article" />
 <meta property="og:url" content="https://threebot.dev/docs/routines/" />
 <meta property="og:image" content="https://threebot.dev/welcome/img/og.png?v=2" />
@@ -20,6 +20,72 @@
 <link rel="icon" href="/welcome/img/favicon-32.png" type="image/png" sizes="32x32" />
 <link rel="apple-touch-icon" href="/welcome/img/apple-touch-icon.png" />
 <link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://threebot.dev/docs/routines/#article",
+      "headline": "Routines",
+      "description": "Schedule recurring Bot work on T3 Code with natural-language schedules, quiet (pass) runs, fallback model chains, zero-token gate scripts and progress notes.",
+      "url": "https://threebot.dev/docs/routines/",
+      "mainEntityOfPage": "https://threebot.dev/docs/routines/",
+      "inLanguage": "en",
+      "articleSection": "Core Features",
+      "isAccessibleForFree": true,
+      "image": "https://threebot.dev/welcome/img/og.png?v=2",
+      "author": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Threebot",
+        "url": "https://threebot.dev/"
+      },
+      "about": {
+        "@id": "https://threebot.dev/#app"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Threebot",
+          "item": "https://threebot.dev/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://threebot.dev/docs/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Routines",
+          "item": "https://threebot.dev/docs/routines/"
+        }
+      ]
+    }
+  ]
+}
+</script>
 <style>
 @font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
 :root {
@@ -45,7 +111,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -130,6 +197,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
 }
 </style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
 </head>
 <body>
 <nav class="nav" aria-label="Main">
@@ -138,6 +206,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="links">
       <a href="/#how">How it works</a>
       <a href="/catalog/">Catalog</a>
+      <a href="/stats/">Stats</a>
       <a href="/roadmap/">Roadmap</a>
       <a href="/docs/" aria-current="page">Docs</a>
       <a href="/vs/grok-bot/" class="opt">vs Grok Bot</a>
@@ -145,6 +214,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -156,29 +226,38 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#natural-language-schedules">Natural-Language Schedules</a>
     <a href="#quiet-pass-runs">Quiet (pass) Runs</a>
     <a href="#fallback-model-chains">Fallback Model Chains</a>
+    <a href="#backup-model-for-bots">Backup model for Bots</a>
     <a href="#zero-token-gate-scripts">Zero-Token Gate Scripts</a>
     <a class="sub" href="#how-the-gate-contract-works">How the Gate Contract Works</a>
     <a class="sub" href="#example-stateless-git-change-check">Example: Stateless Git Change Check</a>
     <a class="sub" href="#example-stateful-release-api-change-gate">Example: Stateful Release / API Change Gate</a>
     <a href="#progress-notes">Progress Notes</a>
+    <a href="#bot-handoffs-across-runs">Bot Handoffs Across Runs</a>
     <a href="#inline-editing-alerts-run-history">Inline Editing, Alerts &amp; Run History</a>
     <a href="#worked-example">Worked example</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
+    <a href="/docs/remote-connections/">Remote connections: phone access, linked machines and node sync</a>
     <a href="/docs/routines/" aria-current="page">Routines</a>
     <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
     <a href="/docs/themes/">Themes &amp; Customizability</a>
+    <a href="/docs/bot-avatars/">Bot avatars: shapes, colours and drawn avatars</a>
     <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
     <a href="/docs/harnesses/">Harnesses</a>
+    <a href="/docs/connected-apps/">Connected apps: Executor and Google OAuth setup</a>
+    <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</a>
     <a href="/docs/self-hosting/">Self-hosting</a>
     <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>
     <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing Guide</a>
+    <a href="/docs/vault/">Vault: how Bots sign in and use API tokens</a>
     <a href="/docs/troubleshooting/">Troubleshooting</a>
     <a href="/docs/architecture/">Architecture</a>
     <a href="/docs/packaging-decision/">Packaging decision: standalone companion app</a>
@@ -188,36 +267,53 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   <article id="top">
     <div class="eyebrow">Core Features · Threebot Docs</div>
     <h1>Routines</h1>
-    <p class="lede">Automate recurring Bot work on top of T3 Code&#39;s scheduler — with natural-language schedules, quiet <code>(pass)</code> runs, Fallback Model Chains, Zero-Token Gate Scripts, persistent progress notes, and inline editing.</p>
+    <p class="lede">Automate recurring Bot work on T3 Code&#39;s scheduler — with natural-language schedules, quiet <code>(pass)</code> runs, Fallback Model Chains, Zero-Token Gate Scripts, progress notes, Bot handoffs, and inline editing.</p>
     <div class="meta-links">
       <a class="btn soft" href="/docs/">All docs</a>
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/routines.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
 
     <div class="guide-body">
 <h2 id="how-routines-work">How Routines Work</h2>
-<p>Every Threebot routine is a real <strong>T3 Code scheduled task</strong>. A routine can run in one of three places:</p>
-<ul><li><strong>In the Bot&#39;s main chat:</strong> Posts directly in the main conversation and uses the Bot&#39;s normal notification settings.</li><li><strong>In its own dedicated conversation (<code>freshSession</code>):</strong> Runs in a separate T3 thread so routine noise never clutters your main chat; the main chat shows a single concise report line (<code>Completed</code>, <code>Passed quietly</code>, <code>Failed</code>, <code>Needs attention</code>, or <code>Running…</code>) with an <strong>Open</strong> button.</li><li><strong>In a fresh thread per run (<code>new_thread</code>):</strong> Starts a brand-new thread each execution while still reporting back to the owning Bot.</li></ul>
+<p>Every routine is a <strong>T3 Code scheduled task</strong>, run in one of three places:</p>
+<ul><li><strong>In the Bot&#39;s main chat (<code>bindToCurrentThread: true</code>, called from that chat):</strong> Posts in main chat with normal notification settings; omit <code>freshSession</code> (or pass <code>freshSession: false</code> on update) to keep prior context, or set <code>freshSession: true</code> for fresh turns there.</li><li><strong>In its own conversation (<code>bindToCurrentThread: false</code>, <code>freshSession: true</code>):</strong> Runs in a dedicated T3 thread outside main chat, which shows one concise report line (<code>Completed</code>, <code>Passed quietly</code>, <code>Failed</code>, <code>Needs attention</code>, or <code>Running…</code>) with <strong>Open</strong>.</li><li><strong>In a fresh thread per run (<code>new_thread</code>):</strong> Starts a new thread each run (<code>bindToCurrentThread: false</code>, without <code>freshSession</code> — also the fallback on older T3 versions without <code>freshSession</code>), reporting back to the owning Bot.</li></ul>
 <h2 id="natural-language-schedules">Natural-Language Schedules</h2>
-<p>Ask any Bot in chat — for example:</p>
-<ul><li><em>&quot;Check my GitHub notifications every weekday at 8:30am and summarize anything blocking a release.&quot;</em></li><li><em>&quot;Every 2 hours during business hours, scan the support queue and alert me only if a P0 ticket arrives.&quot;</em></li><li><em>&quot;Every Sunday night at 9pm, tidy your memory notes.&quot;</em></li></ul>
-<p>The Bot creates the task via <code>schedule_task</code> using your timezone from <strong>Settings → Timezone</strong> (defaulting to the server&#39;s local timezone). You can also create and manage routines directly in <strong>Bot Details → Routines</strong>.</p>
+<p>Ask any Bot in chat:</p>
+<ul><li><em>&quot;Check my GitHub notifications every weekday at 8:30am and summarize anything blocking a release.&quot;</em></li><li><em>&quot;Every 2 hours, scan the support queue and alert me only if a P0 ticket arrives.&quot;</em> (Background routines start with push alerts off — turn on <strong>Finished</strong> in <strong>Bot Details → Routines</strong> so hits notify while <code>(pass)</code> stays quiet.)</li><li>For recurring memory cleanup, use <strong>Memory → Tidy automatically</strong> (<strong>Weekly</strong> or <strong>Nightly</strong>) instead of a chat schedule (it runs in the project root, not a Git worktree).</li></ul>
+<p>The Bot interprets your request in your timezone (<strong>Settings → Timezone</strong>, else server time), translates it into <code>schedule_task</code>&#39;s <code>schedule</code> fields (fixed-time routines run on the scheduler&#39;s server clock — disclose if DST can shift the local hour), calls <code>schedule_task</code> with its <code>projectId</code> and a short <code>title</code>, and checks <code>nextRunAt</code> before confirming:</p>
+<ul><li><strong>Default (background / quiet <code>(pass)</code>):</strong> <code>bindToCurrentThread: false</code> and <code>freshSession: true</code> when offered (older T3 versions without <code>freshSession</code> start a new thread per run). Runs stay outside main chat so <code>(pass)</code> stays quiet and real runs leave a concise report line in chat.</li><li><strong>Main chat:</strong> Set <code>bindToCurrentThread: true</code> — called from the Bot&#39;s main chat, since it binds the caller&#39;s thread — only when a routine must post in or share context with main chat. Omit <code>freshSession</code> on creation, or set <code>freshSession: false</code> when updating an existing fresh-session task, to keep prior context.</li><li><strong>Repairing a bound routine:</strong> T3 rejects <code>bindToCurrentThread: false</code> + <code>freshSession: true</code> while a task is still bound. Update <code>scheduledTaskId</code> in two calls: first <code>bindToCurrentThread: false</code>, then <code>freshSession: true</code>.</li><li><strong>Adopted / Git &amp; shared projects:</strong> Unbound Git routines may run in a default-branch worktree lacking git-ignored <code>.bot/</code> files or managed instructions (use <strong>Memory → Tidy automatically</strong> for memory cleanup, and account for worktree paths when local files are needed). In adopted or shared projects, Threebot cannot infer ownership from <code>projectId</code> alone (reports and handoffs wait until linked): direct the user to <strong>Bot Details → Routines</strong> and select <strong>Link it to</strong> <code>&lt;Bot&gt;</code>.</li></ul>
+<p>The Bot confirms what, when and where results go. You can also manage routines in <strong>Bot Details → Routines</strong>.</p>
 <h2 id="quiet-pass-runs">Quiet <code>(pass)</code> Runs</h2>
 <p>When a routine runs outside the Bot&#39;s main chat and finds nothing worth interrupting you about, it finishes with <code>(pass)</code> alone or at the end of its last line:</p>
 <pre><code class="language-text">Nothing new in the inbox since 08:00. (pass)</code></pre>
-<ul><li>Threebot records the run as <strong>Passed quietly</strong> (<code>passed</code> in routine history).</li><li><strong>No push notification</strong> and <strong>no in-app alert</strong> are raised.</li><li>Checklist or status lines that merely contain the word — such as <code>- lint (pass)</code> — are <strong>not</strong> treated as silent passes, so real status reports always come through normally.</li></ul>
+<ul><li>Threebot records the run as <strong>Passed quietly</strong> (<code>passed</code> in routine history).</li><li><strong>No push notification</strong> and <strong>no in-app alert</strong> are raised.</li><li>Checklist or status lines that merely contain the word — such as <code>- lint (pass)</code> — are <strong>not</strong> treated as silent passes, so real status reports always come through normally.</li><li>In the Bot&#39;s main chat, a <code>(pass)</code> reply remains visible in the transcript.</li></ul>
 <h2 id="fallback-model-chains">Fallback Model Chains</h2>
-<p>Long-running schedules shouldn&#39;t break just because one provider hits a rate limit, quota cap, or outage.</p>
-<ul><li>Configure a <strong>Fallback Model Chain</strong> per routine in <strong>Bot Details → Routines</strong> with up to <strong>6 models</strong> across up to <strong>3 provider families</strong> (for example: Claude → Codex → Gemini via Antigravity → local Ollama).</li><li>When a run fails due to a transient provider error, rate limit, or usage cap, the runner advances down the chain to the next available model and records which model executed the run.</li><li><strong>Consecutive failure recovery:</strong> If a routine accumulates three or more consecutive observed failures (<code>consecutiveObservedFailures</code>), <strong>Bot Details → Routines</strong> surfaces a recovery card showing the latest error with quick actions: <strong>Try another model</strong> (updates the model without triggering an immediate run), <strong>View history</strong>, <strong>Open conversation</strong>, and <strong>Run now</strong>.</li></ul>
+<ul><li>Configure a <strong>Fallback Model Chain</strong> per routine in <strong>Bot Details → Routines → Advanced</strong> with up to <strong>6 models</strong> across <strong>3 provider families</strong> (e.g. Claude → Codex → Ollama). On this machine the gateway stores chains in <code>.botapp/routine-fallbacks.json</code> (keyed by task id, removed with the routine); once T3 Code exposes <code>capabilities.routineFallbackModels</code>, the editor saves there instead.</li><li>On <strong>out of usage</strong>, <strong>rate limited</strong>, <strong>overloaded</strong>, or <strong>provider is down</strong>, the gateway retries on the next eligible model in the chain (never the failed model, one already tried, or an exhausted account). Usage-limit runs resume via T3&#39;s continuation so prior work isn&#39;t repeated; other capacity failures retry only if no tools ran. Stops, refused permissions, bad requests, and unknown errors never retry.</li><li>Routines without a chain fall back once to <strong>Settings → Models → Backup model</strong>. Decisions are recorded (<code>.botapp/model-failover.json</code>, <code>GET /api/model-failover?task=&lt;id&gt;</code>) and shown under <strong>Advanced → Last failover</strong>.</li></ul>
+<h2 id="backup-model-for-bots">Backup model for Bots</h2>
+<p><strong>Settings → Models → Backup model</strong> is T3 Code&#39;s setting for new threads without a model. Because a Bot lives in one conversation with an explicit model, Threebot handles failover itself:</p>
+<ul><li>On a capacity failure in a Bot&#39;s chat (same rules as above), the gateway continues once on the backup model and notes in chat which model took over, why, whether it finished, and a <strong>Switch back</strong> button (or why failover was declined). Sending on the backup keeps it until you switch back.</li><li>Before sending, the app checks T3&#39;s usage windows and routes straight to a configured backup on a different, non-exhausted account when the primary account is used up.</li><li><strong>Consecutive failure recovery:</strong> After three or more consecutive observed failures (<code>consecutiveObservedFailures</code>), <strong>Bot Details → Routines</strong> shows a recovery card with the latest error and <strong>Try another model</strong> (no immediate run), <strong>View history</strong>, <strong>Open conversation</strong>, and <strong>Run now</strong>.</li></ul>
 <h2 id="zero-token-gate-scripts">Zero-Token Gate Scripts</h2>
-<p>A <strong>Zero-Token Gate Script</strong> runs a fast local shell command <em>before</em> waking up an AI model on timed scheduled runs. If nothing has changed, the run exits early and spends <strong>zero tokens</strong>.</p>
+<p>A <strong>Zero-Token Gate Script</strong> runs a fast local shell command <em>before</em> waking an AI model on timed runs; if nothing changed, it exits early and spends <strong>zero tokens</strong>.</p>
 <h3 id="how-the-gate-contract-works">How the Gate Contract Works</h3>
-<ol><li>Before a timed scheduled run, T3 Code executes your gate script via <code>/bin/sh -c &lt;script&gt;</code> (<code>cmd.exe /d /s /c &lt;script&gt;</code> on Windows) in the routine&#39;s bound thread worktree (falling back to the project root), with a fixed <strong>60-second timeout</strong>.</li><li><strong>Proceed (wake the Bot):</strong> Exit <code>0</code> when work needs to happen. T3 starts the routine normally; stdout from the gate script is <strong>not</strong> injected into the prompt.</li><li><strong>Skip (zero tokens):</strong> Exit with <strong>any non-zero code</strong> when there is nothing new. No model session is started, no tokens are consumed, and T3 reschedules for the next slot.</li><li><strong>Timeout or launch error (fails closed):</strong> If the command times out after 60 seconds or cannot spawn, T3 records the error on the routine and reschedules <strong>without</strong> waking the model.</li><li><strong>Timed runs only:</strong> Manual <strong>Test</strong> / <strong>Run now</strong> triggers and <strong>webhook</strong> routines bypass the gate script (webhook routines do not expose a gate script field). Requires T3 Code with <code>scheduledTaskGateScripts</code> capability.</li></ol>
+<ol><li>Before a timed run, T3 executes the script via <code>/bin/sh -c &lt;script&gt;</code> (<code>cmd.exe /d /s /c &lt;script&gt;</code> on Windows) in the routine&#39;s bound worktree (else project root), with a <strong>60-second timeout</strong>.</li><li><strong>Proceed (wake the Bot):</strong> Exit <code>0</code>; stdout is <strong>not</strong> injected into the prompt.</li><li><strong>Skip (zero tokens):</strong> Any non-zero exit skips the model and reschedules for the next slot.</li><li><strong>Timeout or launch error (fails closed):</strong> Timeouts (60s) or spawn errors record the error and reschedule <strong>without</strong> waking the model.</li><li><strong>Timed runs only:</strong> Manual <strong>Test</strong> / <strong>Run now</strong> and <strong>webhook</strong> routines bypass the gate (webhooks hide the gate field). Requires <code>scheduledTaskGateScripts</code> capability.</li></ol>
 <h3 id="example-stateless-git-change-check">Example: Stateless Git Change Check</h3>
 <pre><code class="language-sh">test -n &quot;$(git status --porcelain)&quot;</code></pre>
 <h3 id="example-stateful-release-api-change-gate">Example: Stateful Release / API Change Gate</h3>
-<p>T3 does not export a special state-file environment variable — if a gate needs to remember a cursor between runs, store it in a local file inside the Bot or project folder (for example <code>.bot/gate-release-etag</code>):</p>
+<p>To remember a cursor between runs, store it in a local file in the Bot or project folder (T3 exports no state-file variable):</p>
 <pre><code class="language-sh">set -eu
 mkdir -p .bot
 STATE_FILE=&quot;.bot/gate-release-etag&quot;
@@ -228,28 +324,33 @@ HEADERS=&quot;$(curl -fsSI https://api.github.com/repos/swk-tools/threebot/relea
 NEW_ETAG=&quot;$(printf &#39;%s\n&#39; &quot;$HEADERS&quot; | awk -F&#39;: &#39; &#39;tolower($1)==&quot;etag&quot; {gsub(/\r/,&quot;&quot;,$2); print $2}&#39;)&quot;
 
 if [ -n &quot;$NEW_ETAG&quot; ] &amp;&amp; [ &quot;$NEW_ETAG&quot; = &quot;$PREV_ETAG&quot; ]; then
-  # Nothing changed — skip the LLM run completely (zero tokens).
+  # Unchanged: skip the run (zero tokens).
   exit 1
 fi
 
 printf &#39;%s\n&#39; &quot;$NEW_ETAG&quot; &gt; &quot;$STATE_FILE&quot;
 exit 0</code></pre>
-<p>Keep gate scripts fast (well under the 60-second limit), read-only toward external systems, and secret-free (never hardcode credentials in the script).</p>
+<p>Keep gate scripts fast, read-only toward external systems, and free of hardcoded credentials.</p>
 <h2 id="progress-notes">Progress Notes</h2>
-<p>Because routines commonly start in fresh sessions (<code>freshSession</code>), multi-part workflows keep one compact progress note per routine in the Bot&#39;s folder (<code>.bot/routines/&lt;safe-id&gt;.md</code>):</p>
-<ul><li><strong>Bot tools (<code>bot</code> MCP server):</strong><div class="sub-item">• <code>routine_progress_read</code> — read the current checkpoint at the start of a run.</div><div class="sub-item">• <code>routine_progress_save</code> — replace the entire note with the updated position (passing <code>&quot;&quot;</code> clears it).</div></li><li><strong>Guardrails:</strong> Capped at <strong>8 KB</strong> (~2,000 tokens), stripped/rejected if it contains control characters or secrets (passwords, keys, tokens belong in the Vault), and strictly scoped to the owning Bot&#39;s folder.</li><li><strong>Best practice:</strong> Store a cursor/position (<em>&quot;Triaged issues up to #264; #261 waiting on CI&quot;</em>), not a full history log — every run&#39;s report already stays in chat and routine history.</li><li><strong>Inspect &amp; clear in the UI:</strong> View or clear a routine&#39;s progress note directly in <strong>Bot Details → Routines</strong> (backed by <code>GET</code> and <code>DELETE /api/bots/&lt;slug&gt;/routines/&lt;id&gt;/progress</code>, with optimistic conflict protection if a run just updated it).</li></ul>
+<p>Routines often start in fresh sessions, so multi-part workflows keep one compact progress note per routine (<code>.bot/routines/&lt;safe-id&gt;.md</code>):</p>
+<ul><li><strong>Bot tools (<code>bot</code> MCP server):</strong><div class="sub-item">• <code>routine_progress_read</code> (<code>threadId</code>, <code>routineId</code>): read the checkpoint at the start of a run.</div><div class="sub-item">• <code>routine_progress_save</code> (<code>threadId</code>, <code>routineId</code>, <code>content</code>): replace the whole note (<code>&quot;&quot;</code> clears it).</div><div class="sub-item">• Both require <code>threadId</code> (the Bot&#39;s main thread) and <code>routineId</code> (from T3&#39;s <code>list_scheduled_tasks</code>).</div></li><li><strong>Guardrails:</strong> Capped at <strong>8 KB</strong> (~2,000 tokens), rejected if it holds control characters or secrets (passwords, keys, tokens belong in the Vault), and scoped to the owning Bot&#39;s folder.</li><li><strong>Best practice:</strong> Store a position (<em>&quot;Triaged issues up to #264; #261 waiting on CI&quot;</em>), not a log: run reports already stay in chat and history.</li><li><strong>Inspect &amp; clear in the UI:</strong> <strong>Bot Details → Routines</strong> shows and clears it (<code>GET</code> / <code>DELETE /api/bots/&lt;slug&gt;/routines/&lt;id&gt;/progress</code>, with conflict protection if a run just updated it).</li></ul>
+<h2 id="bot-handoffs-across-runs">Bot Handoffs Across Runs</h2>
+<p>Fresh-session routines don&#39;t remember prior <code>t3_thread_send</code> calls, and each wakes the other Bot. Handoffs keep a gateway ledger per <strong>sending Bot + routine + item <code>key</code> + receiving Bot</strong> to skip unchanged requests, log updates quietly, and read the last answer.</p>
+<ul><li><strong><code>routine_handoff_send</code></strong> (<code>bot</code> MCP server): <code>threadId</code> (your main thread), <code>routineId</code> (your routine), <code>toBot</code>, stable <code>key</code> (<code>invoice-1042</code>), an <code>evidenceRev</code> that changes only when the evidence changes (hash, <code>updatedAt</code>, or last event id), <code>message</code>, optional <code>changeSummary</code>, and <code>mode</code>:<div class="sub-item">• <code>wake_if_changed</code> (default) delivers only when <code>evidenceRev</code> differs from the last wake; otherwise returns the last request and answer.</div><div class="sub-item">• <code>record_only</code> logs an update without waking the other Bot; it never counts as a wake.</div><div class="sub-item">• <code>force_wake</code> always delivers: only for your explicit request, due monitoring, or an uncertain write.</div></li><li><strong>Same machine only:</strong> both Bots must run on this gateway; for a Bot on another machine use <code>t3_thread_send</code>.</li><li><strong>Answers:</strong> delivered handoffs include a <code>[Routine handoff]</code> block with sender, routine, evidence, last request/answer, changes, <code>handoffId</code>, and <code>requestId</code>. <strong><code>routine_handoff_reply</code></strong> (<code>threadId</code>, <code>handoffId</code>, <code>requestId</code>, <code>answer</code>) lets the recipient answer that wake. <strong><code>routine_handoff_list</code></strong> pages both sides including record-only updates (check it before asking again); role <code>recipient</code> shows logged updates that need no answer.</li><li><strong>Honest delivery:</strong> wakes persist a fresh T3 command id first, count only once accepted, and retry unconfirmed wakes with the same id (never twice); refused ones don&#39;t count. Normal messages and <code>t3_thread_send</code> are untouched.</li><li><strong>In the app:</strong> handoff routines show a badge in <strong>Bot Details → Routines</strong> with live request/answer timelines; <strong>Bot Details</strong> and <strong>Activity &amp; Security</strong> list recent handoffs.</li><li><strong>Limits:</strong> 300 groups (oldest trimmed first), 40 events each; Vault secrets and control characters are refused; deleting a Bot clears its handoffs (<code>GET /api/routine-handoffs?routineId=</code> or <code>?bot=</code>).</li></ul>
 <h2 id="inline-editing-alerts-run-history">Inline Editing, Alerts &amp; Run History</h2>
-<ul><li><strong>Inline editing:</strong> In <strong>Bot Details → Routines</strong>, edit a routine&#39;s <strong>title</strong>, <strong>instruction prompt</strong>, <strong>schedule</strong>, <strong>model / fallback chain</strong>, and <strong>gate script</strong> in place without deleting and recreating the task.</li><li><strong>Per-routine alerts:</strong> Own-thread and new-thread routines start with <strong>Finished</strong>, <strong>Failed</strong>, and <strong>Waiting</strong> push alerts turned off by default so enabling routines never causes alert fatigue. Toggle each alert level per routine (<code>PUT /api/routine-alerts/&lt;taskId&gt;</code>).</li><li><strong>Run history:</strong> Threebot keeps up to <strong>200 recent observations</strong> per routine in <code>threebot.db</code> (<code>GET /api/routine-history</code>), linking directly to the exact run&#39;s thread and assistant reply.</li><li><strong>Manual trigger:</strong> Click <strong>Run now</strong> to test a routine immediately without altering its schedule.</li></ul>
+<ul><li><strong>Inline editing:</strong> In <strong>Bot Details → Routines</strong>, edit <strong>title</strong>, <strong>prompt</strong>, <strong>schedule</strong>, <strong>model / fallback chain</strong>, and <strong>gate script</strong> in place.</li><li><strong>Per-routine alerts:</strong> Own-thread and new-thread routines start with <strong>Finished</strong>, <strong>Failed</strong>, and <strong>Waiting</strong> push alerts off. Toggle each per routine (<code>PUT /api/routine-alerts/&lt;taskId&gt;</code>).</li><li><strong>Run history:</strong> Up to <strong>200 recent observations</strong> per routine in <code>threebot.db</code> (<code>GET /api/routine-history</code>), linked to each run&#39;s thread and reply.</li><li><strong>Manual trigger:</strong> <strong>Run now</strong> tests a routine without changing its schedule.</li></ul>
 <h2 id="worked-example">Worked example</h2>
 <p><a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest</a> puts these pieces together: a copyable read-only prompt, a routine in its own conversation, <code>(pass)</code> on quiet days, a progress note, and an optional gate script.</p>
+<p>Run them <a href="/docs/home-server-routines/">24/7 on a home server</a>, on <a href="/docs/existing-subscriptions/">your existing subscriptions</a>.</p>
     </div>
   </article>
 </main>
 
 <footer class="wrap">
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
-  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
+  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/install-box.js" defer></script>
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

@@ -51,7 +51,7 @@ test("Work opens Bot Map with Projects off or on, and links to the board when en
   try {
     for (const projects of [false, true]) {
       await act(async () => {
-        useApp.setState({ settings: { sections: [], beta: { projects } }, page: null });
+        useApp.setState({ settings: { sections: [], beta: { projects } }, settingsConfirmed: true, page: null });
         root.render(h(Sidebar));
       });
       assert.equal(document.querySelector('[aria-label="Bot Map"]'), null);

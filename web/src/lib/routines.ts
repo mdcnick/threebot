@@ -1,9 +1,41 @@
 import { environmentT3, uuid } from "./t3";
 import { botScopedKey } from "./botThreads";
 import { tagTask } from "./remoteTasks";
-import { validFailureCount } from "./routineAlerts";
+import { ROUTINE_THREAD_PREFIX } from "./routineAlerts";
 import { useApp } from "../store";
-import type { Bot, ModelSelection, ProjectShell, ScheduledTask, ThreadShell } from "./types";
+import type { Bot, ModelSelection, ScheduledTask } from "./types";
+import { modelSelectionsEqual } from "./botModel";
+import { chatModelFrom, nonempty, record, reportedRoutineRunStatus, string, threadMode, type ThreadMode } from "./routineBasics";
+export { chatModelFrom, isRoutineRunning, reportedRoutineRunStatus, routineHistory, threadMode, type RoutineHistoryRow, type ScheduledRunStatusFields, type ThreadMode } from "./routineBasics";
+import type { GateTestResult } from "../../../shared/routine-advanced.mts";
+
+/**
+ * True when a one-shot routine has already run, disabled itself, and has nothing actionable left
+ * (not running/queued, not blocked, not failed, and not needing attention) so the Routines tab
+ * can tuck it under the collapsed Completed disclosure.
+ */
+export function isCompletedOneShotRoutine(
+  task: Pick<ScheduledTask, "schedule" | "enabled" | "runCount" | "lastRunAt" | "lastRunStatus" | "lastRunQueued" | "lastRunInProgress" | "blockedByPolicy">,
+  options: { actionable?: boolean } = {},
+): boolean {
+  if (task.schedule.type !== "once" || task.enabled) return false;
+  if (!((task.runCount ?? 0) > 0 || Boolean(task.lastRunAt))) return false;
+  if (options.actionable || task.blockedByPolicy) return false;
+  const reported = reportedRoutineRunStatus(task);
+  if (reported === "queued" || reported === "running" || task.lastRunStatus === "failed") return false;
+  return true;
+}
+
+export const FREQUENT_CONTINUE_MAX_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * True when a routine continues its conversation on a short interval (<= 6h), where each run
+ * re-reads a growing history and can quietly accumulate token usage over time.
+ */
+export function isFrequentContinueRoutine(task: Pick<ScheduledTask, "threadId" | "threadMode" | "schedule">): boolean {
+  if (threadMode(task) !== "continue" || task.schedule.type !== "interval") return false;
+  return typeof task.schedule.everyMs === "number" && Number.isFinite(task.schedule.everyMs) && task.schedule.everyMs > 0 && task.schedule.everyMs <= FREQUENT_CONTINUE_MAX_MS;
+}
 
 export type WorkspaceStrategy = { type: "root"; branch?: string } | { type: "existing_worktree"; worktreePath: string; branch?: string } | { type: "worktree"; baseRef: string; branch?: string; startFromOrigin?: boolean };
 export type WebhookFilter = { path: string; op: "exists" } | { path: string; op: "equals" | "notEquals" | "startsWith"; value: string } | { path: string; op: "in"; value: string[] };
@@ -14,19 +46,11 @@ export type RoutineCreationSource = "web" | "mobile" | "mcp" | "provider" | "ser
 export type RoutineModelRef = { instanceId: string; model: string };
 export type RoutineTask = Omit<ScheduledTask, "schedule"> & { schedule: RoutineSchedule; workspaceStrategy: WorkspaceStrategy; modelSelection: ModelSelection; runtimeMode: "approval-required" | "auto-accept-edits" | "full-access" | "auto"; interactionMode: "default" | "plan"; createdBy?: RoutineActor; creationSource?: RoutineCreationSource; lastRunError?: string | null; webhook?: { path: string; url: string | null; hasSecret: boolean }; fallbackModels?: RoutineModelRef[]; gateScript?: string };
 export type RoutineInput = Pick<RoutineTask, "title" | "prompt" | "enabled" | "schedule" | "projectId" | "threadId" | "workspaceStrategy" | "modelSelection" | "runtimeMode" | "interactionMode"> & { threadMode?: ThreadMode; id?: string; requireExisting?: boolean; commandId: string; createdBy: RoutineActor; creationSource: RoutineCreationSource; fallbackModels?: RoutineModelRef[]; gateScript?: string | null };
-export type ThreadMode = NonNullable<ScheduledTask["threadMode"]>;
-/** The id prefix of a conversation Threebot started for a routine of its own. */
-export const ROUTINE_THREAD_PREFIX = "threebot-routine:";
 /** Where T3 will run it: the Bot's chat, a conversation of its own, or one it creates on the first (or every) run. */
 export type RoutineDestination = "chat" | "own" | "own-pending" | "new-thread";
 /** As T3 reads it: servers before thread modes omit it, and their bound tasks continue the conversation. */
-export function threadMode(task: Pick<ScheduledTask, "threadId" | "threadMode">): ThreadMode { return task.threadMode ?? (task.threadId === null ? "new_thread" : "continue"); }
-const record = (v: unknown): Record<string, unknown> => {
-  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("Incomplete routine data; reconnect before editing.");
-  return Object.fromEntries(Object.entries(v));
-};
-const string = (v: unknown): string => { if (typeof v !== "string") throw new Error("Invalid routine field"); return v; };
-const nonempty = (v: unknown): string => { const s = string(v).trim(); if (!s) throw new Error("A value is required"); return s; };
+
+
 function integer(v: unknown, min: number, max = Number.MAX_SAFE_INTEGER) { if (typeof v !== "number" || !Number.isSafeInteger(v) || v < min || v > max) throw new Error(`Enter a whole number from ${min} to ${max}`); return v; }
 function optionalString(v: unknown) { return v === undefined ? undefined : string(v); }
 function parseWorkspace(v: unknown): WorkspaceStrategy {
@@ -85,7 +109,7 @@ export function parseRoutineTask(value: unknown): RoutineTask {
       })
     : undefined;
   const gateScript = typeof t.gateScript === "string" && t.gateScript.trim() ? t.gateScript.trim() : undefined;
-  return { id: nonempty(t.id), title: nonempty(t.title), prompt: nonempty(t.prompt), enabled: t.enabled, schedule: parseSchedule(t.schedule, true), projectId: nonempty(t.projectId), threadId: t.threadId, ...(t.threadMode === undefined ? {} : { threadMode: t.threadMode }), workspaceStrategy: parseWorkspace(t.workspaceStrategy), modelSelection: { instanceId: nonempty(m.instanceId), model: nonempty(m.model), ...(options ? { options } : {}) }, runtimeMode: t.runtimeMode, interactionMode: t.interactionMode, ...(webhook ? { webhook } : {}), nextRunAt: t.nextRunAt == null ? null : string(t.nextRunAt), lastRunAt: t.lastRunAt == null ? null : string(t.lastRunAt), lastRunStatus: t.lastRunStatus == null ? null : string(t.lastRunStatus), lastRunError: t.lastRunError == null ? null : string(t.lastRunError), runCount: integer(t.runCount, 0), ...(typeof t.blockedByPolicy === "string" && t.blockedByPolicy ? { blockedByPolicy: t.blockedByPolicy } : {}), ...(t.createdBy === "user" || t.createdBy === "agent" || t.createdBy === "system" ? { createdBy: t.createdBy } : {}), ...(t.creationSource === "web" || t.creationSource === "mobile" || t.creationSource === "mcp" || t.creationSource === "provider" || t.creationSource === "server" ? { creationSource: t.creationSource } : {}), ...(fallbackModels === undefined ? {} : { fallbackModels }), ...(gateScript === undefined ? {} : { gateScript }) };
+  return { id: nonempty(t.id), title: nonempty(t.title), prompt: nonempty(t.prompt), enabled: t.enabled, schedule: parseSchedule(t.schedule, true), projectId: nonempty(t.projectId), threadId: t.threadId, ...(t.threadMode === undefined ? {} : { threadMode: t.threadMode }), workspaceStrategy: parseWorkspace(t.workspaceStrategy), modelSelection: { instanceId: nonempty(m.instanceId), model: nonempty(m.model), ...(options ? { options } : {}) }, runtimeMode: t.runtimeMode, interactionMode: t.interactionMode, ...(webhook ? { webhook } : {}), nextRunAt: t.nextRunAt == null ? null : string(t.nextRunAt), lastRunAt: t.lastRunAt == null ? null : string(t.lastRunAt), lastRunStatus: t.lastRunStatus == null ? null : string(t.lastRunStatus), lastRunError: t.lastRunError == null ? null : string(t.lastRunError), ...(typeof t.lastRunQueued === "boolean" ? { lastRunQueued: t.lastRunQueued } : {}), ...(typeof t.lastRunInProgress === "boolean" ? { lastRunInProgress: t.lastRunInProgress } : {}), runCount: integer(t.runCount, 0), ...(typeof t.blockedByPolicy === "string" && t.blockedByPolicy ? { blockedByPolicy: t.blockedByPolicy } : {}), ...(t.createdBy === "user" || t.createdBy === "agent" || t.createdBy === "system" ? { createdBy: t.createdBy } : {}), ...(t.creationSource === "web" || t.creationSource === "mobile" || t.creationSource === "mcp" || t.creationSource === "provider" || t.creationSource === "server" ? { creationSource: t.creationSource } : {}), ...(fallbackModels === undefined ? {} : { fallbackModels }), ...(gateScript === undefined ? {} : { gateScript }) };
 }
 export function routineInput({ task, bot, title, prompt, schedule, commandId }: { task?: ScheduledTask; bot: Bot; title: string; prompt: string; schedule: RoutineSchedule; commandId: string }): RoutineInput {
   const existing = task ? parseRoutineTask(task) : null;
@@ -102,11 +126,6 @@ export function routineDestination(task: Pick<ScheduledTask, "threadId" | "threa
   if (threadMode(task) === "new_thread") return "new-thread";
   if (task.threadId === null) return "own-pending";
   return task.threadId === bot.mainThreadId ? "chat" : "own";
-}
-function sameModel(left: ModelSelection, right: ModelSelection | null | undefined) {
-  if (!right || left.instanceId !== right.instanceId || left.model !== right.model) return false;
-  const normalize = (options: ModelSelection["options"]) => (options ?? []).map((o) => `${o.id}:${String(o.value)}`).sort().join("|");
-  return normalize(left.options) === normalize(right.options);
 }
 /**
  * A save that changes one thing and keeps everything else T3 stored, including who created the routine.
@@ -191,9 +210,6 @@ export function routineScheduleSame(left: RoutineScheduleInput, right: RoutineSc
   return key(left) === key(right);
 }
 /** The model a Bot's chat runs on, wherever the block shows it. */
-export function chatModelFrom(bot: Bot, thread: ThreadShell | undefined, project: ProjectShell | undefined): ModelSelection | null {
-  return thread?.modelSelection ?? project?.defaultModelSelection ?? bot.model ?? null;
-}
 export function chatModelSelection(bot: Bot): ModelSelection | null {
   const state = useApp.getState();
   return chatModelFrom(bot, bot.mainThreadId ? state.threads[botScopedKey(bot, bot.mainThreadId)] : undefined, bot.projectId ? state.projects[botScopedKey(bot, bot.projectId)] : undefined);
@@ -211,7 +227,7 @@ export async function setRoutineModel(task: ScheduledTask, bot: Bot, selection: 
   const destination = routineDestination(existing, bot);
   if (destination === "chat") {
     const chatModel = chatModelSelection(bot);
-    if (sameModel(selection, chatModel)) return null;
+    if (modelSelectionsEqual(selection, chatModel)) return null;
     if (!bot.projectId) throw new Error("This Bot needs a T3 project before a routine can have its own conversation.");
     // Keep what the routine could do yesterday: a bound run uses the chat's modes, not the task's snapshot.
     const chat = bot.mainThreadId ? useApp.getState().threads[botScopedKey(bot, bot.mainThreadId)] : undefined;
@@ -233,6 +249,13 @@ export async function setRoutineModel(task: ScheduledTask, bot: Bot, selection: 
     await client.dispatch({ type: "thread.model-selection.set", threadId: existing.threadId, modelSelection: selection });
   }
   return saveThrough(routineSaveInput(existing, { modelSelection: selection }), task.environmentId);
+}
+/**
+ * Saves the model a bound routine already runs on as its stored selection. T3 runs it on its conversation's
+ * model, so the stored one falls behind when that conversation switches. The conversation is left alone.
+ */
+export async function saveRoutineModel(task: ScheduledTask, selection: ModelSelection): Promise<RoutineTask> {
+  return saveThrough(routineSaveInput(parseRoutineTask(task), { modelSelection: selection }), task.environmentId);
 }
 /** Moves a routine back into the Bot's chat; its old conversation stays in T3. */
 export async function moveRoutineToChat(task: ScheduledTask, bot: Bot): Promise<RoutineTask> {
@@ -277,7 +300,26 @@ export async function changeRoutineFreshSession(task: ScheduledTask, bot: Bot, f
 }
 export async function changeRoutineEnabled(task: ScheduledTask, enabled: boolean) { const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.setEnabled", { id: task.id, enabled })); return reconcile(parseRoutineTask(result.task), task.environmentId); }
 export async function testRoutine(task: ScheduledTask) { if (task.schedule.type === "webhook") throw new Error("Webhook routines run when their sender calls the private URL."); const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.runNow", { id: task.id })); return reconcile(parseRoutineTask(result.task), task.environmentId); }
-export async function removeRoutine(task: ScheduledTask) { const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.delete", { id: task.id })); if (result.id !== task.id) throw new Error("The server did not confirm deletion"); useApp.setState((s) => ({ tasks: s.tasks.filter((t) => !sameTask(t, task)) })); }
+export async function removeRoutine(task: ScheduledTask) {
+  const result = record(await environmentT3(task.environmentId).call<unknown>("scheduledTasks.delete", { id: task.id }));
+  if (result.id !== task.id) throw new Error("The server did not confirm deletion");
+  useApp.setState((s) => ({ tasks: s.tasks.filter((t) => !sameTask(t, task)) }));
+  // This machine's routine may have a chain on the gateway; it goes with the routine.
+  if (!task.environmentId) await forgetRoutineChain(task.id);
+}
+/** Reads the chains this gateway keeps into the store. A failed read keeps what was there. */
+export async function loadRoutineChains() {
+  try { useApp.setState({ routineChains: await (await import("./routineChains")).gatewayRoutineChains() }); } catch { /* The editor keeps the last known chains. */ }
+}
+/** Drops a deleted routine's chain from the gateway and the store. */
+export async function forgetRoutineChain(taskId: string) {
+  await (await import("./routineChains")).deleteGatewayRoutineChain(taskId);
+  useApp.setState((s) => {
+    if (!(taskId in s.routineChains)) return {};
+    const { [taskId]: _gone, ...rest } = s.routineChains;
+    return { routineChains: rest };
+  });
+}
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export function scheduleText(task: Pick<ScheduledTask, "schedule">, zone = "auto") {
   const s = task.schedule;
@@ -289,16 +331,6 @@ export function scheduleText(task: Pick<ScheduledTask, "schedule">, zone = "auto
 export function displayTimezone(value: string) { const zone = value === "auto" || value === "" ? Intl.DateTimeFormat().resolvedOptions().timeZone : value; try { new Intl.DateTimeFormat([], { timeZone: zone }); return zone; } catch { return Intl.DateTimeFormat().resolvedOptions().timeZone; } }
 export function routineDate(at: string, zone: string) { return new Date(at).toLocaleString([], { timeZone: displayTimezone(zone), timeZoneName: "short" }); }
 export function dispatchStatus(status?: string | null) { return status === "succeeded" ? "Dispatched" : status === "failed" ? "Dispatch failed" : status === "running" ? "Dispatching" : "No dispatch yet"; }
-export type RoutineHistoryRow = { id: string; taskId: string; at: string; status: string; trigger: string; threadId: string | null; runId: string | null; source: "execution" | "dispatch" | "delivery" };
-export async function routineHistory(id: string, signal: AbortSignal): Promise<{ rows: RoutineHistoryRow[]; observingSince: string; incomplete: boolean; observing: boolean; consecutiveFailures?: number }> {
-  const response = await fetch(`/api/routine-history?task=${encodeURIComponent(id)}`, { signal, cache: "no-store" });
-  if (!response.ok) throw new Error(response.status === 404 ? "Recorded history is not available on this gateway yet." : "Couldn't read recorded history");
-  const r = record(await response.json());
-  if (!Array.isArray(r.rows) || typeof r.incomplete !== "boolean") throw new Error("Invalid routine history");
-  // The gateway counts its own rows; a gateway that predates the count leaves the field out.
-  const consecutiveFailures = validFailureCount(r.consecutiveFailures);
-  return { observingSince: string(r.observingSince), incomplete: r.incomplete, observing: r.observing === true, ...(consecutiveFailures === undefined ? {} : { consecutiveFailures }), rows: r.rows.map((v) => { const row = record(v); if (row.source !== "execution" && row.source !== "dispatch" && row.source !== "delivery") throw new Error("Invalid history source"); return { id: nonempty(row.id), taskId: nonempty(row.taskId), at: string(row.at), status: string(row.status), trigger: string(row.trigger), threadId: row.threadId === null ? null : string(row.threadId), runId: row.runId === null ? null : string(row.runId), source: row.source }; }) };
-}
 /** The Bot's note lives on this machine only when the machine it runs on is this one. */
 export function isLocalBot(bot: Pick<Bot, "activeEnvironmentId" | "environmentId">, machines: { environmentId: string; local: boolean }[] | null | undefined): boolean {
   const activeId = bot.activeEnvironmentId ?? bot.environmentId ?? "local";
@@ -350,6 +382,38 @@ export async function clearRoutineProgress(slug: string, routineId: string, expe
     if (r.code === "running" || r.code === "remote" || r.code === "ambiguous") return { ok: false, code: r.code };
   }
   throw new Error(typeof r.error === "string" ? r.error : "Couldn't clear the progress note.");
+}
+
+/**
+ * Runs a draft gate script once on this machine for one of its routines (the editor's Test gate button).
+ * Refusals (another machine, a routine this gateway can't see, a test already running) come back as
+ * errors with the gateway's own message.
+ */
+export async function testRoutineGate(slug: string, routineId: string, script: string, signal?: AbortSignal): Promise<GateTestResult> {
+  const response = await fetch(`/api/bots/${encodeURIComponent(slug)}/routines/${encodeURIComponent(routineId)}/test-gate`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ script }),
+    cache: "no-store",
+    signal,
+  });
+  const r = record(await response.json().catch(() => ({})));
+  if (!response.ok) throw new Error(typeof r.error === "string" ? r.error : response.status === 404 ? "This gateway can't test gate scripts yet." : "Couldn't test the gate script.");
+  const exitCode = r.exitCode === null || (typeof r.exitCode === "number" && Number.isInteger(r.exitCode)) ? r.exitCode : undefined;
+  if (exitCode === undefined || typeof r.timedOut !== "boolean" || typeof r.wouldRun !== "boolean" || typeof r.durationMs !== "number" || typeof r.stdout !== "string" || typeof r.stderr !== "string") {
+    throw new Error("Invalid gate test result");
+  }
+  return {
+    exitCode,
+    signal: typeof r.signal === "string" ? r.signal : null,
+    timedOut: r.timedOut,
+    durationMs: Math.max(0, Math.round(r.durationMs)),
+    stdout: r.stdout,
+    stderr: r.stderr,
+    truncated: r.truncated === true,
+    wouldRun: r.wouldRun,
+    ...(typeof r.error === "string" && r.error ? { error: r.error } : {}),
+  };
 }
 
 export async function webhookDeliveries(id: string) {

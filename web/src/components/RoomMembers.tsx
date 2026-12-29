@@ -51,7 +51,7 @@ export function RoomMembers({ room, onClose }: { room: RoomView; onClose: () => 
     const runtimeText = runtimeKey ? t(runtimeKey) : member.runtimeMode;
     return (
       <div key={`${member.slug}:${member.removed ? "left" : "in"}`} className="flex items-start gap-2.5 rounded-xl px-2 py-2 hover:bg-hover">
-        <Avatar shape={member.shape} color={member.color} picture={member.avatarImage} petdex={member.avatarPetdex} size={28} />
+        <Avatar shape={member.shape} color={member.color} picture={member.avatarImage} petdex={member.avatarPetdex} animation={member.avatarAnimation} size={28} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-baseline gap-2">
             <span className="max-w-[60%] shrink-0 truncate text-[13px] font-medium" style={{ color: botTextColor(member.color) }}>{member.name}</span>

@@ -7,12 +7,13 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ADOPT_REPO, createFixture, gatewayInvocation, smokeFixture } from './fixture.mts';
 import { FIXTURE_PAIRING_CODE, startFakeT3, type FixtureLink } from './fixture-t3.mts';
-import { APPROVAL_OPTIONS, DUMMY_SECRET, LATEST_T3_IDS, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_ICON_PNG, MCP_ICON_SVG, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
+import { APPROVAL_OPTIONS, DUMMY_SECRET, LATEST_T3_IDS, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_ICON_PNG, MCP_ICON_SVG, MCP_SIGN_IN_URL, SECRET_FIELDS, TOPIC_TITLES, fixtureReleases } from './fixture-scenarios.mts';
+import { tokenForBot } from '../server/bot-token.mts';
 import { T3Client } from '../server/t3rpc.mts';
 import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor.mts';
 
@@ -20,7 +21,10 @@ import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor
 // servers and the real gateway; the assertions below check their shape.
 type Json = any;
 
-test('real built frontend and gateway persist selection/settings, proxy fixture RPC, reset and clean up', { timeout: 30000 }, async () => {
+// Each test has its own gateway, ports and temp folder, and mostly waits on them.
+describe('fixture', { concurrency: 4 }, () => {
+
+test('real built frontend and gateway persist selection/settings, proxy fixture RPC, reset and clean up', { timeout: 60000 }, async () => {
   const fixture = await createFixture();
   try {
     const html = await (await fetch(fixture.url)).text();
@@ -178,7 +182,7 @@ test('with no port asked for, the gateway takes a free one itself, its Bots use 
   } finally { await fixture.close(); }
 });
 
-test('foreground CLI restarts/resets on command and SIGTERM removes only its own fixture', { timeout: 20000 }, async () => {
+test('foreground CLI restarts/resets on command and SIGTERM removes only its own fixture', { timeout: 60000 }, async () => {
   const child = spawn(process.execPath, [fileURLToPath(new URL('./fixture.mts', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '';
   let fixtureRoot;
@@ -188,8 +192,9 @@ test('foreground CLI restarts/resets on command and SIGTERM removes only its own
     for (const waiter of lineWaiters) waiter();
   });
   child.stderr.on('data', (data) => { output += data; });
+  // Each wait covers a gateway start: about 3 s alone, several times that on a busy Windows machine.
   const waitFor = (pattern: RegExp) => new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => { lineWaiters.delete(check); reject(new Error(`CLI output missing ${pattern}\n${output}`)); }, 8000);
+    const timer = setTimeout(() => { lineWaiters.delete(check); reject(new Error(`CLI output missing ${pattern}\n${output}`)); }, 20000);
     const check = () => { if (pattern.test(output)) { clearTimeout(timer); lineWaiters.delete(check); resolve(); } };
     lineWaiters.add(check);
     check();
@@ -505,7 +510,7 @@ test('interactions use exact paired messages and runtime cards through the real 
   await assert.rejects(fetch(`http://127.0.0.1:${t3Port}/api/projects`, { signal: AbortSignal.timeout(1000) }));
 });
 
-test('Executor scenario drives real gateway account completion, restart/reset and all-listener cleanup', { timeout: 30000 }, async () => {
+test('Executor scenario drives real gateway account completion, restart/reset and all-listener cleanup', { timeout: 60000 }, async () => {
   const fixture = await createFixture({ scenario: 'executor' });
   const executorUrl = fixture.executorUrl, t3Port = fixture.t3Port;
   const raw = async (route: string, method = 'GET', body?: unknown) => {
@@ -715,6 +720,50 @@ test('a reviewed Bot handoff reaches the fake T3 once and stays sent across a ga
     assert.equal((await fixture.request(`/api/reviewed-actions/${created.body.id}/send?threadId=${beta.mainThreadId}&environmentId=local`, 'POST', { revision: sent.body.revision })).status, 404, 'another conversation cannot act on it');
     assert.equal((await projection()).length, 1, 'a reload or restart never sends again');
   } finally { rpc?.close(); await fixture.close(); }
+});
+
+test('a draft a Bot proposes over MCP waits in the list of every device until one of them settles it', { timeout: 60000 }, async () => {
+  const fixture = await createFixture();
+  try {
+    const propose = async (slug: string, args: Json) => {
+      const response = await fetch(`${fixture.url}/mcp/bot`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${tokenForBot('fixture-only', slug)}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'threebot_propose_message', arguments: { threadId: `thread-${slug}`, ...args } } }) });
+      const { result } = await response.json() as Json;
+      assert.ok(!result.isError, JSON.stringify(result));
+      return JSON.parse(result.content[0].text).id as string;
+    };
+    const pending = async () => (await fixture.request('/api/reviewed-actions/pending')).body.drafts;
+    assert.deepEqual(await pending(), []);
+    const text = 'Generic proposal text';
+    const logged = async (line: string) => { for (let i = 0; i < 200 && !fixture.logs.includes(line); i += 1) await new Promise((resolve) => setTimeout(resolve, 10)); assert.ok(fixture.logs.includes(line), `${line} in ${fixture.logs}`); };
+    // The fixture's Bots are muted: only Alpha, unmuted here, pushes.
+    assert.equal((await fixture.request('/api/bots/alpha', 'PUT', { notifications: true })).status, 200);
+    const toBeta = await propose('alpha', { kind: 'bot', to: 'beta', text });
+    const toAlpha = await propose('beta', { kind: 'sms', to: '+12025550123', text });
+    await logged('push: draft waiting alpha');
+    const drafts = await pending();
+    const beta = (await fixture.request('/api/bots')).body.bots.find((bot: Json) => bot.slug === 'beta');
+    assert.deepEqual(drafts.map(({ createdAt, ...draft }: Json) => { assert.ok(Date.parse(createdAt)); return draft; }), [
+      { id: toBeta, source: { threadId: 'thread-alpha', environmentId: 'local' }, state: 'draft', to: beta.name },
+      { id: toAlpha, source: { threadId: 'thread-beta', environmentId: 'local' }, state: 'draft', to: '+12025550123' },
+    ], 'who each goes to, never what it says');
+
+    const events = await fetch(`${fixture.url}/api/events`);
+    const reader = events.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let seen = '';
+    const until = async (pattern: RegExp) => { while (!pattern.test(seen)) { const { done, value } = await bounded(reader.read()); assert.ok(!done, `the event stream ended before ${pattern}`); seen += value; } };
+    await until(/event: hello/);
+    const decide = (id: string, slug: string, decision: string) => fixture.request(`/api/reviewed-actions/${id}/${decision}?threadId=thread-${slug}&environmentId=local`, 'POST', { revision: 1 });
+    assert.equal((await decide(toBeta, 'alpha', 'decline')).body.state, 'declined');
+    await until(/event: drafts\ndata: \{"threadId":"thread-alpha","environmentId":"local"\}\n/);
+    assert.ok(!seen.includes(text), 'the event names the conversation only');
+    await reader.cancel();
+    await logged('push: draft resolved alpha');
+    assert.ok(!fixture.logs.includes('waiting beta'));
+    assert.deepEqual((await pending()).map((draft: Json) => draft.id), [toAlpha]);
+    await fixture.restart();
+    assert.deepEqual((await pending()).map((draft: Json) => draft.id), [toAlpha], 'a restart keeps what still waits');
+  } finally { await fixture.close(); }
 });
 
 test('Library fixture supplies real signed resources and rejects missing files and unknown owners', { timeout: 30000 }, async () => {
@@ -1053,6 +1102,29 @@ test('Settings › Usage routes count Bot turns into a 0600 ledger of numbers, a
   } finally { await fixture.close(); }
 });
 
+test('usage dashboard shows CLIProxyAPI hub accounts as read-only rows from the config stream (hub)', { timeout: 30000 }, async () => {
+  const fixture = await createFixture({ scenario: 'hub' });
+  try {
+    const dashboard = await fixture.request('/api/usage/dashboard?lab=all&days=7');
+    assert.equal(dashboard.status, 200);
+    const hubRows = dashboard.body.providers.filter((p: Json) => String(p.id).startsWith('hub-'));
+    assert.equal(hubRows.length, 2, 'each hub account is its own row');
+    const codex = hubRows.find((p: Json) => p.name.includes('Codex'))!;
+    assert.equal(codex.name, 'CLIProxyAPI · Codex · plus');
+    assert.deepEqual(codex.windows.map((w: Json) => w.label), ['Session', 'Weekly']);
+    assert.deepEqual([codex.resetCredits, codex.resetCreditReadOnly], [2, true], 'the count shows, the button does not');
+    const claude = hubRows.find((p: Json) => p.name.includes('Claude'))!;
+    assert.equal(claude.name, 'CLIProxyAPI · Claude · max', 'the claudeAgent driver reads as Claude, not ClaudeAgent');
+    assert.equal(claude.unavailable, true, 'a failed probe keeps the no-limits-reported state');
+    assert.equal(codex.externalUrl, null, 'no hub usage page is forwarded');
+    assert.ok(dashboard.body.providers.some((p: Json) => p.id === 'fixture'), 'native rows stay');
+    // The offline hub and every account identifier stay on the server.
+    const payload = JSON.stringify(dashboard.body);
+    for (const secret of ['acct-sample', 'sample@example.test', 'hub.example.test', 'ECONNREFUSED', 'Offline hub']) assert.ok(!payload.includes(secret), secret);
+    assert.equal((await fixture.request('/api/usage/dashboard?lab=openai&days=7')).status, 200);
+  } finally { await fixture.close(); }
+});
+
 const pngData = async (width: number, height: number) => `data:image/png;base64,${(await createRequire(new URL('../server/package.json', import.meta.url))('sharp')({ create: { width, height, channels: 4, background: '#33aa77' } }).png().toBuffer()).toString('base64')}`;
 
 test('a T3 project in a git repo becomes a Bot in place, keeps git status clean, and turns back without losing anything', { timeout: 60000 }, async () => {
@@ -1061,9 +1133,17 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     const repo = path.join(fixture.root, ADOPT_REPO);
     const gitEnv = { PATH: process.env.PATH, HOME: path.join(fixture.root, 'home'), GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: path.join(fixture.root, 'home', '.config') };
     const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: gitEnv });
-    const status = () => git('status', '--porcelain', '--untracked-files=all');
+    // The gateway also rewrites its files in the background, each through a temp file beside it that lives for milliseconds
+    // (writeAtomic in fs-safe.mts). Give one a moment to go; one that stays still fails.
+    const status = async () => {
+      for (let tries = 0; ; tries++) {
+        const now = git('status', '--porcelain', '--untracked-files=all');
+        if (tries === 20 || !/^(\?\? \S*\.\d+\.[0-9a-f]{12}\.tmp\n)+$/.test(now)) return now;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
     const read = (file: string) => readFile(path.join(repo, file), 'utf8');
-    const before = { status: status(), head: git('rev-parse', 'HEAD'), exclude: await read('.git/info/exclude'), claude: await read('CLAUDE.md'), agents: await read('AGENTS.md'), gitignore: await read('.gitignore') };
+    const before = { status: await status(), head: git('rev-parse', 'HEAD'), exclude: await read('.git/info/exclude'), claude: await read('CLAUDE.md'), agents: await read('AGENTS.md'), gitignore: await read('.gitignore') };
     assert.equal(before.status, '');
 
     const listed = await fixture.request('/api/adoptable-projects');
@@ -1073,7 +1153,7 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     const worktree = await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: 'thread-app-wt', name: 'App Keeper' });
     assert.equal(worktree.status, 400, 'a thread in another worktree would never read the Bot\'s files');
     assert.match(worktree.body.error, /separate worktree/);
-    assert.equal(status(), '', 'a refused adoption leaves nothing behind');
+    assert.equal(await status(), '', 'a refused adoption leaves nothing behind');
     const adopted = await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: 'thread-app-1', name: 'App Keeper', shape: 'sphere', color: 'teal' });
     assert.equal(adopted.status, 200, JSON.stringify(adopted.body));
     assert.equal(adopted.body.slug, 'app-keeper');
@@ -1101,7 +1181,7 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.equal(await read('CLAUDE.md'), before.claude);
     assert.equal(await read('AGENTS.md'), before.agents);
     assert.equal(await read('.gitignore'), before.gitignore);
-    assert.equal(status(), '', 'git status stays clean');
+    assert.equal(await status(), '', 'git status stays clean');
     assert.equal(git('rev-parse', 'HEAD'), before.head);
     const registry = JSON.parse(await readFile(path.join(fixture.root, 'bots', '.botapp', 'adopted.json'), 'utf8'));
     assert.deepEqual(registry.bots.map((b: Json) => [b.slug, b.path, b.environmentId, b.projectId]), [['app-keeper', repo, 'local', 'project-app']]);
@@ -1114,7 +1194,8 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.match(memory.body.bot.text, /App Keeper memory/);
     const saved = await fixture.request('/api/memory', 'PUT', { slug: 'app-keeper', scope: 'bot', text: '# App Keeper memory\n\n- The sample app ships on Fridays.\n', expectedRevision: memory.body.bot.revision });
     assert.equal(saved.status, 200);
-    for (let i = 0; i < 50 && !(await read('CLAUDE.local.md')).includes('ships on Fridays'); i++) await new Promise((r) => setTimeout(r, 200));
+    const hasMemory = async (file: string) => (await read(file).catch(() => '')).includes('ships on Fridays');
+    for (let i = 0; i < 50 && !((await hasMemory('CLAUDE.local.md')) && (await hasMemory('AGENTS.override.md'))); i++) await new Promise((r) => setTimeout(r, 200));
     assert.match(await read('CLAUDE.local.md'), /ships on Fridays/, 'memory reaches the instructions');
     assert.match(await read('AGENTS.override.md'), /ships on Fridays/);
     // Standing instructions: kept in .bot/, copied into both managed blocks right away, repo untouched.
@@ -1130,10 +1211,10 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     }
     assert.equal((await fixture.request('/api/instructions', 'PUT', { slug: 'app-keeper', text: 'stale', expectedRevision: instructions.body.revision })).status, 409);
     assert.equal(await read('AGENTS.md'), before.agents);
-    assert.equal(status(), '', 'git status stays clean');
+    assert.equal(await status(), '', 'git status stays clean');
     const t3projects = (await fixture.request('/t3/api/projects')).body.projects;
     assert.equal(t3projects.find((p: Json) => p.id === 'project-app').title, 'Sample App');
-    assert.equal(status(), '');
+    assert.equal(await status(), '');
     assert.deepEqual((await fixture.request('/api/adoptable-projects')).body.projects, []);
     assert.equal((await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', name: 'Again' })).status, 409);
     assert.equal((await fixture.request('/api/bots/app-keeper', 'DELETE')).status, 409, 'deleting never trashes the project');
@@ -1144,7 +1225,7 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.ok(!released.body.bots.some((b: Json) => b.slug === 'app-keeper'));
     for (const gone of ['.bot', 'CLAUDE.local.md', 'AGENTS.override.md', '.mcp.json', '.claude', '.codex', '.pi']) assert.equal(existsSync(path.join(repo, gone)), false, gone);
     assert.equal(await read('.git/info/exclude'), before.exclude);
-    assert.equal(status(), '');
+    assert.equal(await status(), '');
     assert.equal(git('rev-parse', 'HEAD'), before.head);
     assert.equal(await read('CLAUDE.md'), before.claude);
     assert.equal(await read('AGENTS.md'), before.agents);
@@ -1162,7 +1243,7 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     const still = await pngData(256, 256);
     for (const body of [{ avatarImage: still, avatarPetdex: await pngData(768, 96) }, { avatarPetdex: await pngData(768, 672) }]) {
       assert.equal((await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: null, name: 'App Keeper', ...body })).status, 400);
-      assert.equal(status(), '', 'a refused pet leaves nothing behind');
+      assert.equal(await status(), '', 'a refused pet leaves nothing behind');
     }
     const fresh = await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: null, name: 'App Keeper', shape: 'sphere', color: 'teal', avatarImage: still, avatarPetdex: await pngData(768, 672) });
     assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
@@ -1171,9 +1252,9 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.equal(petSheet.status, 200); assert.equal(petSheet.headers.get('content-type'), 'image/png');
     assert.equal((await fixture.request('/api/bots')).body.bots.find((b: Json) => b.slug === fresh.body.slug).avatarPetdex, fresh.body.avatarPetdex, 'and it is still there after a reload');
     assert.ok(fresh.body.mainThreadId && !['thread-app-1', 'thread-app-2'].includes(fresh.body.mainThreadId), 'a new main thread');
-    assert.equal(status(), '');
+    assert.equal(await status(), '');
     assert.equal((await fixture.request(`/api/bots/${fresh.body.slug}/release`, 'POST', {})).status, 200);
-    assert.equal(status(), '');
+    assert.equal(await status(), '');
     assert.equal(await read('.git/info/exclude'), before.exclude);
   } finally { await fixture.close(); }
 });
@@ -1277,7 +1358,8 @@ test('a helper Bot written by another Bot gets its standing instructions before 
       await new Promise((r) => setTimeout(r, 200));
       agents = await readFile(path.join(dir, 'AGENTS.md'), 'utf8').catch(() => '');
     }
-    assert.match(agents, /<!-- bot:managed:end -->\n\n## What this Bot does\n- Keep the docs true\.\n$/);
+    // Standing instructions go above the managed block, so a harness that cuts a long file keeps them.
+    assert.match(agents, /^## What this Bot does\n- Keep the docs true\.\n\n<!-- bot:managed:start -->\n/);
     let meta: Json = {};
     for (let i = 0; i < 50; i++) {
       meta = JSON.parse(await readFile(path.join(dir, '.bot', 'bot.json'), 'utf8'));
@@ -1579,4 +1661,35 @@ test('a Petdex avatar survives saving and reloading, and clearing removes it and
     const cleared = (await fixture.request('/api/bots')).body.bots.find((b: Json) => b.slug === bot);
     assert.deepEqual([cleared.avatarImage, cleared.avatarPetdex], [null, null]);
   } finally { await fixture.close(); }
+});
+
+test('topics scenario: Alpha lists its own conversations and nothing else from its project, with the gateway telling routine runs apart', { timeout: 30000 }, async () => {
+  const fixture = await createFixture({ scenario: 'topics' });
+  const rpc = new T3Client({ baseUrl: fixture.url + '/t3', token: 'fixture-only' });
+  try {
+    await bounded(rpc.connect());
+    const first = (tag: string) => bounded(new Promise<Json>((resolve) => { const handle = rpc.stream(tag, {}, (value) => { handle.cancel(); resolve(value); }); }));
+    const { threads } = (await first('orchestration.subscribeShell')).snapshot;
+    const { tasks } = await first('scheduledTasks.subscribe');
+    const alpha = (await fixture.request('/api/bots')).body.bots.find((bot: Json) => bot.slug === 'alpha');
+    const requireWeb = createRequire(new URL('../web/package.json', import.meta.url));
+    const { build } = await import(pathToFileURL(requireWeb.resolve('vite')).href);
+    const bundle = await build({ configFile: false, logLevel: 'silent', build: { ssr: fileURLToPath(new URL('../web/src/lib/topics.ts', import.meta.url)), write: false }, ssr: { noExternal: true } });
+    const { botTopics } = await import(`data:text/javascript;base64,${Buffer.from(bundle.output.find((output: Json) => output.type === 'chunk' && output.isEntry).code).toString('base64')}`);
+    const shells = Object.fromEntries(threads.map((thread: Json) => [thread.id, thread]));
+    const list = (origins: Record<string, boolean | null>) => botTopics(alpha, { threads: shells, tasks, rooms: {}, origins });
+    const { unchecked } = list({});
+    assert.deepEqual(unchecked.toSorted(), ['not-routine-replied', 'topic-brief'], 'named like the routine and written by the user: the gateway decides');
+    const previews = (await (await fetch(fixture.url + '/api/thread-previews', { method: 'POST', headers: { 'content-type': 'application/json', origin: fixture.url },
+      body: JSON.stringify({ stamps: Object.fromEntries(unchecked.map((id: string) => [id, 'a'])) }) })).json()).previews;
+    assert.ok(previews['not-routine-replied'].routineOrigin, 'a routine started it, though the user replied');
+    assert.equal(previews['topic-brief'].routineOrigin, undefined, 'the user started it');
+    const { topics } = list(Object.fromEntries(unchecked.map((id: string) => [id, !!previews[id]?.routineOrigin])));
+    assert.deepEqual(topics.map((topic: Json) => topic.thread.title), [...TOPIC_TITLES.open, ...TOPIC_TITLES.closed]);
+    assert.deepEqual(topics.filter((topic: Json) => topic.closed).map((topic: Json) => topic.thread.title), TOPIC_TITLES.closed);
+    const beta = (await fixture.request('/api/bots')).body.bots.find((bot: Json) => bot.slug === 'beta');
+    assert.deepEqual(botTopics(beta, { threads: shells, tasks, rooms: {}, origins: {} }).topics, [], 'Beta has none');
+  } finally { rpc.close(); await fixture.close(); }
+});
+
 });

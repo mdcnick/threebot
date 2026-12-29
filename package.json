@@ -1,6 +1,6 @@
 {
   "name": "threebot",
-  "version": "0.1.55",
+  "version": "0.1.68",
   "private": true,
   "description": "Open-source, self-hosted personal AI agents app built on T3 Code. Think Grok Bot, on your own machine and AI subscriptions.",
   "license": "MIT",

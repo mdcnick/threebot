@@ -10,6 +10,7 @@ export type MemberView = {
   shape: string;
   avatarImage: string | null;
   avatarPetdex?: string | null;
+  avatarAnimation?: string | null;
   threadId: string | null;
   status: "pending" | "ready" | "unavailable";
   model: unknown;
@@ -79,6 +80,8 @@ export type RoomSummary = {
   lastText: string;
   queued: number;
   running: boolean;
+  /** T3 threads owned by the room (current and former members); missing from older gateways and kept lists. */
+  threadIds?: string[];
 };
 
 export type RoomView = {

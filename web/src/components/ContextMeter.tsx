@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { Eraser, Shrink } from "lucide-react";
-import { formatTokens } from "../lib/usageApi";
+import { formatTokens } from "../../../shared/usage.mts";
 import { Pill, Spinner } from "./ui";
 import { useT, type TranslateFn } from "../i18n";
 

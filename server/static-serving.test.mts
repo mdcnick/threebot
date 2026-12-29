@@ -24,7 +24,10 @@ async function startGateway(t3Url = "http://127.0.0.1:1") {
     await writeFile(path.join(root, "dist/assets/logo.png"), png);
     await writeFile(path.join(root, "dist/media/clip.mp4"), mp4);
     await writeFile(path.join(root, "dist/media/clip.vtt"), "WEBVTT\n");
-  }, { T3_URL: t3Url });
+  }, {
+    T3_URL: t3Url,
+    TAILNET_PROXY_UID: process.platform === "linux" && typeof process.getuid === "function" ? String(process.getuid()) : "any",
+  });
   return { ...gateway, bundle, tiny, png, mp4 };
 }
 
@@ -161,7 +164,7 @@ describe("static responses are compressed for clients that ask", () => {
 
 describe("Bot lists are compressed and revalidate with an ETag", () => {
   let gateway: Awaited<ReturnType<typeof startGateway>>;
-  const me = { "tailscale-user-login": "me@example.com" };
+  const me = { "tailscale-user-login": "me@example.com", "x-forwarded-for": "100.64.0.2" };
   const writeBot = async (slug: string, meta: Record<string, unknown>) => {
     await mkdir(path.join(gateway.root, "bots", slug, ".bot"), { recursive: true });
     await writeFile(path.join(gateway.root, "bots", slug, ".bot", "bot.json"), JSON.stringify({ createdAt: `2026-01-01T00:00:${slug.slice(-2)}Z`, brief: "A generic helper. ".repeat(20), ...meta }));
@@ -217,7 +220,7 @@ describe("chat data from T3 is compressed on its way to the browser", () => {
     const events = req.url!.endsWith("/events");
     res.writeHead(200, { "content-type": events ? "text/event-stream" : "application/json", vary: "Origin" }).end(history);
   });
-  const me = { "tailscale-user-login": "me@example.com" };
+  const me = { "tailscale-user-login": "me@example.com", "x-forwarded-for": "100.64.0.2" };
   let gateway: Awaited<ReturnType<typeof startGateway>>;
   before(async () => {
     new WebSocketServer({ server: t3 }).on("connection", (client) => client.on("message", () => client.send(history)));
@@ -244,10 +247,13 @@ describe("chat data from T3 is compressed on its way to the browser", () => {
 
   test("a chat opens over a compressed WebSocket", async () => {
     const client = new WebSocket(`ws://127.0.0.1:${gateway.tailnet}/t3/ws`, { headers: me });
-    await once(client, "open");
+    // A socket that closes early fails here with its code, instead of leaving the test to wait for a message until it times out.
+    const closed = once(client, "close").then(([code]) => { throw new Error(`the chat socket closed (${code}) before its message arrived`); });
+    closed.catch(() => {});
+    await Promise.race([once(client, "open"), closed]);
     const socket = (client as unknown as { _socket: net.Socket })._socket, start = socket.bytesRead;
     client.send("open");
-    const [data] = await once(client, "message");
+    const [data] = await Promise.race([once(client, "message"), closed]);
     assert.equal(String(data), history);
     assert.ok(socket.bytesRead - start < history.length / 7);
     client.close();

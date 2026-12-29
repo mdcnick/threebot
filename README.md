@@ -10,6 +10,7 @@
   <a href="https://threebot.dev/catalog/">Catalog</a> ·
   <a href="https://threebot.dev/llms.txt">llms.txt</a> ·
   <a href="https://threebot.dev/roadmap/">Roadmap</a> ·
+  <a href="https://threebot.dev/stats/">Live Stats</a> ·
   <a href="https://t3.codes">T3 Code</a>
 </p>
 
@@ -18,6 +19,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-00C972?style=flat-square" alt="MIT License" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-%3E%3D22.18-5FA04E?style=flat-square" alt="Node.js 22.18+" /></a>
   <a href="https://threebot.dev/catalog/"><img src="https://img.shields.io/badge/catalog-MCP%20%26%20Templates-3b82f6?style=flat-square" alt="Threebot Catalog" /></a>
+  <a href="https://threebot.dev/stats/"><img src="https://img.shields.io/badge/open%20telemetry-live%20stats-52cdd2?style=flat-square" alt="Open telemetry: live stats" /></a>
 </p>
 
 ![The ball looking over the Threebot desktop app](docs/assets/hero.webp)
@@ -62,7 +64,7 @@ irm https://threebot.dev/install.ps1 | iex
 
 - **Already run T3 Desktop or `t3 serve`?** Pass `threebot up --no-start-t3` so Threebot leaves your T3 service untouched (`--no-install-t3` also skips downloading T3 Code).
 - **VPS / container without systemd?** `threebot up` automatically falls back to a detached `t3 serve --no-browser`, prints an SSH tunnel command, and gives copy-paste terminal sign-in commands for headless servers.
-- **Stable & Nightly channels:** Switch between **Stable** and opt-in **Nightly** daily builds in **Settings → Updates** or with `threebot update --channel nightly|stable`. Every update verifies SHA-256 sums and automatically rolls back if the new build fails to start.
+- **Stable & Nightly channels:** Since Dec 14, 2026, Stable releases ship at most once a day; opt-in **Nightly** builds are published every 4 hours from `main` when new commits land. Switch in **Settings → Updates** or with `threebot update --channel nightly|stable`. New releases are GitHub Immutable Releases, and every update verifies SHA-256 sums (Windows `.exe` included). An update that fails to start rolls back automatically on macOS, Linux and Windows, including the Windows desktop app (`Threebot-Setup`), which keeps the previous version until the new one answers.
 - **Phone & remote access:** Open **Settings → Remote access** for one-click **Tailscale** (`https://…ts.net`), **Cloudflare Tunnel** (`trycloudflare.com` with password protection), or **Cloudflare Access** with Google sign-in ([guide](docs/cloudflare-access.md)). Start with [Use T3 Code from your phone](docs/phone-access.md), then the dedicated [iOS](docs/mobile-ios.md) and [Android](docs/mobile-android.md) guides.
 - **Privacy & telemetry:** Localhost (`127.0.0.1:3780`) by default with zero cloud accounts. Optional anonymous usage stats are off by default and previewed verbatim before sending ([PRIVACY.md](PRIVACY.md)).
 
@@ -80,10 +82,19 @@ npm start
 
 If T3 Code isn't on port 3773, set `T3_URL` in `.env`. A checkout updates with `git pull && npm run setup`.
 
+## Guides & comparisons
+
+- [Threebot vs OpenClaw](https://threebot.dev/vs/openclaw/): both are open-source and self-hosted; every Threebot Bot is a real T3 Code thread.
+- [Use your existing Claude, Codex & Gemini subscriptions](https://threebot.dev/docs/existing-subscriptions/): no API keys, no per-token bill, $0 markup.
+- [Route Bots across Claude, Codex, Gemini and local models](https://threebot.dev/docs/multi-provider-fallback/): a model per Bot, fallback chains for rate limits, cache-friendly prompts.
+- [Run AI routines 24/7 on a Mac mini, home server or TrueNAS](https://threebot.dev/docs/home-server-routines/): always-on service, zero-token gate scripts, phone alerts.
+- [Sign in with Google through Cloudflare Access](https://threebot.dev/docs/cloudflare-access/): your own domain, Google sign-in, free for up to 50 people.
+
 ## Find your way around
 
 - **Create** starts a Bot, room or routine. You can also browse templates here. A new routine opens a draft for you to finish and send.
 - **Work** shows how many requests need you. Open it for Bot Map and, when enabled, Projects.
+- **Projects** (Settings → Labs) sits right under Work in the sidebar, or next to Apps at the bottom of the phone home screen, with the count of open to-dos.
 - **Select the conversation title** for Details and Library. Open **More** there for Instructions, Computer and Memory. Sharing and opening the computer directly are in **Conversation actions**.
 - **The microphone** dictates a message. Open **+** with an empty composer to start a voice chat.
 - **Search** with Ctrl+K or Cmd+K to jump to an action. In Settings, search across every category, including closed groups.
@@ -96,8 +107,8 @@ If T3 Code isn't on port 3773, set `T3_URL` in `.env`. A checkout updates with `
 | **Install** | One command or a Windows `.exe`; Node & T3 Code set up for you, then a 1–3 step first run | Sign up for xAI's hosted service | Its own installer & onboarding |
 | **Models & pricing** | Bring any T3 Code provider (Claude, Codex, Gemini/Antigravity, Cursor, Grok Build, OpenCode, Muse Code, Pi, fx, Hermes/ACP, Ollama); **$0 markup** | Tied to xAI's hosted offering and billing | Bring your own API keys, supported sign-ins, or local models |
 | **Underlying runtime** | Built directly on [T3 Code](https://t3.codes) — every Bot is a real T3 thread you can inspect or take over anytime | Proprietary hosted backend | Standalone agent runtime |
-| **Visualizations & usage** | Live interactive `html_render` with active-theme bridge, zoom/PNG/HTML export, Mermaid/Table PNG, Image Annotator & weekly Usage Dashboard | Built-in weekly usage card & hosted previews | Basic chat rendering |
-| **Apps, skills & import** | One **Settings → Apps**, public [threebot.dev/catalog](https://threebot.dev/catalog/) (18 brand-logo connectors + Bot templates, community submissions), canonical `.bot/skills/` synced to Claude/Codex/Antigravity/Pi, plus OpenClaw, Hermes & agent-session importers | Vendor-curated templates & connectors | Local skill & config files |
+| **Visualizations & usage** | Live interactive `html_render` with active-theme bridge, zoom/PNG/HTML export, Mermaid/Table PNG, Image Annotator & a 7- or 30-day Usage Dashboard | Built-in weekly usage card & hosted previews | Basic chat rendering |
+| **Apps, skills & import** | One **Settings → Apps**, public [threebot.dev/catalog](https://threebot.dev/catalog/) (18 brand-logo connectors + Bot templates, community submissions), canonical `.bot/skills/` synced to Claude/Codex/Antigravity/Pi with per-Bot switches, plus OpenClaw, Hermes & agent-session importers for the Bots you pick | Vendor-curated templates & connectors | Local skill & config files |
 | **Themes & localization** | T3-parity theme engine: Open VSX browser, VS Code JSONC + Shiki import, 100 KB sanitized CSS, per-Bot tint, **8 built-in languages** | Fixed vendor UI | Basic theming |
 | **Security & memory** | Strict CSP HTML/widget sandboxes, streaming secret masking, owner-locked memory (`<!-- yours -->`) & external-taint review queue | Vendor-managed | Local workspace files |
 | **License** | MIT open source | Closed source | MIT open source |
@@ -133,6 +144,12 @@ The Windows installer and portable ZIP now include the offline guides. Both down
 Tap a Bot’s activity to see its recent steps. Use **Send to…** to review a message before passing it to another Bot, email or SMS. [Gateway delivery](docs/self-hosting.md#optional-gateway-delivery-for-reviewed-drafts) is optional. Model pickers now show which account you’re using and its remaining quota when available.
 
 Try the [Android](docs/mobile-android.md) and [iPhone](docs/mobile-ios.md) companions in beta. Keep the installed web app for push notifications.
+
+Earlier, [v0.1.52](release-notes/v0.1.52.md) and [v0.1.53](release-notes/v0.1.53.md) let imports bring over only the Bots you choose and show where each skill comes from, with per-Bot switches for managed copies. Every release is on the [roadmap](https://threebot.dev/roadmap/).
+
+**On Nightly now, next in Stable**
+
+When a Bot's model runs out of usage, is rate limited or its provider is down, its turn or routine run moves to your backup model (or the routine's fallback chain) and the chat shows the switch (#368). [External memory](docs/external-memory.md) can keep each finished turn in a memory service you run, off by default and previewed per Bot (#343). Imports let you pick each Bot's skills and memory files before anything is copied (#363).
 
 **New in v0.1.42–v0.1.43**
 

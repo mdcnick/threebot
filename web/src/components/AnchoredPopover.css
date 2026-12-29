@@ -1,0 +1,3 @@
+.anchored-popover { position: fixed; z-index: 60; display: flex; max-height: min(420px, calc(100dvh - 16px)); flex-direction: column; gap: 4px; overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-elevated); padding: 6px; box-shadow: var(--shadow-pop); }
+.anchored-popover-title { flex-shrink: 0; margin: 0; padding: 4px 10px 2px; font-size: 12px; font-weight: 500; color: var(--fg-muted); }
+.anchored-popover [data-popover-scroll] { min-height: 0; flex: 1 1 auto; overflow-y: auto; }

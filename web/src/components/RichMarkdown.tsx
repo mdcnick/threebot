@@ -14,12 +14,12 @@ import {
   type ReactNode,
 } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math-extended";
+import { remarkGfm, remarkMath } from "../lib/remarkSyntax";
 import type Katex from "katex";
 import { remarkBotLinks } from "../lib/remarkBotLinks";
 import { remarkProse } from "../lib/remarkProse";
 import { parseThreadLink } from "../lib/botMessages";
+import { SafeMarkdownLink } from "./SafeMarkdownLink";
 import {
   hasUnclosedCodeFence,
   INCOMPLETE_IMAGE_URL,
@@ -30,9 +30,12 @@ import {
 import { Check, ImageDown, LoaderCircle } from "lucide-react";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 import { LazyMermaidDiagram } from "./LazyMermaidDiagram";
-import { CodeBlockPreview, isPreviewableCodeLanguage } from "./CodeBlockPreview";
+import { isPreviewableCodeLanguage } from "../lib/previewableCodeLanguage";
+import { optionalView } from "./optionalView";
 import { LazyHtmlRenderDialog } from "./LazyHtmlRenderDialog";
-import { copyTableAsPng } from "../lib/tablePngExport";
+
+// Code block live previews (HTML/SVG/Markdown) load only when a message contains a previewable fence.
+const CodeBlockPreview = optionalView(() => import("./CodeBlockPreview").then((module) => module.CodeBlockPreview));
 
 export type RichMarkdownProps = {
   children: string;
@@ -50,7 +53,8 @@ export type RichMarkdownProps = {
 const EMPTY_BOTS: { slug: string; name: string }[] = [];
 const StreamingMermaidContext = createContext(false);
 
-const DEFAULT_URL_TRANSFORM: NonNullable<Options["urlTransform"]> = (url) =>
+/** The links a message keeps by default: thread and Bot links, then react-markdown's safe URLs. */
+export const DEFAULT_URL_TRANSFORM: NonNullable<Options["urlTransform"]> = (url) =>
   parseThreadLink(url) || url.startsWith("bot:") ? url : defaultUrlTransform(url);
 
 function literalCode(node: ExtraProps["node"]) {
@@ -128,6 +132,8 @@ function PreviewableCodeBlock({
   return (
     <>
       <CodeBlockPreview
+        loading={children}
+        failed={children}
         language={language}
         source={source}
         onExpand={({ html, title }) => setExpanded({ html, title })}
@@ -205,6 +211,7 @@ function RichTable({ children, node: _node, sortable = true, ...props }: Compone
     }
     setPngState("copying");
     try {
+      const { copyTableAsPng } = await import("../lib/tablePngExport");
       await copyTableAsPng(tableEl);
       setPngState("copied");
       pngResetTimer.current = window.setTimeout(() => {
@@ -439,11 +446,7 @@ export function RichMarkdown({
           ? <Anchor {...rest} href={href}>{linkChildren}</Anchor>
           : <Anchor {...rest} node={node} href={href}>{linkChildren}</Anchor>;
       }
-      return (
-        <a {...rest} href={href}>
-          {linkChildren}
-        </a>
-      );
+      return <SafeMarkdownLink href={href}>{linkChildren}</SafeMarkdownLink>;
     };
   }, [stableComponents?.a]);
 

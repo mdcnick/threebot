@@ -1,6 +1,10 @@
 import AppKit
 import UserNotifications
 import WebKit
+#if SWIFT_PACKAGE
+import ThreebotCore
+import ThreebotMacCore
+#endif
 
 /// An IPv6 host without URL brackets, so `[::1]` and `::1` compare equal.
 func unbracketed(_ host: String) -> String {
@@ -56,9 +60,12 @@ private let notificationScript = """
       this.onclick = this.onclose = this.onerror = this.onshow = null;
       this.id = page + "-" + (++next);
       if (permission !== "granted") { setTimeout(() => this.dispatchEvent(new Event("error"))); return; }
+      // Keep any earlier same-tag entry until native promotes or cancels the replacement, so
+      // clicking the visible earlier notice still fires onclick and cancelled pending ids are dropped.
       shown.set(this.id, this);
       const url = typeof this.data?.url === "string" ? this.data.url : "";
-      bridge.postMessage({ action: "show", id: this.id, title: this.title, body: this.body, tag: this.tag, url });
+      const icon = typeof options.icon === "string" ? options.icon : "";
+      bridge.postMessage({ action: "show", id: this.id, title: this.title, body: this.body, tag: this.tag, url, icon });
     }
     static get permission() { return permission; }
     static async requestPermission(callback) {
@@ -90,10 +97,15 @@ private let notificationScript = """
     // false: the app opens the notification's URL itself, as the service worker would.
     clicked(id) {
       const notification = shown.get(id);
-      if (!notification || notification.fromWorker) return false;
+      if (!notification) return false;
       shown.delete(id);
+      if (notification.fromWorker) return false;
       notification.dispatchEvent(new Event("click"));
       return true;
+    },
+    drop(ids) {
+      if (!Array.isArray(ids)) return;
+      for (const id of ids) shown.delete(id);
     },
     setPermission(value) { permission = value; },
   };
@@ -103,28 +115,63 @@ private let notificationScript = """
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate,
     WKScriptMessageHandlerWithReply, UNUserNotificationCenterDelegate, NSWindowDelegate {
-    private let gateway = gatewayURL()
+    var gateway = gatewayURL()
+    var gatewayReady = false
+    var pendingNotificationClick: (id: String, path: String, originHash: String?)?
+    let host = LocalHost()
+    var remote: GatewayOrigin?
+    var statusItem: NSStatusItem?
+    /// The status item's menu, opened by a right click; a left click opens quick compose.
+    var statusMenu: NSMenu?
+    var quickCompose: QuickComposeController?
+    /// The Bots waiting for the person, and how many of them the menu bar icon says.
+    var unread = QuickComposeUnread()
+    var shownUnread = 0
+    var unreadDelay: Task<Void, Never>?
+    var pageObservations: [NSKeyValueObservation] = []
+    let hotKey = GlobalHotKey()
+    /// The shortcut macOS accepted, nil when it is off or was refused.
+    var activeShortcut: QuickComposeHotKey?
+    /// Stop Hosting on This Mac ended the local gateway; nothing may be sent to it until a launch.
+    var hostingStopped = false
+    var busy = false
+    var signingIn = false
+
+    func applicationWillTerminate(_ notification: Notification) {
+        endMenuBarWork()
+        host.stop()
+    }
     private var notificationPermission = "default"
-    // Page notification id -> macOS request identifier. A reused tag replaces the earlier entry.
-    private var notificationRequests: [String: String] = [:]
-    private var window: NSWindow!
-    private var webView: WKWebView!
-    private var popupViews: [ObjectIdentifier: WKWebView] = [:]
-    private var documentWindows: [NSWindow] = []
+    // Set once macOS has answered for notifications; until then the page keeps WebKit's own Notification.
+    private var notificationScriptEnabled = false
+    // Which page notice owns each macOS request while avatars load; a reused tag replaces the earlier one.
+    var notificationTracker = NotificationTracker()
+    // Avatar loads by page notification id, with the generation and a text-only flush fallback.
+    var avatarLoads: [String: (generation: UInt64, task: Task<Void, Never>, flushTextOnly: @MainActor () -> Void)] = [:]
+    let notificationAvatars = NotificationAvatars()
+    var window: NSWindow!
+    var webView: MainWebView!
+    var popupViews: [ObjectIdentifier: WKWebView] = [:]
+    var documentWindows: [NSWindow] = []
     private var downloads: [ObjectIdentifier: WKDownload] = [:]
     private var downloadDestinations: [ObjectIdentifier: (temporary: URL, chosen: URL)] = [:]
     private var userNavigation = false
+    /// Whether the main page's latest load is the same page again or a new one.
+    var mainLoad = QuickComposeMainLoad()
     private var showingLoadError = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         createMenus()
+        installStatusItem()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         // The Connect Apps popup must start from a user gesture.
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        webView = MainWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        webView.enableWindowDrag()
+        installUserScripts()
 
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
@@ -139,24 +186,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.contentMinSize = NSSize(width: 360, height: 480)
         window.collectionBehavior = [.fullScreenPrimary]
         window.isReleasedWhenClosed = false
-        window.contentView = webView
+        show(webView)
         if !window.setFrameUsingName("ThreebotMainWindow") {
             window.center()
         }
         window.setFrameAutosaveName("ThreebotMainWindow")
+        watchPageForMenuBar()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         // UserNotifications needs an app bundle; a bare `swift run` binary loads without it.
         guard Bundle.main.bundleIdentifier != nil else {
-            webView.load(URLRequest(url: gateway))
+            Task { await startup() }
             return
         }
         UNUserNotificationCenter.current().delegate = self
+        notificationAvatars.removeStaleAttachments()
         webView.configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "threebotNotifications")
         Task {
             await refreshNotificationPermission()
-            webView.load(URLRequest(url: gateway))
+            await startup()
         }
+    }
+
+    /// Shows one view in the main window.
+    func show(_ view: NSView) {
+        WindowContent.show(view, in: window)
+        if view === webView { window.makeFirstResponder(view) }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -179,14 +234,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func applyNotificationPermission(_ permission: String) {
-        let controller = webView.configuration.userContentController
-        if permission != notificationPermission || controller.userScripts.isEmpty {
+        if permission != notificationPermission || !notificationScriptEnabled {
             notificationPermission = permission
-            controller.removeAllUserScripts()
-            let source = notificationScript.replacingOccurrences(of: "__PERMISSION__", with: permission)
-            controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            notificationScriptEnabled = true
+            installUserScripts()
         }
         webView.evaluateJavaScript("window.__threebotNotifications?.setPermission(\"\(permission)\")")
+    }
+
+    /// Replaces every page script at once, so a notification permission change or a server switch
+    /// never drops the desktop flag. Also runs for a bare `swift run` binary, which has no notifications.
+    func installUserScripts() {
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        controller.addUserScript(webView.windowDragScript(gateway: gateway))
+        controller.addUserScript(WKUserScript(source: DesktopShell.flagScript(gateway: gateway), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        guard notificationScriptEnabled else { return }
+        let source = notificationScript.replacingOccurrences(of: "__PERMISSION__", with: notificationPermission)
+        controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
@@ -194,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard message.frameInfo.isMainFrame, message.webView === webView,
               origin.protocol == gateway.scheme, unbracketed(origin.host) == unbracketed(gateway.host ?? ""),
               // WebKit reports the scheme's default port as 0.
-              (origin.port == 0 ? 80 : origin.port) == (gateway.port ?? 80),
+              (origin.port == 0 ? (origin.protocol == "https" ? 443 : 80) : origin.port) == (gateway.port ?? (gateway.scheme == "https" ? 443 : 80)),
               let body = message.body as? [String: Any], let action = body["action"] as? String else {
             replyHandler(nil, "Not allowed")
             return
@@ -212,25 +277,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 replyHandler(nil, "Missing notification")
                 return
             }
+            let url = body["url"] as? String ?? ""
+            let tag = body["tag"] as? String ?? ""
+            let route = NotificationParity.route(fromURL: url)
+            let display = NotificationParity.splitTitle(title, isRoom: route.room != nil)
+            let avatar = NotificationParity.avatarTarget(icon: body["icon"] as? String ?? "", gateway: gateway) { isSameOrigin($0) }
             let content = UNMutableNotificationContent()
-            content.title = title
+            content.title = display.title
+            content.subtitle = display.subtitle
             content.body = body["body"] as? String ?? ""
             content.sound = .default
-            content.userInfo = ["id": id, "url": body["url"] as? String ?? ""]
-            let tag = body["tag"] as? String ?? ""
-            let identifier = tag.isEmpty ? "threebot-\(id)" : "threebot-tag-\(tag)"
-            notificationRequests = notificationRequests.filter { $0.value != identifier }
-            notificationRequests[id] = identifier
-            center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+            content.threadIdentifier = NotificationParity.threadIdentifier(url: url, tag: tag, avatarSlug: avatar?.slug)
+            let originHash = NotificationParity.originHash(for: gateway)
+            var userInfo: [AnyHashable: Any] = ["id": id, "url": url]
+            if let originHash {
+                userInfo["originHash"] = originHash
+            }
+            content.userInfo = userInfo
+            let identifier = NotificationParity.requestIdentifier(id: id, tag: tag, originHash: originHash)
+            let shown = notificationTracker.show(id: id, identifier: identifier)
+            cancelAvatarLoads(shown.cancelled)
+            dropShownNotifications(shown.cancelled)
             replyHandler(nil, nil)
+            menuBarNoticed(tag: tag)
+            showNotification(ticket: shown.ticket, identifier: identifier, content: content, avatar: avatar)
         case "close":
-            if let id = body["id"] as? String, let identifier = notificationRequests.removeValue(forKey: id) {
-                center.removeDeliveredNotifications(withIdentifiers: [identifier])
+            if let id = body["id"] as? String {
+                let closed = notificationTracker.close(id: id)
+                cancelAvatarLoads(closed.cancelled.map { [$0] } ?? [])
+                dropShownNotifications(closed.dropped)
+                if let identifier = closed.remove {
+                    center.removePendingNotificationRequests(withIdentifiers: [identifier])
+                    center.removeDeliveredNotifications(withIdentifiers: [identifier])
+                }
             }
             replyHandler(nil, nil)
         default:
             replyHandler(nil, "Unknown action")
         }
+    }
+
+    /// Adds the notice, with the Bot's avatar when it loads in time. The page has its answer already,
+    /// so a slow avatar never blocks it, and a notice closed or replaced meanwhile is not shown.
+    private func showNotification(ticket: NotificationTracker.Ticket, identifier: String, content: UNMutableNotificationContent, avatar: NotificationParity.AvatarTarget?) {
+        let start = gateway
+        guard let avatar, let avatarURL = NotificationParity.avatarURL(slug: avatar.slug, version: avatar.version, gateway: start),
+              isSameOrigin(avatarURL), let originHash = NotificationParity.originHash(for: avatarURL) else {
+            Task { await deliver(ticket: ticket, identifier: identifier, content: content, png: nil, avatarURL: nil, gateway: start) }
+            return
+        }
+        let avatars = notificationAvatars
+        let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
+        let load = Task { @MainActor [weak self] in
+            // The cookies are read only when the cache can't answer, inside the fetch's deadline.
+            let png = await avatars.png(slug: avatar.slug, version: avatar.version, url: avatarURL, originHash: originHash) { @MainActor in
+                GatewayCookies.header(for: avatarURL, from: await cookieStore.allCookies())
+            }
+            guard let self, !Task.isCancelled else { return }
+            if self.avatarLoads[ticket.id]?.generation == ticket.generation { self.avatarLoads[ticket.id] = nil }
+            await self.deliver(ticket: ticket, identifier: identifier, content: content, png: png, avatarURL: avatarURL, gateway: start)
+        }
+        avatarLoads[ticket.id] = (ticket.generation, load, { [weak self] in
+            guard let self else { return }
+            Task { await self.deliver(ticket: ticket, identifier: identifier, content: content, png: nil, avatarURL: nil, gateway: start) }
+        })
+    }
+
+    /// Hands the notice to macOS if it is still wanted. If macOS refuses it with the avatar, it is
+    /// added once more without it, so an image can never cost the notice.
+    private func deliver(ticket: NotificationTracker.Ticket, identifier: String, content: UNMutableNotificationContent,
+                         png: Data?, avatarURL: URL?, gateway start: URL) async {
+        // Closed, replaced by a newer notice with the same tag, or the server changed meanwhile.
+        guard gateway == start, let started = notificationTracker.beginAdd(ticket) else { return }
+        if let replaced = started.replacedOwner { dropShownNotifications([replaced]) }
+        let center = UNUserNotificationCenter.current()
+        // A server switch while the avatar loaded: that gateway's image stays off this one's notices.
+        let attachment = png.flatMap { data in avatarURL.flatMap { isSameOrigin($0) ? notificationAvatars.attachment(png: data) : nil } }
+        if let attachment { content.attachments = [attachment] }
+        var added = await addNotification(identifier: identifier, content: content, center: center)
+        if !added, let attachment {
+            notificationAvatars.discard(attachment)
+            content.attachments = []
+            if gateway == start, notificationTracker.isOwner(ticket) {
+                added = await addNotification(identifier: identifier, content: content, center: center)
+            }
+        }
+        if !added { dropShownNotifications([ticket.id]) }
+        if let stale = notificationTracker.finishAdd(ticket, identifier: identifier, succeeded: added) {
+            center.removePendingNotificationRequests(withIdentifiers: [stale])
+            center.removeDeliveredNotifications(withIdentifiers: [stale])
+        }
+    }
+
+    private func addNotification(identifier: String, content: UNMutableNotificationContent, center: UNUserNotificationCenter) async -> Bool {
+        do {
+            try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Cancels slow avatar waits on document navigation and delivers remaining eligible pending
+    /// notices text-only so unrelated Bots' alerts are never silently discarded.
+    func flushPendingNotifications() {
+        let pending = Array(avatarLoads.values)
+        avatarLoads.removeAll()
+        for entry in pending {
+            entry.task.cancel()
+            entry.flushTextOnly()
+        }
+    }
+
+    /// Stops avatar loads for notices that were closed, superseded or dropped with a server switch.
+    func cancelAvatarLoads(_ ids: [String]) {
+        for id in ids { avatarLoads.removeValue(forKey: id)?.task.cancel() }
+    }
+
+    /// Removes replaced, cancelled, or failed notice ids from the page's `shown` map.
+    private func dropShownNotifications(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        webView.callAsyncJavaScript("window.__threebotNotifications?.drop(ids)", arguments: ["ids": ids], in: nil, in: .page) { _ in }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
@@ -242,18 +409,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let info = response.notification.request.content.userInfo
         let id = info["id"] as? String ?? ""
         let path = info["url"] as? String ?? ""
-        await MainActor.run { openNotification(id: id, path: path) }
+        let originHash = info["originHash"] as? String
+        await MainActor.run { openNotification(id: id, path: path, originHash: originHash) }
     }
 
-    private func openNotification(id: String, path: String) {
-        notificationRequests.removeValue(forKey: id)
+    private func openNotification(id: String, path: String, originHash: String?) {
         NSApp.activate(ignoringOtherApps: true)
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
+        // Cold launch from a remote notification fires before startup() resolves the saved server;
+        // hold the click until launch() sets the resolved gateway.
+        guard gatewayReady else {
+            pendingNotificationClick = (id: id, path: path, originHash: originHash)
+            return
+        }
+        let startGateway = gateway
+        guard NotificationParity.canOpenNotification(noticeOriginHash: originHash, currentGateway: startGateway, startGateway: startGateway) else { return }
+        // macOS removes the clicked notice itself; cancel any same-tag replacement before asking JS
+        // so it cannot promote to owner during the async round-trip.
+        let cancelled = notificationTracker.clicked(id: id)
+        cancelAvatarLoads(cancelled)
+        dropShownNotifications(cancelled)
         webView.callAsyncJavaScript("return window.__threebotNotifications?.clicked(id) ?? false", arguments: ["id": id], in: nil, in: .page) { [weak self] result in
             guard let self else { return }
             if case .success(let handled) = result, handled as? Bool == true { return }
-            guard !path.isEmpty, let target = URL(string: path, relativeTo: self.gateway)?.absoluteURL,
+            guard NotificationParity.canOpenNotification(noticeOriginHash: originHash, currentGateway: self.gateway, startGateway: startGateway),
+                  !path.isEmpty, let target = URL(string: path, relativeTo: startGateway)?.absoluteURL,
                   self.isSameOrigin(target) else { return }
             self.webView.load(URLRequest(url: target))
         }
@@ -271,6 +452,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Threebot", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        let settings = appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(.separator())
+        addHostMenu(to: appMenu)
         appMenu.addItem(withTitle: "Hide Threebot", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
@@ -321,6 +506,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.windowsMenu = windowMenu
     }
 
+    /// The page answers Cmd+, itself while its shortcuts are on; otherwise the key reaches this menu.
+    /// Either way Settings opens in the Threebot page, never in another site's sign-in page.
+    @objc func openSettings() {
+        NSApp.activate(ignoringOtherApps: true)
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+        guard webView.window === window, let page = webView.url, isSameOrigin(page) else {
+            NSSound.beep()
+            return
+        }
+        Task {
+            let handled = try? await webView.evaluateJavaScript(DesktopShell.openSettingsScript) as? Bool
+            if handled != true { NSSound.beep() }
+        }
+    }
+
     @objc private func reloadPage() {
         if webView.url == nil { webView.load(URLRequest(url: gateway)) }
         else { webView.reload() }
@@ -330,8 +531,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc private func zoomOut() { webView.pageZoom = max(0.5, webView.pageZoom - 0.1) }
     @objc private func actualSize() { webView.pageZoom = 1 }
 
-    private func isSameOrigin(_ url: URL) -> Bool {
-        url.scheme == gateway.scheme && url.host == gateway.host && url.port == gateway.port
+    func isSameOrigin(_ url: URL) -> Bool {
+        remote?.matches(url) ?? (url.scheme == gateway.scheme && url.host == gateway.host && url.port == gateway.port)
     }
 
     private func isLocalBlob(_ url: URL) -> Bool {
@@ -339,7 +540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return isSameOrigin(inner)
     }
 
-    private func disposePopup(_ view: WKWebView) {
+    func disposePopup(_ view: WKWebView) {
         guard popupViews.removeValue(forKey: ObjectIdentifier(view)) != nil else { return }
         view.stopLoading()
         view.navigationDelegate = nil
@@ -352,10 +553,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let topLevel = action.targetFrame?.isMainFrame ?? true
         let clicked = action.navigationType == .linkActivated || action.navigationType == .formSubmitted
         if !popup && topLevel && clicked { userNavigation = true }
+        if view === webView && action.targetFrame?.isMainFrame == true {
+            mainLoad.asked(for: url, again: action.navigationType == .reload || action.navigationType == .backForward,
+                           unprompted: action.navigationType == .other)
+        }
 
         let blankPopup = url.absoluteString == "about:blank" && (popup || action.targetFrame == nil)
         let inlineDocument = !topLevel && ["about:blank", "about:srcdoc"].contains(url.absoluteString)
-        if blankPopup || inlineDocument {
+        if let remote, view === webView, topLevel, WebPolicy(origin: remote).isSignInPage(url) { signingIn = true }
+        if view === webView && signingIn && url.scheme == "https" && !isSameOrigin(url) && action.targetFrame != nil {
+            if action.targetFrame?.isMainFrame == true && !action.shouldPerformDownload { mainPageLeaves(for: url) }
+            decisionHandler(.allow)
+        } else if blankPopup || inlineDocument {
             decisionHandler(.allow)
         } else if isSameOrigin(url) || isLocalBlob(url) {
             // Same-site popup destinations reuse the visible app window.
@@ -370,6 +579,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 }
                 if popup { disposePopup(view) }
             } else {
+                if view === webView && action.targetFrame?.isMainFrame == true && !action.shouldPerformDownload && isSameOrigin(url) {
+                    mainPageLeaves(for: url)
+                }
                 decisionHandler(action.shouldPerformDownload ? .download : .allow)
             }
         } else if topLevel && (popup || clicked || userNavigation) && ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
@@ -380,6 +592,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         } else {
             decisionHandler(.cancel)
             if popup { disposePopup(view) }
+        }
+    }
+
+    /// The main page is allowed to load `url`. Sign out has ended the session by now, so quick compose
+    /// drops the account here: the load itself may stall or fail and never commit.
+    private func mainPageLeaves(for url: URL) {
+        let load = mainLoad.load(of: url, sameOrigin: isSameOrigin(url))
+        if load == .leftAccount {
+            menuBarLeft()
+            quickCompose?.pageLoaded(load)
         }
     }
 
@@ -433,12 +655,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         documentWindows.removeAll { $0 === closing }
     }
 
+    // On reload or navigation (not an in-page route change), flush any remaining pending alerts
+    // text-only so unrelated Bots' notices are preserved without waiting on the old page's loads.
+    func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
+        guard view === webView else { return }
+        flushPendingNotifications()
+        // Again, for what an open quick compose took from the page while this load was on its way, and
+        // for a plain reload, which counts only once it is there.
+        mainLoad.arrived()
+        menuBarPageArrived()
+        quickCompose?.pageLoaded(mainLoad.load(of: view.url, sameOrigin: view.url.map { isSameOrigin($0) } ?? false))
+    }
+
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-        if view === webView { userNavigation = false }
+        guard view === webView else { return }
+        userNavigation = false
+        quickCompose?.pageReady()
     }
 
     func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if response.isForMainFrame, view === webView, let url = response.response.url, isSameOrigin(url) { signingIn = false }
         if response.isForMainFrame, let url = response.response.url,
+           !(view === webView && signingIn && url.scheme == "https"),
            !isSameOrigin(url), !isLocalBlob(url), url.absoluteString != "about:blank" {
             decisionHandler(.cancel)
             if userNavigation && ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
@@ -461,17 +699,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         userNavigation = false
         let failure = error as NSError
         guard !(failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled),
-              !(failure.domain == "WebKitErrorDomain" && failure.code == 102), !showingLoadError else { return }
+              !(failure.domain == "WebKitErrorDomain" && failure.code == 102) else { return }
+        // A load cancelled by the one that takes its place is not among these. A relaunch that failed
+        // confirmed no sign-in, so quick compose drops the account.
+        if let load = mainLoad.failed() {
+            menuBarLeft()
+            quickCompose?.pageLoaded(load)
+        }
+        guard !showingLoadError else { return }
         showingLoadError = true
         let alert = NSAlert()
         alert.messageText = "Threebot could not load"
-        alert.informativeText = "The local Threebot service must be running at \(gateway.absoluteString)."
+        alert.informativeText = "Check the connection to \(gateway.absoluteString)."
         alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Choose Server…")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] result in
             guard let self else { return }
             self.showingLoadError = false
-            if result == .alertFirstButtonReturn { self.webView.load(URLRequest(url: self.gateway)) }
+            if result == .alertFirstButtonReturn { Task { await self.launch(self.remote) } }
+            else if result == .alertSecondButtonReturn { self.chooseServer() }
         }
     }
 

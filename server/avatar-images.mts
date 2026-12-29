@@ -5,7 +5,10 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 
 export const MAX_AVATAR_BYTES = 25 * 1024 * 1024;
-export const AVATAR_BODY_LIMIT = Math.ceil(MAX_AVATAR_BYTES / 3) * 4 + 65536;
+/** The raw animated file may be this large; what is kept is the smaller re-encode below. */
+export const MAX_AVATAR_ANIMATION_BYTES = 10 * 1024 * 1024;
+/** A save carries the still and, on upload, the animation it was cropped from in one body. */
+export const AVATAR_BODY_LIMIT = Math.ceil((MAX_AVATAR_BYTES + MAX_AVATAR_ANIMATION_BYTES) / 3) * 4 + 65536;
 const fail = (message: string, status = 400) => Object.assign(new Error(message), { status });
 const imagePath = /^\/api\/bots\/[a-z0-9][a-z0-9-]{0,62}\/avatar\/([a-f0-9]{64})\.png$/;
 export function avatarImageFile(image: unknown) {
@@ -35,15 +38,20 @@ export async function decodeAvatarImage(value: unknown) {
     return await sharp(bytes, options).rotate().resize(1024, 1024, { fit: 'cover', withoutEnlargement: true }).png().toBuffer();
   } catch { throw fail('That image could not be loaded'); }
 }
-export async function storeAvatarImage({ workspaceRoot, slug }: { workspaceRoot: string; slug: string }, bytes: Buffer) {
+/** The still and the animation share one folder and one hashed name, differing only in extension. */
+export async function storeAvatarMedia({ workspaceRoot, slug }: { workspaceRoot: string; slug: string }, extension: 'png' | 'webp', bytes: Buffer) {
   const revision = createHash('sha256').update(bytes).digest('hex');
-  const file = path.join(workspaceRoot, '.bot/avatar-images', revision + '.png');
+  const file = path.join(workspaceRoot, '.bot/avatar-images', `${revision}.${extension}`);
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, bytes, { flag: 'wx', mode: 0o600 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
-  return `/api/bots/${slug}/avatar/${revision}.png`;
+  return `/api/bots/${slug}/avatar/${revision}.${extension}`;
 }
+export const storeAvatarImage = (bot: { workspaceRoot: string; slug: string }, bytes: Buffer) => storeAvatarMedia(bot, 'png', bytes);
 export async function readAvatarImage(bot: { workspaceRoot: string }, image: unknown) {
-  const relative = avatarImageFile(image);
+  return await readAvatarMedia(bot, avatarImageFile(image));
+}
+/** Reads one stored avatar file by its Bot-relative path. Only PNG and WebP names reach here. */
+export async function readAvatarMedia(bot: { workspaceRoot: string }, relative: string | null) {
   if (!relative) throw fail('not found', 404);
   // Only the Bot's own folder: a symlinked `.bot` or `avatar-images` must not lead anywhere else.
   const root = await realpath(bot.workspaceRoot);

@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { drawingDescription, drawingOf, drawingsOf, drawingPending, type Drawing, type DrawingOption } from "../lib/avatarDrawing";
 import { getDisplayModelName } from "../lib/modelTraits";
 import type { Bot } from "../lib/types";
-import { avatarDrawingModel, discardAvatarDrawing, openDialog, readDrawingOption, startAvatarDrawing, useApp } from "../store";
+import { openDialog, useApp } from "../store";
+import { avatarDrawingModel, discardAvatarDrawing, readDrawingOption, startAvatarDrawing } from "../store/avatarDrawings";
 
 /** The Bot's background drawing as the avatar editor shows it, and what the editor can do with it. */
 export function useAvatarDrawing(bot: Bot) {

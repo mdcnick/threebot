@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { aggregateTurnUsage, bucket, buildPayload, createTelemetry, detectInstallType, envOptOut, SEND_INTERVAL_MS, versionAtLeast, type PayloadInput } from "./telemetry.mts";
+import { aggregateTurnUsage, bucket, buildPayload, createTelemetry, detectInstallType, detectT3Version, envOptOut, SEND_INTERVAL_MS, versionAtLeast, type PayloadInput } from "./telemetry.mts";
 import { validatePing } from "../telemetry/src/schema.ts";
 
 const DAY = SEND_INTERVAL_MS;
@@ -266,4 +266,21 @@ test("turning stats off and on again doesn't allow a second ping the same day", 
     assert.equal(h.sent.length, 2);
     assert.equal(h.windows.at(-1)!.since, h.now() - DAY, "tokens from when stats were turned back on");
   } finally { await h.cleanup(); }
+});
+
+test("detectT3Version falls back from T3's config to its descriptor and the installed CLI", async () => {
+  const asked: string[] = [];
+  const source = (name: string, value: unknown) => () => { asked.push(name); return value; };
+  // A working token: the config answers and nothing else is asked.
+  assert.equal(await detectT3Version([source("config", "0.1.17"), source("descriptor", "0.1.16")]), "0.1.17");
+  assert.deepEqual(asked, ["config"]);
+  // No token, or T3 turned it away: the unauthenticated descriptor still knows the version.
+  asked.length = 0;
+  assert.equal(await detectT3Version([source("config", undefined), async () => { asked.push("descriptor"); return "0.1.17-nightly.20261216.6339"; }]), "0.1.17-nightly.20261216.6339");
+  assert.deepEqual(asked, ["config", "descriptor"]);
+  // T3 Code installed but stopped: `t3 --version` answers; a source that throws is skipped.
+  assert.equal(await detectT3Version([() => null, () => { throw new Error("ECONNREFUSED"); }, async () => "0.1.15"]), "0.1.15");
+  // Free text never passes for a version, and nothing found is null.
+  assert.equal(await detectT3Version([() => "please upgrade", () => 17]), null);
+  assert.equal(await detectT3Version([]), null);
 });

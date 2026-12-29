@@ -12,6 +12,7 @@ import {
   isSafeStdioCommand,
   parseCatalogConnector,
   parseCatalogIndex,
+  type CatalogHttpConnector,
   parseCatalogTemplate,
   TEMPLATE_CATEGORIES,
   templateToBotCreatePayload,
@@ -115,6 +116,47 @@ test("connector brand icons: icon/iconUrl parse when safe, are dropped (not fata
     assert.equal(connector.icon, `v1/icons/${connector.id}.svg`);
     assert.equal(connectorIconUrl(connector), `https://raw.githubusercontent.com/swk-tools/threebot-catalog/main/v1/icons/${connector.id}.svg`);
   }
+});
+
+test("auth registration fields: dynamic by default, manual carries its secret requirement and setup page, bad ones are dropped", () => {
+  const base = {
+    schemaVersion: "threebot-connector-v1", id: "asana", name: "Asana", description: "Asana tasks over the hosted MCP server.", category: "Data",
+    trustTier: "official-http-oauth", transport: "http", requiresReview: false, vendor: "Asana", homepage: "https://asana.com",
+    docsUrl: "https://developers.asana.com", tags: ["tasks"], url: "https://mcp.asana.com/mcp", auth: { type: "oauth" },
+  };
+  const parseHttp = (raw: unknown) => parseCatalogConnector(raw) as CatalogHttpConnector;
+  const setupUrl = "https://developers.asana.com/docs/connecting-mcp-clients-to-asanas-v2-server";
+
+  // Every shipped entry stays as it is: no registration fields means dynamic registration.
+  const dynamic = parseHttp(base);
+  assert.equal(dynamic.transport, "http");
+  assert.equal(dynamic.auth.clientRegistration, undefined);
+  assert.equal(dynamic.auth.clientSecretRequired, undefined);
+  assert.equal(dynamic.auth.setupUrl, undefined);
+  assert.equal(parseHttp({ ...base, auth: { type: "oauth", clientRegistration: "dynamic" } }).auth.clientRegistration, undefined);
+
+  const manual = parseHttp({ ...base, auth: { type: "oauth", clientRegistration: "manual", clientSecretRequired: true, setupUrl, note: "  Create an OAuth app.  " } });
+  assert.deepEqual(manual.auth, { type: "oauth", note: "Create an OAuth app.", clientRegistration: "manual", clientSecretRequired: true, setupUrl });
+
+  // A manual client that needs no secret says so by leaving the flag out.
+  const noSecret = parseHttp({ ...base, auth: { type: "oauth", clientRegistration: "manual", setupUrl } });
+  assert.equal(noSecret.auth.clientRegistration, "manual");
+  assert.equal(noSecret.auth.clientSecretRequired, undefined);
+
+  // Bad optional fields are dropped, never fatal: one bad entry must not take the whole catalog offline.
+  for (const badSetupUrl of ["http://developers.asana.com/apps", "javascript:alert(1)", "https://127.0.0.1/setup", "https://user:pw@asana.com/setup", 42]) {
+    const parsed = parseHttp({ ...base, auth: { type: "oauth", clientRegistration: "manual", setupUrl: badSetupUrl } });
+    assert.equal(parsed.auth.clientRegistration, "manual", "still manual without a usable link");
+    assert.equal(parsed.auth.setupUrl, undefined, `drops unsafe setupUrl ${String(badSetupUrl)}`);
+  }
+  const notManual = parseHttp({ ...base, auth: { type: "oauth", clientRegistration: "pkce-elsewhere", clientSecretRequired: true, setupUrl } });
+  assert.deepEqual(notManual.auth, { type: "oauth" }, "an unknown registration mode is dynamic, and its fields go with it");
+  const bearer = parseHttp({ ...base, auth: { type: "bearer", clientRegistration: "manual", clientSecretRequired: true, setupUrl } });
+  assert.deepEqual(bearer.auth, { type: "bearer" }, "registration only applies to OAuth");
+
+  // The fields are additive: an index carrying them still parses whole.
+  const index = parseCatalogIndex({ schemaVersion: "threebot-catalog-v1", catalogRepo: "swk-tools/threebot-catalog", connectors: [{ ...base, auth: { type: "oauth", clientRegistration: "manual", clientSecretRequired: true, setupUrl } }], templates: [] });
+  assert.equal((index.connectors[0] as CatalogHttpConnector).auth.clientRegistration, "manual");
 });
 
 test("strict URL validation rejects javascript:, file:, http:, credentials, loopback, private IP, and cloud metadata URLs", () => {

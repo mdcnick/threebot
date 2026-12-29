@@ -165,7 +165,8 @@ export async function pickManagedT3Port(avoidPorts: Set<number> = new Set()): Pr
     });
   });
 
-  let candidate = 4774;
+  // Tests start elsewhere: suites running at once would otherwise all scan the same few ports.
+  let candidate = Number(process.env.THREEBOT_MANAGED_T3_FIRST_PORT) || 4774;
   for (let tried = 0; tried < 200; tried++, candidate++) {
     if (candidate > 65535) break;
     if (avoidPorts.has(candidate)) continue;

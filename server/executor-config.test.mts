@@ -71,16 +71,25 @@ test('private credential files materialize exact trimmed tokens without exposing
   assert.doesNotMatch(JSON.stringify(publicExecutorConfiguration(config)), /fake-file-token|credential|executor-config-/);
 });
 
+/** Links a file. Windows needs a privilege for that (CI has it); without it, a junction to the folder stands in. */
+async function linkFile(target: string, at: string) {
+  try { await symlink(target, at, 'file'); } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    await symlink(path.dirname(target), at, 'junction');
+  }
+}
+
 test('unreadable, empty, nonprivate and symlinked credential files fail closed without selecting backup', async (t) => {
-  if (process.platform === "win32") return;
+  // Windows has no mode bits.
+  const windows = process.platform === 'win32';
   const dir = await mkdtemp(path.join(tmpdir(), 'executor-config-invalid-')); t.after(() => rm(dir, { recursive: true, force: true }));
   const good = path.join(dir, 'good'); await writeFile(good, 'fake-private-token', { mode: 0o600 });
   const empty = path.join(dir, 'empty'); await writeFile(empty, '', { mode: 0o600 });
   const wide = path.join(dir, 'wide'); await writeFile(wide, 'fake-wide-token', { mode: 0o600 }); await chmod(wide, 0o644);
-  const link = path.join(dir, 'link'); await symlink(good, link);
   const directory = path.join(dir, 'directory'); await mkdir(directory);
+  const link = path.join(dir, 'link'); await linkFile(good, link);
   const large = path.join(dir, 'large'); await writeFile(large, 'x'.repeat(16_385), { mode: 0o600 });
-  for (const file of [empty, wide, link, directory, large, path.join(dir, 'missing')]) {
+  for (const file of [empty, ...(windows ? [] : [wide]), link, directory, large, path.join(dir, 'missing')]) {
     const config = executorConfiguration({ ...cloud, EXECUTOR_CLOUD_TOKEN: '', EXECUTOR_CLOUD_TOKEN_FILE: file });
     assert.equal(config.profile!.kind, 'cloud');
     assert.throws(() => executorCredential(config.profile), (error: Error & { status?: number; code?: string }) => {

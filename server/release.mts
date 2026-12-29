@@ -602,11 +602,69 @@ export async function downloadAndLaunchWindowsInstaller(
   }
 }
 
+/** Where the desktop launcher records how its last update trial ended (windows/launcher/rollback.go). */
+export const WINDOWS_UPDATE_RECORD = "windows-update.json";
+export interface WindowsUpdateRecord {
+  kind: "updated" | "rolledBack" | "failed";
+  from: string;
+  to: string;
+  at: string;
+  healthy: boolean;
+  reason?: string;
+}
+
+/** The launcher's record of its last update trial, or null when there is none or it doesn't parse. */
+export function readWindowsUpdateRecord(home: string = homeDir()): WindowsUpdateRecord | null {
+  let raw: unknown;
+  try { raw = JSON.parse(readFileSync(path.join(home, WINDOWS_UPDATE_RECORD), "utf8")); } catch { return null; }
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (r.kind !== "updated" && r.kind !== "rolledBack" && r.kind !== "failed") return null;
+  if (typeof r.from !== "string" || typeof r.to !== "string" || !SAFE_WINDOWS_VERSION.test(r.from) || !SAFE_WINDOWS_VERSION.test(r.to)) return null;
+  return {
+    kind: r.kind,
+    from: r.from,
+    to: r.to,
+    at: typeof r.at === "string" ? r.at : "",
+    healthy: r.healthy === true,
+    ...(typeof r.reason === "string" ? { reason: r.reason.slice(0, 500) } : {}),
+  };
+}
+
+/** For the automatic-update notice: true when the desktop launcher tried `version`, saw it fail and put the previous one back. */
+export const windowsRolledBack = (home: string = homeDir()) => (version: string): boolean => {
+  const record = readWindowsUpdateRecord(home);
+  return record?.kind === "rolledBack" && record.to === version;
+};
+
+const WINDOWS_DOWNLOAD_DIR = /^threebot-win-update-[A-Za-z0-9]{6}$/;
+
+/**
+ * Remove installer downloads (`threebot-win-update-*` in the temp folder) older than `maxAgeMs`: a
+ * launched installer keeps its folder while it runs, so nothing else deletes it. Only real folders
+ * with that exact name are touched, never a link.
+ */
+export async function pruneWindowsInstallerDownloads({
+  tmpRoot = tmpdir(),
+  maxAgeMs = 60 * 60 * 1000,
+  now = Date.now,
+}: { tmpRoot?: string; maxAgeMs?: number; now?: () => number } = {}): Promise<string[]> {
+  const removed: string[] = [];
+  for (const name of await fs.readdir(tmpRoot).catch(() => [] as string[])) {
+    if (!WINDOWS_DOWNLOAD_DIR.test(name)) continue;
+    const dir = path.join(tmpRoot, name);
+    const stat = await fs.lstat(dir).catch(() => null);
+    if (!stat || !stat.isDirectory() || stat.isSymbolicLink() || now() - stat.mtimeMs < maxAgeMs) continue;
+    try { await fs.rm(dir, { recursive: true, force: true }); removed.push(name); } catch { /* the installer still runs from it */ }
+  }
+  return removed;
+}
+
 /** What run() rejects with when the command fails: its exit code and output come along. */
 export type RunError = Error & { code?: number | string | null; stdout?: string; stderr?: string };
 const quoteCmdToken = (value: string) => `"${String(value).replace(/"/g, '""')}"`;
 
-export function run(command: string, args: string[], options: SpawnOptions = {}): Promise<string> {
+export function run(command: string, args: string[], options: SpawnOptions = {}, spawnImpl: typeof spawn = spawn): Promise<string> {
   // Windows only starts .cmd/.bat scripts through cmd.exe; spawn() rejects them with EINVAL.
   // `/d /s /c` with every token quoted keeps paths with spaces (C:\Users\Some Name) working.
   const viaCmd = process.platform === "win32" && !options.shell && /\.(cmd|bat)$/i.test(command);
@@ -617,13 +675,29 @@ export function run(command: string, args: string[], options: SpawnOptions = {})
     args = ["/d", "/s", "/c", line];
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], windowsVerbatimArguments: viaCmd, ...options });
+    const child = spawnImpl(command, args, { stdio: ["ignore", "pipe", "pipe"], windowsVerbatimArguments: viaCmd, ...options, windowsHide: options.windowsHide ?? true });
     let out = "", err = "";
     child.stdout?.on("data", (d) => { out += d; });
     child.stderr?.on("data", (d) => { err += d; });
     child.on("error", reject);
     child.on("close", (code) => code === 0 ? resolve(out) : reject(Object.assign(new Error(`${command} ${args.join(" ")} failed (${code}): ${(err || out).trim().slice(-800)}`), { code, stdout: out, stderr: err })));
   });
+}
+
+/**
+ * The tar that unpacks releases. On Windows that is the bsdtar Windows ships in System32: Git Bash puts
+ * its GNU tar first on PATH, and GNU tar reads an archive named `C:\...` as `host:path` on a remote
+ * machine. installRelease also passes only relative names, so even GNU tar finds the file.
+ */
+export function tarCommand({
+  platform = process.platform,
+  env = process.env,
+  exists = existsSync,
+}: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; exists?: (file: string) => boolean } = {}): string {
+  if (platform !== "win32") return "tar";
+  const systemRoot = env.SystemRoot || env.SYSTEMROOT || env.windir || env.WINDIR || "C:\\Windows";
+  const bsdtar = path.win32.join(systemRoot, "System32", "tar.exe");
+  return path.win32.isAbsolute(bsdtar) && exists(bsdtar) ? bsdtar : "tar";
 }
 
 /** Download, verify and unpack a release into versions/<version>, with its server dependencies installed. */
@@ -643,7 +717,8 @@ export async function installRelease(release: Pick<Release, "version" | "archive
   try {
     const file = path.join(staging, assetName(release.version));
     await fs.writeFile(file, archive);
-    await run("tar", ["-xzf", file, "-C", staging, "--strip-components=1"]);
+    // Relative names from inside the staging folder: no drive letter for GNU tar to read as a host.
+    await run(tarCommand(), ["-xzf", assetName(release.version), "-C", ".", "--strip-components=1"], { cwd: staging });
     await fs.rm(file);
     const unpacked = currentVersion(staging);
     if (unpacked !== release.version) throw new Error(`The archive holds version ${unpacked}, not ${release.version}`);
@@ -680,6 +755,10 @@ export function updateLogger(home: string = homeDir(), { print = (line: string) 
  * output of ours to write to, because systemd stops every process in the service's cgroup on restart,
  * so the updater has to run outside it. systemd-run also starts it with a clean environment, so pass
  * on what the updater needs.
+ *
+ * Root (a system unit on a VPS, see service.mts) asks the system manager: a root account often has no
+ * user manager or session bus at all, and `systemd-run --user` then fails. Everyone else asks their
+ * own user manager, which a non-root account can always reach and the system one would refuse.
  */
 export function startUpdater(
   version: string,
@@ -690,6 +769,8 @@ export function startUpdater(
     cli = path.join(here, "cli.mjs"),
     env = process.env,
     platform = process.platform,
+    uid = process.getuid?.() ?? -1,
+    spawnImpl = spawn,
   }: {
     channel?: ReleaseChannelInput;
     preview?: boolean;
@@ -697,6 +778,9 @@ export function startUpdater(
     cli?: string;
     env?: NodeJS.ProcessEnv;
     platform?: NodeJS.Platform;
+    /** Who runs this: 0 (root) uses the system manager on Linux. */
+    uid?: number;
+    spawnImpl?: typeof spawn;
   } = {},
 ): ChildProcess {
   const resolvedChannel = channel !== undefined
@@ -711,24 +795,72 @@ export function startUpdater(
     ...(allowDowngrade ? ["--allow-downgrade"] : []),
     version,
   ];
-  const keep = ["PATH", "HOME", "THREEBOT_HOME", "THREEBOT_RELEASES_URL", "THREEBOT_RELEASE_BASE_URL"].filter((k) => env[k]).map((k) => `--setenv=${k}=${env[k]}`);
-  const command = platform === "linux" ? ["systemd-run", "--user", "--collect", "--quiet", ...keep, ...args] : args;
-  const child = spawn(command[0], command.slice(1), { detached: true, stdio: "ignore", env });
+  const command = platform === "linux" ? [...updaterLauncher({ uid, env }), ...args] : args;
+  const child = spawnImpl(command[0], command.slice(1), { detached: true, stdio: "ignore", windowsHide: true, env });
   child.unref();
   return child;
 }
 
+/**
+ * The `systemd-run` prefix that starts the updater outside the gateway's cgroup on Linux: the system
+ * manager for root, the account's own user manager otherwise (see startUpdater).
+ */
+export function updaterLauncher({ uid, env }: { uid: number; env: NodeJS.ProcessEnv }): string[] {
+  const system = uid === 0;
+  // A transient system unit gets no XDG_RUNTIME_DIR; pass on the gateway's, so an updater restarting
+  // a root user unit from before system units can still reach `systemctl --user`.
+  const names = ["PATH", "HOME", "THREEBOT_HOME", "THREEBOT_RELEASES_URL", "THREEBOT_RELEASE_BASE_URL", ...(system ? ["XDG_RUNTIME_DIR"] : [])];
+  const keep = names.filter((k) => env[k]).map((k) => `--setenv=${k}=${env[k]}`);
+  return ["systemd-run", ...(system ? [] : ["--user"]), "--collect", "--quiet", ...keep];
+}
+
+/**
+ * Remove a link (a symlink, or a junction on Windows) without ever following it: deleting `current`
+ * must never delete the version folder it points at. Refuses a real folder or file.
+ */
+async function removeLink(link: string): Promise<void> {
+  let stat;
+  try { stat = await fs.lstat(link); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  // Node reports a Windows junction as a symbolic link too.
+  if (!stat.isSymbolicLink()) throw new Error(`Refusing to remove ${link}: it is a real ${stat.isDirectory() ? "folder" : "file"}, not a link.`);
+  try { await fs.unlink(link); } catch (error) {
+    // Older Windows builds remove a directory link only through rmdir; that removes the link, not its target.
+    if (process.platform === "win32") await fs.rmdir(link);
+    else throw error;
+  }
+}
+
+/**
+ * Point `link` at `target`. POSIX renames a fresh link over the old one, which is atomic. Windows can't
+ * rename over a junction, so the old one is renamed aside first and put back if the new one can't take
+ * its place: at no point is `current` missing because of an error, and nothing under it is deleted.
+ */
 async function swapLink(link: string, target: string) {
   const temp = `${link}.${process.pid}.tmp`;
-  await fs.rm(temp, { force: true });
-  if (process.platform === "win32") await fs.symlink(target, temp, "junction");
-  else await fs.symlink(target, temp);
-  if (process.platform === "win32") {
-    await fs.rm(link, { force: true, recursive: true });
-    await fs.rename(temp, link);
-  } else {
+  await removeLink(temp);
+  const existing = await fs.lstat(link).catch(() => null);
+  if (existing && !existing.isSymbolicLink()) throw new Error(`Refusing to replace ${link}: it is a real folder, not a link.`);
+  if (process.platform !== "win32") {
+    await fs.symlink(target, temp);
     await fs.rename(temp, link); // rename over a link is never missing.
+    return;
   }
+  await fs.symlink(target, temp, "junction");
+  const aside = `${link}.${process.pid}.old`;
+  await removeLink(aside);
+  let movedAside = false;
+  try {
+    if (existing) { await fs.rename(link, aside); movedAside = true; }
+    await fs.rename(temp, link);
+  } catch (error) {
+    if (movedAside) await fs.rename(aside, link).catch(() => {});
+    await removeLink(temp).catch(() => {});
+    throw error;
+  }
+  if (movedAside) await removeLink(aside).catch(() => {});
 }
 export async function readLink(link: string): Promise<string | null> {
   try { return path.resolve(path.dirname(link), await fs.readlink(link)); } catch { return null; }
@@ -750,22 +882,81 @@ export async function rollback(home: string = homeDir()): Promise<string> {
   const previous = await readLink(paths.previous);
   if (!previous || !existsSync(previous)) throw new Error("There is no earlier version to go back to.");
   await swapLink(paths.current, previous);
-  await fs.rm(paths.previous, { force: true });
+  await removeLink(paths.previous);
   return previous;
 }
 
 /** Remove versions other than current and previous. */
 export async function prune(home: string = homeDir()): Promise<string[]> {
   const paths = runtimePaths(home);
-  const keep = new Set([await readLink(paths.current), await readLink(paths.previous)].filter(Boolean).map((p) => path.resolve(p!)));
+  // Compare real paths, without case on Windows: a junction made from a short (8.3) or differently cased
+  // THREEBOT_HOME must still keep the version it points at.
+  const key = async (p: string) => {
+    const real = await fs.realpath(p).catch(() => path.resolve(p));
+    return process.platform === "win32" ? real.toLowerCase() : real;
+  };
+  const links = [await readLink(paths.current), await readLink(paths.previous)].filter((p): p is string => Boolean(p));
+  const keep = new Set(await Promise.all(links.map(key)));
   const removed: string[] = [];
   for (const name of await fs.readdir(paths.versions).catch(() => [])) {
     const dir = path.resolve(paths.versions, name);
-    if (keep.has(dir)) continue;
+    if (keep.has(await key(dir))) continue;
     await fs.rm(dir, { recursive: true, force: true });
     removed.push(name);
   }
   return removed;
+}
+
+export type SwitchResult =
+  | { ok: true; removed: string[] }
+  | { ok: false; back: string; backHealthy: boolean };
+
+/**
+ * The part of `threebot update` after a release is installed, for a copy run as a service: point
+ * `current` at it, restart, and keep it only if it answers as that version. Otherwise put the previous
+ * version back (a symlink swap on macOS and Linux, a junction swap on Windows) and restart that.
+ */
+export async function switchVersion(
+  versionDir: string,
+  {
+    home = homeDir(),
+    version,
+    restart,
+    healthy,
+    log = () => {},
+  }: {
+    home?: string;
+    version: string;
+    restart: () => Promise<unknown>;
+    /** Resolves true once the gateway answers, as `version` when one is given. */
+    healthy: (version: string | null) => Promise<boolean>;
+    log?: (line: string) => void;
+  },
+): Promise<SwitchResult> {
+  // A restart that throws must not leave an unchecked version selected: it rolls back like one that never answers.
+  // try/catch rather than .catch(): a restart that throws before returning its promise counts too.
+  const restartFailure = async () => {
+    try {
+      await restart();
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  };
+  await activate(versionDir, home);
+  log(`Switched to ${version}`);
+  const failed = await restartFailure();
+  if (failed === null) {
+    log(`Restarted on ${version}; waiting for it to answer`);
+    if (await healthy(version)) return { ok: true, removed: await prune(home) };
+    log(`${version} didn't answer; rolling back`);
+  } else {
+    log(`Couldn't restart on ${version} (${failed}); rolling back`);
+  }
+  const back = await rollback(home);
+  const backFailed = await restartFailure();
+  if (backFailed !== null) log(`Couldn't restart on ${path.basename(back)} (${backFailed})`);
+  return { ok: false, back, backHealthy: backFailed === null && await healthy(null) };
 }
 
 export const channelFor = (version: string): ReleaseChannel =>

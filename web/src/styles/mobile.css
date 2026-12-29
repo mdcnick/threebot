@@ -22,14 +22,29 @@
 }
 
 .mobile-home { position: relative; background: var(--bg-chat); }
-/* Controls float over the list, which fades out beneath them. */
+/* Controls float over the list, which fades out beneath them. Work and its Needs you badge fill the
+   top-left corner; Search and the avatar stay on the right. One 72px row (14 + 44 + 14) on a phone;
+   when larger text, a longer translation or the profile switcher needs the room, the header wraps:
+   Work keeps the first row and Search and the avatar move to a second one, still on the right, in
+   the same order keyboard focus takes. Sidebar.tsx measures the header into --mobile-header-height,
+   so the list and the attention button clear either height. */
 .mobile-home .sidebar-header {
-  position: absolute; z-index: 5; inset: 0 0 auto; height: 92px; padding: 14px 16px 34px; justify-content: space-between;
-  background: linear-gradient(var(--bg-chat) 45%, transparent); pointer-events: none;
+  position: absolute; z-index: 5; inset: 0 0 auto; height: auto; padding: 14px 16px; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px;
+  background: linear-gradient(var(--bg-chat) 72%, transparent); pointer-events: none;
 }
 .mobile-home .sidebar-header > * { pointer-events: auto; }
+.mobile-home .mobile-header-actions { margin-inline-start: auto; gap: 10px; }
+.mobile-home .mobile-header-actions > button { width: 44px; height: 44px; }
+/* Work asks for a fixed 10em whatever the count, so a count appearing never moves Search to another
+   row; it grows into the rest of the row. Larger text grows the 10em and wraps the header. Work never
+   overflows its row: its label truncates, and when it is narrow the badge drops "Needs you" for its count. */
+.mobile-home .mobile-work { flex: 1 1 10em; min-width: 0; max-width: 100%; min-height: 44px; overflow: hidden; container: mobile-work / inline-size; }
+@container mobile-work (max-width: 14em) {
+  .mobile-work-badge-label, .mobile-work-badge-dot { display: none; }
+}
 .mobile-home .mobile-account { width: 44px; height: 44px; font-size: 17px; color: var(--fg-muted); border-color: var(--border-strong); }
-.mobile-home .bot-list { padding: 66px 0 12px; }
+/* No Work row in the list: the first Bot starts right under the header. */
+.mobile-home .bot-list { padding: var(--mobile-header-height, 72px) 0 12px; }
 .mobile-home .pinned-bots { justify-content: center; gap: 44px; padding: 22px 16px 26px; }
 .mobile-home .pinned-bot { width: 100px; padding: 0; gap: 10px; background: transparent; }
 .mobile-home .pinned-bot > span:last-child { font-size: 15px; line-height: 20px; color: var(--fg); }
@@ -45,10 +60,13 @@
 .mobile-home .bot-row-preview { margin-top: 2px; font-size: 15.5px; line-height: 22px; }
 .mobile-home [data-status="unread"] .bot-row-name { font-weight: 500; }
 .mobile-home .bot-row > span.size-2 { align-self: flex-end; margin-bottom: 9px; width: 10px; height: 10px; }
+/* Inside the list's frame. "Below" floats at the bottom of the list, clear of the first Bot under the
+   header; "above" only shows once the list has scrolled, just under the header. */
 .mobile-attention {
-  position: absolute; z-index: 6; top: 92px; left: 50%; display: flex; height: 40px; align-items: center; gap: 6px; padding: 0 12px 0 16px; transform: translateX(-50%);
+  position: absolute; z-index: 6; top: calc(var(--mobile-header-height, 72px) + 12px); left: 50%; display: flex; height: 40px; align-items: center; gap: 6px; padding: 0 12px 0 16px; transform: translateX(-50%);
   border-radius: 999px; font-size: 16px; white-space: nowrap; color: #fff; background: color-mix(in srgb, var(--attention) 62%, #000);
 }
+.mobile-attention[data-direction="below"] { top: auto; bottom: 12px; }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .app-menu { min-width: min(248px, calc(100vw - 16px)); padding: 8px; border-radius: 26px; border-color: var(--border-strong); }
   .app-menu-item { height: 48px; gap: 14px; padding-inline: 12px; font-size: 17px; }
@@ -57,10 +75,11 @@
 }
 /* The root already reserves the bottom safe area. */
 .mobile-home-toolbar { padding-top: 8px; padding-bottom: 14px; }
-.mobile-home .section-empty { padding: 2px 20px 20px; font-size: 16px; }
+.mobile-home .section-empty { margin: 0 16px; padding: 9px 12px; border-radius: 12px; background: var(--bg-card); color: var(--fg-muted); font-size: 14px; line-height: 20px; }
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .chat-header { height: 76px; justify-content: flex-start; gap: 9px; padding: 10px 16px; }
+  .chat-header .chat-header-start, .chat-header .chat-header-end { display: contents; }
   .chat-header .chat-back { position: static; width: 42px; height: 42px; border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--fg); }
   /* The actions sit in the header's row instead of floating over it, so a long Bot name truncates before them. */
   .chat-title { height: 42px; min-width: 0; max-width: none; flex: 0 1 auto; padding-left: 9px; gap: 9px; background: var(--bg-elevated); }
@@ -77,8 +96,6 @@
   .composer-controls textarea { min-height: 34px; padding: 6px; line-height: 22px; }
   .composer-controls > button, .composer-controls button[aria-label="Composer actions"] { width: 34px; height: 34px; flex-shrink: 0; }
   .composer-controls > button[title="Start voice input"][aria-pressed="false"] { background: var(--bg-hover); color: var(--fg-muted); }
-  .composer-settings-model { flex-wrap: wrap; gap: 8px; }
-  .composer-settings-model > button { min-height: 40px; }
   .chat-pending-attachment .composer-remove-attachment { width: 32px; height: 32px; }
   .chat-composer textarea { font-size: 17px !important; }
   .bot-details { width: 100%; max-width: 100%; border: 0; }
@@ -111,8 +128,6 @@
   .settings-modal .settings-nav { display: none; }
   .settings-content { padding: 76px 16px 24px; }
   .settings-home { padding-top: 18px; }
-  .settings-close { top: 16px; left: 18px; right: auto; width: 42px; height: 42px; border: 1px solid var(--border-strong); }
-  .settings-back { display: grid; left: auto; right: 18px; }
   .settings-home > div { margin-bottom: 26px; }
   .settings-content h2 { text-align: center; font-size: 20px; }
 }
@@ -123,13 +138,14 @@
   .notifications-setting .notifications-inline { display: none; }
   .notifications-setting .notifications-below { display: block; margin: 10px 16px 0; font-size: 15px; line-height: 21px; color: var(--fg-faint); }
   .search-dialog { position: fixed; inset: 0; display: flex; flex-direction: column; width: 100% !important; max-width: none !important; height: 100dvh; max-height: none !important; margin: 0 !important; border: 0; border-radius: 0; background: var(--bg-chat); }
-  .search-results { order: 1; flex: 1; max-height: none; padding: max(16px, env(safe-area-inset-top)) 8px 8px; }
+  .search-results { order: 1; flex: 1; max-height: none; padding: 16px 8px 8px; }
   .search-results > button { min-height: 72px; gap: 14px; background: transparent; }
   .search-results > button > span:nth-child(2) > span:first-child { font-size: 17px; }
   .search-results > button > span:nth-child(2) > span:last-child { font-size: 15px; }
   .search-filters { order: 2; flex: none; gap: 8px; padding: 8px 16px; scrollbar-width: none; }
   .search-filters > button { padding: 7px 14px; font-size: 15px; }
   .search-field { order: 3; flex: none; gap: 10px; padding: 6px 16px max(14px, env(safe-area-inset-bottom)); border: 0; }
+  html[data-keyboard] .search-field { padding-bottom: 14px; }
   .search-input { height: 46px; padding-inline: 14px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--bg-elevated); }
   .search-input input { height: 44px; font-size: 17px; }
   .search-close { display: grid; flex: none; width: 46px; height: 46px; place-items: center; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--bg-elevated); }
@@ -137,14 +153,13 @@
 
 /* Touch targets: a 44px hit area without changing the visual size of the control. */
 @media (pointer: coarse) {
-  .composer-controls button[aria-label="Composer actions"] { position: relative; }
-  .composer-controls button[aria-label="Composer actions"]::after,
-  .chat-pending-attachment .composer-remove-attachment::after { content: ""; position: absolute; inset: -6px; }
+  .stale-update-banner button { position: relative; }
+  .stale-update-banner button::after { content: ""; position: absolute; inset: -8px; }
 }
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .bot-details { width: 100% !important; } }
 
-@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .usage-legend { grid-template-columns: minmax(0, 1fr); } .usage-prov { grid-template-columns: 26px minmax(0, 1fr) 44px; } .usage-prov .usage-bar { grid-column: 2 / 4; grid-row: 2; } .usage-prov .usage-name { white-space: normal; flex-wrap: wrap; } .usage-prov .usage-name-text { overflow-wrap: anywhere; } .usage-prov .usage-reset { white-space: normal; } }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) { .usage-provider-accounts { grid-template-columns: minmax(0, 1fr); } }
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   /* The search and Refresh share one row: the field takes what is left, both stay 44px tall. */
@@ -178,7 +193,7 @@
   .vault-toolbar { position: sticky; top: calc(100dvh - 170px); margin-bottom: -40px; z-index: 3; }
   .vault-toolbar > label { height: 44px; background: var(--bg-card); border-color: var(--border-strong); }
   .vault-toolbar > label input { font-size: 15px; }
-  .vault-new-item { position: fixed; right: 18px; top: calc(env(safe-area-inset-top, 0px) + 22px); }
+  .vault-new-item { position: fixed; right: calc(env(safe-area-inset-right, 0px) + 18px); top: calc(var(--app-top, 0px) + env(safe-area-inset-top, 0px) + 22px); }
   .vault-new-item > button { font-size: 0; padding: 0; width: 44px; height: 44px; background: var(--bg-card); color: var(--fg); border: 1px solid var(--border-strong); }
   .vault-new-item > button::before { content: "+"; font-size: 29px; line-height: 1; }
   .vault-new-item > button > svg { display: none; }
@@ -201,7 +216,7 @@
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .bot-modal-backdrop > [data-bot-modal] { animation: none; }
   .settings-modal .settings-content:has(.vault-pane) { position: relative; }
-  .vault-toolbar { position: fixed; top: auto; bottom: max(22px, env(safe-area-inset-bottom)); left: 18px; right: 18px; margin: 0; }
+  .vault-toolbar { position: fixed; top: auto; bottom: max(22px, env(safe-area-inset-bottom)); left: calc(env(safe-area-inset-left, 0px) + 18px); right: calc(env(safe-area-inset-right, 0px) + 18px); margin: 0; }
   .vault-toolbar > label { box-shadow: 0 0 0 8px var(--bg-details); }
   .vault-new-item { z-index: 5; }
 }
@@ -261,11 +276,14 @@
   .bot-modal-header, .settings-modal .bot-modal-header { min-height: 76px; padding-block: 16px; }
   .settings-modal .settings-content { padding-top: 13px; }
   .vault-toolbar { bottom: max(36px, env(safe-area-inset-bottom)); }
+  html[data-keyboard] .vault-toolbar { top: calc(var(--app-top, 0px) + var(--app-height, 100dvh) - 62px); bottom: auto; }
   .new-bot-sheet .new-bot-preview { padding-top: clamp(16px, 6.1vh, 68px); }
   .new-bot-sheet .avatar-picker { padding-top: 33.143px; }
   .new-bot-sheet .avatar-shapes { gap: 12px 10px; }
   .new-bot-sheet .dialog-footer { padding-bottom: max(36px, env(safe-area-inset-bottom)); }
   .vault-contact-sheet .dialog-footer { padding-bottom: max(36px, env(safe-area-inset-bottom)); }
+  html[data-keyboard] .new-bot-sheet .dialog-footer,
+  html[data-keyboard] .vault-contact-sheet .dialog-footer { padding-bottom: 12px; }
   .settings-home-row > .size-10 { background: #3a3552; border: 0; color: #c4c0d6; }
 }
 
@@ -294,7 +312,7 @@
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .workspace-page-backdrop { left: 0 !important; }
-  .workspace-page-backdrop .workspace-page-sheet > .bot-modal-header { height: 100px; min-height: 100px; }
+  .workspace-page-backdrop .workspace-page-sheet > .bot-modal-header { height: auto; min-height: 60px; }
   .workspace-page-sheet .bot-modal-title { display: none; }
 }
 
@@ -366,6 +384,7 @@
   .instructions-editor-conflict, .instructions-editor-confirm { margin-inline: 18px; }
   .instructions-editor-confirm { flex-wrap: wrap; }
   .instructions-editor-footer { padding: 8px 18px max(12px, env(safe-area-inset-bottom)); }
+  html[data-keyboard] .instructions-editor-footer { padding-bottom: 12px; }
   .instructions-editor-meta { font-size: 11.5px; }
   .instructions-editor-cancel,
   .instructions-editor-save { height: 44px; padding-inline: 16px; font-size: 13px; }

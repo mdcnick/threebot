@@ -39,10 +39,13 @@ export function safeUrl(value: unknown): string | null {
 /**
  * One thing the sign-in asks of the user. `auto` marks a step T3 finishes by itself (current T3 Code polls
  * the provider), so the app shows no "I've signed in" button; `consent` asks the app to accept the browser
- * interaction before it opens the page.
+ * interaction before it opens the page. `callbackKind` says what a `pasteCallback` step takes back: the
+ * address the sign-in page ended on (`"url"`, the default when absent) or a one-time code (`"code"`, e.g.
+ * Claude signed in remotely on T3 Code 0.1.17+). Either way it goes to T3 as `callbackUrl`. `interactionId`
+ * is T3's id for the browser interaction, so a replacement with the same page reads as a new step.
  */
 export type ProviderAuthStep =
-  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; consent?: boolean; auto?: true }
+  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; callbackKind?: "url" | "code"; interactionId?: string; consent?: boolean; auto?: true }
   | { kind: "device-code"; userCode: string; verificationUri: string; expiresAt: string | null; auto?: true }
   | { kind: "api-key"; label: string; helpUrl: string | null }
   | { kind: "credentials"; fields: Array<{ name: string; label: string; secret: boolean }> }
@@ -146,10 +149,13 @@ function readInteraction(raw: unknown, expiresAt: string | null): { ref: Provide
   if (raw.type === "browser") {
     const authorizationUrl = safeUrl(raw.url);
     if (!authorizationUrl) return null;
-    const acceptsCallback = raw.acceptsCallback === true;
+    // T3 Code 0.1.17+: what the user pastes back. Older builds send nothing, and the step stays as it was.
+    const callbackKind = raw.callbackKind === "code" ? "code" : raw.callbackKind === "url" ? "url" : undefined;
+    // A kind this Threebot doesn't know could be any credential: it never lands in a plain address field.
+    const acceptsCallback = raw.acceptsCallback === true && (raw.callbackKind === undefined || callbackKind !== undefined);
     return {
       ref: { id, type: "browser", fields: [], acceptsCallback },
-      step: { kind: "oauth", authorizationUrl, pasteCallback: acceptsCallback, consent: raw.requiresConsent === true, auto: true },
+      step: { kind: "oauth", authorizationUrl, pasteCallback: acceptsCallback, ...(callbackKind ? { callbackKind } : {}), interactionId: id, consent: raw.requiresConsent === true, auto: true },
     };
   }
   if (raw.type === "deviceCode") {
@@ -572,8 +578,12 @@ export function createT3ExtendedRpc(options: T3ExtendedRpcOptions) {
   };
 
   // P1
-  const usageLimits = async (): Promise<ProviderUsageLimit[]> =>
-    list(await guarded<unknown>("providerUsageLimits", "server.getProviderUsageLimits"), "limits").flatMap((raw) => readUsageLimit(raw) ?? []);
+  const usageLimits = async (): Promise<ProviderUsageLimit[]> => {
+    const value = await guarded<unknown>("providerUsageLimits", "server.getProviderUsageLimits");
+    const raw = Array.isArray(value) ? value : isRecord(value) && Array.isArray(value.limits) ? value.limits : null;
+    if (raw === null) throw failure("T3 returned no usage limits", 502);
+    return raw.flatMap((item) => readUsageLimit(item) ?? []);
+  };
   const consumeResetCredit = async (instanceId: string): Promise<{ consumed: boolean }> => {
     const value = await guarded<unknown>("consumeResetCredit", "provider.consumeResetCredit", { instanceId });
     return { consumed: !isRecord(value) || value.consumed !== false };
@@ -692,6 +702,8 @@ export type ProviderAuthUserAnswer = string | { value?: unknown; values?: unknow
 const INSTANCE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const METHOD_ID = /^[\w.:@-]{1,128}$/;
 const MANUAL_SETUP = /does not support sign-in|no longer available/i;
+/** What the app shows when a pasted one-time code didn't work: fixed, so it can never repeat the code. */
+const CODE_REJECTED = "T3 Code didn't accept that. Check it and try again.";
 
 /**
  * In-browser provider sign-ins the gateway is relaying. Each session follows `providerAuthTransition`;
@@ -713,8 +725,28 @@ export function createProviderAuthSessions(input: {
   const now = input.now ?? Date.now;
   const ttlMs = input.ttlMs ?? 15 * 60_000;
   const maxSessions = input.maxSessions ?? 20;
+  /**
+   * One session here: what the app sees, which T3 sign-in it follows, who listens, and T3's subscription.
+   */
   type Entry = { session: ProviderAuthSession; target: ProviderAuthTarget | null; listeners: Set<ProviderAuthListener>; stream: T3StreamHandle | null };
   const sessions = new Map<string, Entry>();
+  /**
+   * T3 flows (`instanceId` + `flowId`) a one-time code went to. For the rest of such a flow, whatever T3
+   * asks next and whichever session here is attached to it (`start` can re-attach to a live flow, and its
+   * subscription replays the flow's last state, a final failure included), T3's failure and progress words
+   * are replaced with fixed text, since they could repeat the code. Kept after the flow ends (T3 gives
+   * every flow a new id), bounded, oldest first.
+   */
+  const codeFlows = new Set<string>();
+  const flowKey = (target: ProviderAuthTarget | null) => target?.shape === "instance" ? `${target.instanceId}\u0000${target.flowId}` : null;
+  const codeSent = (entry: Entry) => { const key = flowKey(entry.target); return key !== null && codeFlows.has(key); };
+  function markCodeSent(entry: Entry) {
+    const key = flowKey(entry.target);
+    if (key === null) return;
+    codeFlows.delete(key);
+    codeFlows.add(key);
+    while (codeFlows.size > 256) codeFlows.delete(codeFlows.values().next().value!);
+  }
 
   function sweep() {
     for (const [id, entry] of sessions) {
@@ -757,7 +789,12 @@ export function createProviderAuthSessions(input: {
       entry.session = { ...entry.session, methods: state.methods };
     }
     if (state.phase === "cancelled") return apply(id, { type: "cancel" });
-    return state.step ? apply(id, { type: "step", step: state.step }) : entry.session;
+    let step = state.step;
+    if (codeSent(entry)) {
+      if (state.phase === "failed" || step?.kind === "error") step = { kind: "error", message: CODE_REJECTED };
+      else if (step?.kind === "progress") step = { kind: "progress", message: "Checking the sign-in…" };
+    }
+    return step ? apply(id, { type: "step", step }) : entry.session;
   }
 
   /** Text for a failed call: T3's setup detail when it is safe to show, else `fallback`. */
@@ -876,28 +913,44 @@ export function createProviderAuthSessions(input: {
       return apply(id, {
         type: "fail",
         message: error instanceof T3FeatureUnsupportedError ? error.message
-          : quiet ? "T3 Code didn't accept that. Check it and try again." : failText(error, "The sign-in didn't finish. Try again."),
+          : quiet || codeSent(entry) ? CODE_REJECTED : failText(error, "The sign-in didn't finish. Try again."),
       });
     }
   }
 
-  async function complete(id: string, callbackUrl?: string): Promise<ProviderAuthSession> {
+  /**
+   * Finishes a browser sign-in with what the user pasted (an address or a one-time code, sent to T3 as
+   * `callbackUrl`). `interactionId` names the step the paste was for: if T3 has moved on to another one,
+   * nothing reaches T3 and the session is left as it is, so the app can show the new step.
+   */
+  async function complete(id: string, callbackUrl?: string, interactionId?: string): Promise<ProviderAuthSession> {
     const entry = entryOf(id);
     if (isAuthFinished(entry.session.status)) return entry.session;
     const target = entry.target;
     if (!target) throw failure("This sign-in can't be completed from here.");
-    if (callbackUrl !== undefined && (typeof callbackUrl !== "string" || callbackUrl.length > 16_384)) throw failure("Paste the address the sign-in page ended on.");
-    if (target.shape === "instance") {
-      const step = entry.session.step;
-      if (entry.session.status !== "waiting" || step?.kind !== "oauth" || !step.pasteCallback) throw failure("This sign-in finishes on its own once you're done on the provider's page.", 409);
-      if (!callbackUrl?.trim()) throw failure("Paste the address the sign-in page ended on.");
+    if (interactionId !== undefined && (target.shape !== "instance" || target.interactionId !== interactionId)) {
+      throw failure("The sign-in page changed. Check it and paste again.", 409);
     }
+    const current = entry.session.step;
+    // Never echo what was pasted: a one-time code or callback URL is a credential.
+    const codeKind = current?.kind === "oauth" && current.callbackKind === "code";
+    const pasteHint = codeKind ? "Paste the code from the sign-in page." : "Paste the address the sign-in page ended on.";
+    if (callbackUrl !== undefined && (typeof callbackUrl !== "string" || callbackUrl.length > 16_384)) throw failure(pasteHint);
+    if (target.shape === "instance") {
+      if (entry.session.status !== "waiting" || current?.kind !== "oauth" || !current.pasteCallback) throw failure("This sign-in finishes on its own once you're done on the provider's page.", 409);
+      if (!callbackUrl?.trim()) throw failure(pasteHint);
+    }
+    // Marked before anything reaches T3, so a failure streamed in while the call is open is covered too.
+    if (codeKind) markCodeSent(entry);
     const before = entry.session;
     if (apply(id, { type: "complete" }) === before) throw failure("This sign-in isn't waiting.", 409);
+    const pasted = callbackUrl?.trim() || undefined;
     try {
-      return applyReply(id, await rpc.providerAuth.complete(entry.target ?? target, callbackUrl?.trim() || undefined));
+      return applyReply(id, await rpc.providerAuth.complete(entry.target ?? target, pasted));
     } catch (error) {
-      return apply(id, { type: "fail", message: failText(error, "The sign-in didn't finish. Try again.") });
+      // A one-time code can survive safeAuthMessage (short, or cut by T3), so T3's words never follow one.
+      const message = (codeKind || codeSent(entry)) && !(error instanceof T3FeatureUnsupportedError) ? CODE_REJECTED : failText(error, "The sign-in didn't finish. Try again.");
+      return apply(id, { type: "fail", message });
     }
   }
 

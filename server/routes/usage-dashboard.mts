@@ -5,12 +5,12 @@
 // (and optional `server.getConfig()` provider metadata) plus `server.getUsageSummary` account
 // totals, caching T3 reads briefly and degrading cleanly when limits or T3 RPCs are unavailable.
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
-import { accountsFromBuckets, type AccountUsage, type UsageRow } from "../bot-usage.mts";
+import { accountsFromBuckets, usageDays, type AccountUsage, type UsageRow } from "../bot-usage.mts";
+import { t3AuthorizationError } from "../t3-transient.mts";
 import { withTimeout } from "../timeout.mts";
 import {
   buildUsageDashboard,
   parseLabFilter,
-  rollingCalendarDays,
   type UsageBotMeta,
   type UsageDashboardResponse,
 } from "../usage-dashboard.mts";
@@ -51,6 +51,8 @@ export type UsageDashboardRoutesDeps = {
   send?: SendFn;
   /** Clock override for deterministic tests. */
   now?: () => number;
+  /** Where a refused usage summary is reported, once per refusal (default console.log). */
+  log?: (line: string) => void;
   /** Short TTL cache for T3 RPC reads to avoid wasted network calls (default 30_000 ms; 0 disables). */
   cacheTtlMs?: number;
   /** Per-call timeout for optional T3 RPC calls (default 5_000 ms). */
@@ -62,6 +64,8 @@ export type UsageDashboardRoutesDeps = {
 };
 
 const DASHBOARD_PATH = "/api/usage/dashboard";
+/** How long a usage summary refused for a missing permission is not asked again. */
+export const USAGE_SUMMARY_DENIED_TTL_MS = 10 * 60 * 1000;
 
 function defaultSend(res: ServerResponse, status: number, body: unknown, headers: OutgoingHttpHeaders = {}): void {
   const payload = Buffer.from(JSON.stringify(body), "utf8");
@@ -114,6 +118,12 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
   const t3TimeoutMs = Math.max(250, deps.t3TimeoutMs ?? 5_000);
   const refreshWaitMs = Math.max(100, deps.refreshWaitMs ?? 5_000);
   const refreshStaleMs = Math.max(0, deps.refreshStaleMs ?? 120_000);
+  const log = deps.log ?? ((line: string) => console.log(line));
+  /**
+   * When T3 last refused the usage summary for lack of a permission (EnvironmentAuthorizationError). That is a
+   * standing property of the token, so it isn't asked again for a while; a user's refresh asks once.
+   */
+  let summaryDeniedAt: number | null = null;
 
   const summaryCache = new Map<string, { at: number; available: boolean; value: AccountUsage[] }>();
   const summaryInflight = new Map<string, Promise<{ available: boolean; accounts: AccountUsage[] }>>();
@@ -152,6 +162,7 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
     forceRefresh = false,
   ): Promise<{ available: boolean; accounts: AccountUsage[] }> {
     if (!deps.readUsageSummary) return { available: false, accounts: [] };
+    if (!forceRefresh && summaryDeniedAt !== null && now() - summaryDeniedAt < USAGE_SUMMARY_DENIED_TTL_MS) return { available: false, accounts: [] };
     const key = `${sinceDay}|${untilDay}|${timeZone}`;
     const current = now();
     const cached = summaryCache.get(key);
@@ -167,6 +178,7 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
     )
       .then((raw) => {
         const result = normalizeAccounts(raw);
+        summaryDeniedAt = null;
         if (summaryInflight.get(key) === task && cacheTtlMs > 0 && result.available) {
           summaryCache.set(key, { at: now(), available: true, value: result.accounts });
           if (summaryCache.size > 12) {
@@ -176,7 +188,15 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
         }
         return result;
       })
-      .catch(() => (cached ? { available: cached.available, accounts: cached.value } : { available: false, accounts: [] }))
+      .catch((error) => {
+        const refusal = t3AuthorizationError(error);
+        if (refusal) {
+          if (summaryDeniedAt === null) log(`usage dashboard: T3 refused the usage summary: Threebot's T3 token lacks the ${refusal.permission ?? "required"} permission; showing usage without per-account totals.`);
+          summaryDeniedAt = now();
+          return { available: false, accounts: [] };
+        }
+        return cached ? { available: cached.available, accounts: cached.value } : { available: false, accounts: [] };
+      })
       .finally(() => {
         if (summaryInflight.get(key) === task) summaryInflight.delete(key);
       });
@@ -192,7 +212,7 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
     const lab = options.lab ?? "all";
     const requestedDays = options.days;
     const forceRefresh = options.refresh === true;
-    if (forceRefresh) clearCache();
+    if (forceRefresh) clearReads();
 
     // Trigger a bounded refresh if the ledger pass is stale, matching `/api/usage/bots`.
     if (deps.refreshUsage) {
@@ -216,7 +236,7 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
     // Request 30 days from the in-memory ledger so a 7-day provider reset window (e.g. 8 inclusive
     // calendar dates Dec 8 – Dec 15) never clips its opening day before `buildUsageDashboard` slices it.
     const ledgerDays = requestedDays <= 30 ? 30 : requestedDays;
-    const rolling = rollingCalendarDays(requestedDays, timeZone, now());
+    const rolling = usageDays(requestedDays, timeZone, now());
 
     const [usageSnapshot, bots, providerUsageLimits, providerConfig, accountsResult] = await Promise.all([
       deps.readUsageRows({ days: ledgerDays, timeZone }),
@@ -242,11 +262,16 @@ export function createUsageDashboardRoutes(deps: UsageDashboardRoutesDeps) {
     });
   }
 
-  function clearCache() {
+  function clearReads() {
     limits.clear();
     config.clear();
     summaryInflight.clear();
     summaryCache.clear();
+  }
+  /** Everything, a remembered refusal included: for a new T3 token. */
+  function clearCache() {
+    clearReads();
+    summaryDeniedAt = null;
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {

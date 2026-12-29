@@ -16,12 +16,6 @@ export const STATUSES: Record<Kind, string[]> = {
   link: [],
 };
 export const KIND_LABEL: Record<Kind, string> = { project: "Project", task: "To-do", machine: "Machine", service: "Service", repo: "Repo", note: "Note", link: "Link" };
-export const STATUS_LABEL: Record<string, string> = {
-  active: "Active", paused: "Paused", idea: "Idea", done: "Done",
-  todo: "To do", doing: "Doing", waiting: "Waiting",
-  online: "Online", offline: "Offline", unknown: "Unknown",
-  running: "Running", stopped: "Stopped", failing: "Failing", archived: "Archived",
-};
 export const PRIORITIES = ["high", "normal", "low"] as const;
 
 /** Translated counterparts of KIND_LABEL, for the callers that pass a translator. */
@@ -169,10 +163,16 @@ async function reload() {
 }
 
 let source: EventSource | null = null;
+/** `EventSource.CLOSED`, spelled out so a missing EventSource (an old browser, a test) doesn't matter. */
+const CLOSED = 2;
 let users = 0;
 /** Follow the board while a page that shows it is open. Returns a function to stop following. */
 export function followBoard() {
   users += 1;
+  // A stream the browser gave up on (the gateway refused it, or it was offline too long) never reopens
+  // by itself, and a sidebar that keeps following would hold it forever: start a new one and catch up.
+  const dead = source?.readyState === CLOSED;
+  if (dead) { source!.close(); source = null; }
   if (!source && typeof EventSource !== "undefined") {
     source = new EventSource("/api/projects/events");
     source.addEventListener("open", () => set({ live: true }));
@@ -186,7 +186,7 @@ export function followBoard() {
       try { applyChange(JSON.parse((event as MessageEvent).data)); } catch { void reload(); }
     });
   }
-  if (get().status === "idle" || get().status === "error") void reload();
+  if (dead || get().status === "idle" || get().status === "error") void reload();
   return () => {
     users -= 1;
     if (users <= 0 && source) { source.close(); source = null; users = 0; set({ live: false }); }
@@ -265,6 +265,16 @@ export function childrenOf(items: BoardItem[], id: string) {
 
 export function isOpenTask(item: BoardItem) {
   return item.kind === "task" && item.status !== "done" && !item.archived;
+}
+
+/** Ownership follows the explicit field, then a single linked Bot. The creator may be delegating. */
+export function taskOwner(task: BoardItem, bots: Record<string, { name: string }>): string {
+  const owner = task.fields.owner?.trim();
+  if (owner) return owner;
+  const linked = new Set(task.links.filter((link) => link.type === "bot").map((link) => link.slug));
+  if (linked.size !== 1) return "";
+  const [slug] = linked;
+  return bots[slug]?.name || slug;
 }
 
 /** Today in the user's own calendar, for due dates. */

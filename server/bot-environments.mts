@@ -14,6 +14,8 @@ export type ScheduledTaskRecord = UsageRoutine & {
   title?: string;
   lastRunAt?: string | null;
   lastRunStatus?: string | null;
+  lastRunQueued?: boolean;
+  lastRunInProgress?: boolean;
   runCount?: number;
   [key: string]: unknown;
 };
@@ -104,7 +106,7 @@ export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentI
       if (owner) return owner.activeEnvironmentId ?? owner.environmentId ?? null;
       const allRooms = await rooms.list().catch(() => []);
       for (const room of allRooms) {
-        const member = [...room.members, ...(room.formerMembers ?? [])].find((m) => m.threadId === threadId);
+        const member = [...room.members, ...(room.formerMembers ?? [])].find((m) => m.threadId === threadId || m.pendingLaunch?.threadId === threadId);
         if (member) {
           const bot = bots.find((b) => b.slug === member.slug);
           if (bot) return bot.activeEnvironmentId ?? bot.environmentId ?? null;
@@ -117,7 +119,11 @@ export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentI
   // Main and room threads have an explicit placement. Side conversations only appear in the T3 shell.
   // Concurrent shell and projection reads coalesce per machine/client inside `pool`.
   async function previewProjection(threadId: string): Promise<ThreadProjection | null> {
-    const projection = (env: string) => pool.observeThreadProjection<ThreadProjection | null>(env, threadId);
+    // Says which machine it came from, so a preview can tell this thread's own machine from another (#555).
+    const projection = async (env: string) => {
+      const read = await pool.observeThreadProjection<ThreadProjection | null>(env, threadId);
+      return read ? { ...read, environmentId: env } : read;
+    };
     const known = await environmentForRoomPayload({ threadId });
     if (known) return projection(known);
     if (!remoteOnly) {

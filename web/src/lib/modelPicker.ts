@@ -3,12 +3,13 @@
 // packages/shared/src/searchRanking.ts. T3's model ordering, search ranking, and Threebot's
 // account-aware availability & quota presentation helpers.
 import {
-  isUsageWarning,
-  usageDisplayPercent,
+  describeQuotaWindow,
+  lowestRemainingWindow,
   type ParsedProviderLimit,
   type ProviderLimitWindow,
   type ProviderWindowKind,
-} from "../../../shared/usage.mts";
+  type QuotaLevel,
+} from "./usageApi";
 import { getDisplayModelName } from "./modelTraits";
 import type { Provider, ProviderModel, ProviderModelPreferences } from "./types";
 
@@ -390,6 +391,10 @@ export type AccountQuotaWindowSummary = {
   kind: ProviderWindowKind;
   usedPercent: number;
   remainingPercent: number;
+  isSubOnePercent: boolean;
+  fillPercent: number;
+  level: QuotaLevel;
+  stale: boolean;
   resetsAt: string | null;
   resetMs: number | null;
   warning: boolean;
@@ -412,54 +417,55 @@ const WINDOW_KIND_URGENCY: Record<ProviderWindowKind, number> = {
 };
 
 function summarizeWindow(win: ProviderLimitWindow, now: number): AccountQuotaWindowSummary | null {
-  if (!Number.isFinite(win.usedPercent) || win.usedPercent < 0 || win.usedPercent > 100) return null;
-  const { usedPercent } = win;
-  const remainingPercent = 100 - usageDisplayPercent(usedPercent);
+  const description = describeQuotaWindow(win, now);
+  if (!description) return null;
   const resetTimestamp = win.resetsAt ? Date.parse(win.resetsAt) : Number.NaN;
-  const resetsAt = Number.isFinite(resetTimestamp) ? win.resetsAt : null;
-  const resetMs = resetsAt ? resetTimestamp - now : null;
   return {
     id: win.id,
     label: win.label,
     kind: win.kind,
-    usedPercent,
-    remainingPercent,
-    resetsAt,
-    resetMs,
-    warning: isUsageWarning(usedPercent),
-    exhausted: remainingPercent === 0,
+    usedPercent: win.usedPercent,
+    remainingPercent: description.remainingPercent,
+    isSubOnePercent: description.isSubOnePercent,
+    fillPercent: description.fillPercent,
+    level: description.level,
+    stale: description.stale,
+    resetsAt: Number.isFinite(resetTimestamp) ? win.resetsAt : null,
+    resetMs: description.resetMs,
+    warning: !description.stale && description.level === "low",
+    exhausted: description.exhausted,
   };
 }
 
 /**
  * Summarize a provider account's real quota windows into remaining % and reset countdowns.
- * Returns `null` when limits are unavailable or empty — never fabricates a quota.
+ * `primary` is the account's lowest-remaining window (live windows first), so the tab pill and
+ * the compact strip always explain the same window. Returns `null` when limits are unavailable
+ * or empty — never fabricates a quota.
  */
 export function summarizeAccountQuota(
   limit: ParsedProviderLimit | null | undefined,
   now = Date.now(),
 ): AccountQuotaSummary | null {
   if (!limit || limit.unavailable || !Array.isArray(limit.windows) || limit.windows.length === 0) return null;
-  const windows = limit.windows
-    .map((win) => summarizeWindow(win, now))
-    .filter((win): win is AccountQuotaWindowSummary => win !== null);
-  if (windows.length === 0) return null;
+  const entries = limit.windows.flatMap((win) => {
+    const summary = summarizeWindow(win, now);
+    return summary ? [{ win, summary }] : [];
+  });
+  if (entries.length === 0) return null;
 
-  const ordered = windows.toSorted(
+  const ordered = entries.map((entry) => entry.summary).toSorted(
     (a, b) => WINDOW_KIND_URGENCY[a.kind] - WINDOW_KIND_URGENCY[b.kind] || b.usedPercent - a.usedPercent,
   );
-  const general = ordered.filter((win) => !win.label.includes("·"));
-  const primaryPool = general.length > 0 ? general : ordered;
-  // The bottleneck: least left, then the shortest window, then the soonest reset.
-  const primary = primaryPool.toSorted((a, b) =>
-    b.usedPercent - a.usedPercent
-    || WINDOW_KIND_URGENCY[a.kind] - WINDOW_KIND_URGENCY[b.kind]
-    || (a.resetMs ?? Infinity) - (b.resetMs ?? Infinity))[0];
+  const first = ordered[0];
+  if (!first) return null;
+  const lowest = lowestRemainingWindow(limit, now);
+  const primary = (lowest && entries.find((entry) => entry.win === lowest.window)?.summary) || first;
 
   return {
     instanceId: limit.id,
     primary,
-    windows: ordered,
+    windows: [primary, ...ordered.filter((win) => win !== primary)],
     checkedAt: limit.checkedAt ?? null,
   };
 }

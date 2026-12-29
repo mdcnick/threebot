@@ -48,6 +48,7 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { AppsPane as McpServersPane } from ${JSON.stringify(`${src}components/AppsPane.tsx`)};
+      export { MachinesPane } from ${JSON.stringify(`${src}components/MachinesPane.tsx`)};
       export { RemoteAccessPane } from ${JSON.stringify(`${src}components/RemoteAccessPane.tsx`)};
       export { useApp, subscribeTasks, syncRemoteTasks, setTaskEnabled, runTaskNow, deleteTask } from ${JSON.stringify(`${src}store.ts`)};
       export { changeRoutineEnabled } from ${JSON.stringify(`${src}lib/routines.ts`)};
@@ -57,7 +58,7 @@ const bundle = await buildOnce({
 const temp = await mkdtemp(join(tmpdir(), "bot-fleet-tests-"));
 const file = join(temp, "test.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, McpServersPane, RemoteAccessPane, useApp, subscribeTasks, syncRemoteTasks, setTaskEnabled, runTaskNow, deleteTask, changeRoutineEnabled, t3 } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, MachinesPane, McpServersPane, RemoteAccessPane, useApp, subscribeTasks, syncRemoteTasks, setTaskEnabled, runTaskNow, deleteTask, changeRoutineEnabled, t3 } = await import(pathToFileURL(file).href);
 after(async () => { for (const c of channels) { c.port1.close(); c.port2.close(); } await window.happyDOM.close(); await rm(temp, { recursive: true, force: true }); });
 
 // ---------- the gateway ----------
@@ -92,6 +93,106 @@ const labelled = (label: string) => document.querySelector<HTMLElement>(`[aria-l
 const type = async (input: HTMLInputElement, value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
   input.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+});
+
+// ---------- Settings → Machines ----------
+const inviteCode = "TB-ABCDEF-FEDCBA-123456";
+const primaryUrl = "https://primary.tail.ts.net:9443";
+const expiresAt = "2026-12-14T22:00:00.000Z";
+
+test("Machines explains where to pair Threebot nodes and copies the generated address and code", async (t) => {
+  Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+  const writeText = t.mock.method(navigator.clipboard, "writeText", async (_value: string) => {});
+  gateway = ({ url }) => {
+    if (url === "/api/machines?fresh=1") return { machines: [mac], linksSupported: true };
+    if (url === "/api/cluster/status") return { enabled: true, primaryUrl, peers: [] };
+    if (url === "/api/cluster/join-code") return { code: inviteCode, expiresAt, primaryUrl, primaryUrlAccess: "private" };
+    return {};
+  };
+  await render(h(MachinesPane, { save: async () => true }));
+  assert.match(host.textContent, /T3 machine linking lets Bots run coding work and move threads/);
+  assert.match(host.textContent, /Sync Bot profiles, memory, context snapshots and encrypted Vault between Threebot installations/);
+  assert.match(host.textContent, /Generate a code on your primary Threebot node\. On the other machine, open Join another node/);
+  await click(byText("button", "Generate join code"));
+  assert.match(host.textContent, /This node’s private address/);
+  assert.match(host.textContent, /primary\.tail\.ts\.net:9443/);
+  assert.ok(host.textContent.includes(inviteCode));
+  await click(byText("button", "Copy address"));
+  await click(byText("button", "Copy code"));
+  assert.deepEqual(writeText.mock.calls.map((call) => call.arguments), [[primaryUrl], [inviteCode]]);
+});
+
+test("Machines explains the required configuration when a join address is public", async () => {
+  gateway = ({ url }) => {
+    if (url === "/api/cluster/status") return { enabled: true, primaryUrl, peers: [] };
+    if (url === "/api/cluster/join-code") return { code: inviteCode, expiresAt, primaryUrl: "https://gateway.example", primaryUrlAccess: "public" };
+    if (url === "/api/machines?fresh=1") return { machines: [mac], linksSupported: true };
+    return {};
+  };
+  await render(h(MachinesPane, { save: async () => true }));
+  await click(byText("button", "Generate join code"));
+  assert.match(host.textContent, /This node’s public address/);
+  assert.match(host.textContent, /set THREEBOT_CLUSTER_PEER_ORIGINS on each node to the other node’s exact HTTPS origin/);
+  assert.ok(byText("button", "Copy address"));
+  assert.ok(byText("button", "Copy code"));
+});
+
+test("Machines keeps the join code visible when this node has no private address", async () => {
+  gateway = ({ url }) => {
+    if (url === "/api/cluster/status") return { enabled: true, primaryUrl, peers: [] };
+    if (url === "/api/cluster/join-code") return { code: inviteCode, expiresAt, primaryUrl: null };
+    if (url === "/api/machines?fresh=1") return { machines: [mac], linksSupported: true };
+    return {};
+  };
+  await render(h(MachinesPane, { save: async () => true }));
+  await click(byText("button", "Generate join code"));
+  assert.match(host.textContent, /No private HTTPS address is configured for this node/);
+  assert.equal(byText("button", "Copy address"), undefined);
+  assert.ok(byText("button", "Copy code"));
+});
+
+test("Machines offers detected HTTPS origins and explains unreachable gateways, including on older Safari", async (t) => {
+  const parse = Object.getOwnPropertyDescriptor(URL, "parse")!;
+  Object.defineProperty(URL, "parse", { configurable: true, value: undefined });
+  t.after(() => Object.defineProperty(URL, "parse", parse));
+  const url = "https://windows.tail.ts.net:8443";
+  const linked = [
+    machine("env-win", "Windows", { threebotStatus: "detected", threebotUrl: url, threebotVersion: "0.1.53" }),
+    machine("env-gone", "Gateway offline", { threebotStatus: "unreachable", threebotHttpStatus: 502,
+      threebotUrl: "https://offline.tail.ts.net:9443", threebotUnreachableUrl: "https://offline.tail.ts.net:9443", threebotVersion: "0.1.53" }),
+    machine("env-timeout", "Timed out", { threebotStatus: "unreachable" }),
+    machine("env-missing", "Missing", { threebotStatus: "not_detected" }),
+    machine("env-http", "HTTP only", { threebotStatus: "detected", threebotUrl: "http://plain.lan:3780" }),
+  ];
+  gateway = ({ url }) => {
+    if (url === "/api/machines?fresh=1") return {
+      machines: [mac, ...linked.map((peer) => ({ ...peer, route: "linked", paired: false }))], linksSupported: true,
+    };
+    if (url === "/api/cluster/status") return { enabled: true, peers: [] };
+    if (url === "/api/cluster/join") throw new Error("Peer refused join");
+    return {};
+  };
+  await render(h(MachinesPane, { save: async () => true }));
+  const row = (id: string) => host.querySelector(`[data-machine="${id}"]`).textContent;
+  assert.match(row("env-gone"), /Threebot unreachable \(HTTP 502\)/);
+  assert.match(row("env-gone"), /restart Threebot or its background launcher and check the service and port/);
+  assert.match(row("env-timeout"), /Threebot unreachable/);
+  assert.match(row("env-missing"), /No Threebot detected/);
+  await click(byText("button", "Join another node"));
+  const input = labelled("Primary Threebot HTTPS address") as HTMLInputElement;
+  assert.equal(input.value, "");
+  const options = [...host.querySelectorAll("button[aria-pressed]")].map((button) => button.textContent);
+  assert.deepEqual(options, [`Windows · ${url}`]);
+  assert.match(host.querySelector("form").textContent, /Gateway offline · Threebot unreachable \(HTTP 502\) · https:\/\/offline\.tail\.ts\.net:9443/);
+  await click(byText("button", `Windows · ${url}`));
+  assert.equal(input.value, url);
+  await type(input, "https://custom.lan:10443");
+  await type(labelled("Join code") as HTMLInputElement, inviteCode);
+  await click(byText("button", "Join"));
+  assert.deepEqual(writes().find(([, path]) => path === "/api/cluster/join"), [
+    "POST", "/api/cluster/join", { peerUrl: "https://custom.lan:10443", code: inviteCode },
+  ]);
+  assert.ok(labelled("Primary Threebot HTTPS address"));
 });
 
 // ---------- Settings → MCP servers ----------

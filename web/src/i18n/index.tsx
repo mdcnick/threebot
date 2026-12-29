@@ -137,9 +137,9 @@ export async function loadLocaleCatalog(
 
   if (usingDefault) {
     defaultInFlight.set(locale, task);
-    void task.finally(() => {
-      if (defaultInFlight.get(locale) === task) defaultInFlight.delete(locale);
-    });
+    // Not `finally`: its own promise would reject too, with nobody listening.
+    const settled = () => { if (defaultInFlight.get(locale) === task) defaultInFlight.delete(locale); };
+    void task.then(settled, settled);
   }
   return task;
 }

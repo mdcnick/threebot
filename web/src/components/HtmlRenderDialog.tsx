@@ -17,11 +17,13 @@ import {
   parseHtmlRenderMessage,
   renderHtmlToPngBlob,
   safeDownloadFilename,
+  scrollHtmlRenderFrameTo,
   stepHtmlRenderZoom,
   triggerBlobDownload,
   type HtmlRenderThemeTokens,
 } from "../lib/htmlRenderProtocol";
 import { useHtmlRenderTheme } from "../lib/useHtmlRenderTheme";
+import { useHtmlRenderLinks } from "./HtmlRenderLinkPrompt";
 import { globalShortcutsActive, useGlobalShortcutsActive } from "../lib/shortcuts";
 import "./HtmlRender.css";
 
@@ -146,6 +148,16 @@ export function HtmlRenderDialog({
     [html, instanceId, open],
   );
 
+  // Inside the modal `<dialog>`: the rest of the page is inert, so the prompt renders in place. It belongs
+  // to one document: closing the dialog, a new `html`, Reload, or the frame reloading itself drops it.
+  const linkResetKey = useMemo(() => ({ srcDoc, open }), [srcDoc, open]);
+  const { openLink, clearPrompt: clearLinkPrompt, prompt: linkPrompt } = useHtmlRenderLinks(iframeRef, {
+    inline: true,
+    resetKey: linkResetKey,
+  });
+  const clearLinkPromptRef = useRef(clearLinkPrompt);
+  clearLinkPromptRef.current = clearLinkPrompt;
+
   const pushTheme = useCallback((tokens: HtmlRenderThemeTokens, forwardCommandPaletteShortcut = shortcutsActiveRef.current) => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
@@ -251,7 +263,8 @@ export function HtmlRenderDialog({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onCloseRef.current();
+        // An open link prompt takes Escape first (it also listens itself, in the capture phase).
+        if (!clearLinkPromptRef.current()) onCloseRef.current();
         return;
       }
       const mod = event.metaKey || event.ctrlKey;
@@ -276,12 +289,20 @@ export function HtmlRenderDialog({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, forwardCommandPalette]);
 
-  // Listen for validated bridge messages from the dialog iframe (`ready`, `resize`, `shortcut`).
+  // Listen for validated bridge messages from the dialog iframe (`ready`, `resize`, `shortcut`, `open-link`).
   useEffect(() => {
     if (!open) return;
     const onMessage = (event: MessageEvent<unknown>) => {
       const parsed = parseHtmlRenderMessage(event, iframeRef.current?.contentWindow, instanceId);
       if (!parsed) return;
+      if (parsed.kind === "open-link") {
+        openLink(parsed);
+        return;
+      }
+      if (parsed.kind === "scroll") {
+        scrollHtmlRenderFrameTo(iframeRef.current, parsed.top);
+        return;
+      }
       if (parsed.kind === "ready") {
         pushTheme(activeThemeRef.current);
         return;
@@ -292,7 +313,7 @@ export function HtmlRenderDialog({
       }
       if (parsed.kind === "shortcut") {
         if (parsed.key === "Escape") {
-          onCloseRef.current();
+          if (!clearLinkPromptRef.current()) onCloseRef.current();
         } else if (parsed.key === "k" && (parsed.metaKey || parsed.ctrlKey) && globalShortcutsActive()) {
           forwardCommandPalette(parsed.metaKey, parsed.ctrlKey, parsed.shiftKey, parsed.altKey);
         }
@@ -300,7 +321,7 @@ export function HtmlRenderDialog({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [open, instanceId, pushTheme, forwardCommandPalette]);
+  }, [open, instanceId, pushTheme, forwardCommandPalette, openLink]);
 
   if (!open) return null;
 
@@ -367,7 +388,7 @@ export function HtmlRenderDialog({
       data-zoom={zoom}
       onCancel={(event) => {
         event.preventDefault();
-        onClose();
+        if (!clearLinkPrompt()) onClose();
       }}
       onClose={() => onClose()}
     >
@@ -461,7 +482,10 @@ export function HtmlRenderDialog({
             <button
               type="button"
               className="underline font-medium text-accent"
-              onClick={onReloadUpdate}
+              onClick={() => {
+                clearLinkPrompt();
+                onReloadUpdate();
+              }}
             >
               Reload
             </button>
@@ -493,7 +517,10 @@ export function HtmlRenderDialog({
               srcDoc={srcDoc}
               title={safeTitle}
               sandbox={HTML_RENDER_SANDBOX}
-              onLoad={() => pushTheme(activeThemeRef.current)}
+              onLoad={() => {
+                clearLinkPrompt();
+                pushTheme(activeThemeRef.current);
+              }}
               style={{
                 width: `${layoutWidth}px`,
                 height: `${contentHeight}px`,
@@ -505,6 +532,7 @@ export function HtmlRenderDialog({
         </div>
       </div>
 
+      {linkPrompt}
       {footer}
     </dialog>
   );

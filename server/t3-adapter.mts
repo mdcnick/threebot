@@ -99,17 +99,6 @@ export type T3ShellSnapshot = {
   projects?: Array<{ id: string; title?: string; workspaceRoot?: string; archivedAt?: string | null; defaultModelSelection?: unknown; [key: string]: unknown }>;
 };
 
-export type T3ScheduledTask = {
-  id: string;
-  title?: string;
-  projectId?: string | null;
-  threadId?: string | null;
-  lastRunAt?: string | null;
-  lastRunStatus?: string | null;
-  runCount?: number;
-  [key: string]: unknown;
-};
-
 export type T3StreamHandle = {
   done: Promise<unknown>;
   cancel: () => void;
@@ -193,14 +182,6 @@ export function createT3Adapter({
     return stream("peerLinks.subscribeThread", input, onItem);
   }
 
-  async function linkedThreadHistoryPage(input: { environmentId: string; threadId: string; cursor: string }) {
-    return call("peerLinks.threadHistoryPage", input, 20_000);
-  }
-
-  async function linkedThreadItem(input: { environmentId: string; threadId: string; itemId: string; revision?: string }) {
-    return call("peerLinks.threadItem", input, 20_000);
-  }
-
   async function threadHandoffOptions(threadId: string): Promise<{ options: T3HandoffOption[] }> {
     return call<{ options: T3HandoffOption[] }>("threadHandoff.options", { threadId }, 20_000);
   }
@@ -249,8 +230,6 @@ export function createT3Adapter({
     pairClient,
     pairLink,
     subscribeLinkedThread,
-    linkedThreadHistoryPage,
-    linkedThreadItem,
     threadHandoffOptions,
     threadHandoffStart,
     threadHandoffCancel,

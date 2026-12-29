@@ -22,7 +22,8 @@ for (const key of ["window", "document", "navigator", "localStorage", "HTMLEleme
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-type Reply = { status?: number; body: unknown };
+/** `gate`: the reply waits for it, to stand in for a slow request. */
+type Reply = { status?: number; body: unknown; gate?: Promise<void> };
 const calls: Array<{ path: string; body: Record<string, unknown> | null }> = [];
 /** What the gateway answers next, per path. */
 let script: Record<string, Reply[]> = {};
@@ -36,6 +37,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   calls.push({ path, body });
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
   const next = script[path]?.shift();
+  if (next?.gate) await next.gate;
   if (next) {
     const answer = next.body as { session?: unknown };
     if (answer?.session) current = answer.session;
@@ -171,6 +173,204 @@ test("an account from the picker signs in through credentials, a terminal reply 
     assert.deepEqual(bodyOf(RESPOND), { action: "accept" });
     assert.deepEqual(opened.map((tab) => [tab.href, tab.closed]), [["https://auth.example.test/approve", false]], "the tab is reserved before consent, then loads the page");
     assert.match(document.querySelector('[data-provider="codex"]')!.textContent!, /Connected/);
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("a pasted one-time code (callbackKind \"code\") is a masked input sent as callbackUrl; the address prompt stays for \"url\" and older T3", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [
+    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "code" })) } },
+    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "url" })) } },
+    { body: { supported: true, session: session("waiting", oauth({})) } },
+  ];
+  script[COMPLETE] = [{ body: { session: session("verifying", { kind: "progress", message: "Checking the sign-in…" }) } }];
+  script["/api/t3/providers/auth/auth-1/cancel"] = Array.from({ length: 3 }, () => ({ body: { session: session("cancelled", null) } }));
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    const code = input("Paste the code");
+    assert.equal(code.type, "password");
+    assert.equal(code.getAttribute("autocomplete"), "off");
+    assert.equal(code.getAttribute("spellcheck"), "false");
+    assert.equal(code.placeholder, "Paste the code");
+    assert.equal(document.querySelector('input[aria-label="Address the sign-in page ended on"]'), null);
+    await type(code, "  abc123#state  ");
+    await submit(code);
+    assert.deepEqual(bodyOf(COMPLETE), { callbackUrl: "abc123#state" });
+    await click(button("Cancel"));
+
+    for (const label of ["url", "omitted"]) {
+      await click(button(/Try again|Connect/));
+      const address = input("Address the sign-in page ended on");
+      assert.equal(address.type, "text", `${label}: the address isn't masked`);
+      assert.equal(address.placeholder, "Paste the address you ended on");
+      assert.equal(document.querySelector('input[aria-label="Paste the code"]'), null);
+      await click(button("Cancel"));
+    }
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("a pasted code never lingers: cleared on submit, a rejected submit shows fixed text, and a new step or cancel starts empty", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const CANCEL = "/api/t3/providers/auth/auth-1/cancel";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  const poll = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); });
+  script[START] = [
+    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } },
+    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } },
+  ];
+  script[COMPLETE] = [{ status: 400, body: { error: "Invalid code Zq81x#st4te" } }];
+  script[CANCEL] = [{ body: { session: session("cancelled", null) } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    await type(input("Paste the code"), "Zq81x#st4te");
+    // The code field is uncontrolled: what was typed is in the input only, not in the DOM's markup.
+    assert.equal(input("Paste the code").value, "Zq81x#st4te");
+    assert.doesNotMatch(document.body.innerHTML, /Zq81x|st4te/);
+    assert.equal(button("Finish").disabled, false);
+    await submit(input("Paste the code"));
+    assert.deepEqual(bodyOf(COMPLETE), { callbackUrl: "Zq81x#st4te", interactionId: "b1" }, "the paste names the step it was for");
+    assert.equal(document.querySelector("[role=alert]")?.textContent, "That didn't work. Check the code and try again.");
+    assert.doesNotMatch(document.body.innerHTML, /Zq81x|st4te/, "neither the code nor the gateway's words about it");
+    await poll(); // the sign-in is still waiting at T3: its step comes back, empty
+    assert.equal(input("Paste the code").value, "");
+    assert.equal(button("Finish").disabled, true);
+
+    // T3 replaces the interaction with one for the same page and kind: a fresh, empty field.
+    await type(input("Paste the code"), "Zq81x");
+    current = session("waiting", oauth({ callbackKind: "code", interactionId: "b2" }));
+    await poll();
+    assert.equal(input("Paste the code").value, "");
+
+    // T3 moves on to an address while a code is half typed: the address field starts empty.
+    await type(input("Paste the code"), "Zq81x");
+    current = session("waiting", oauth({ callbackKind: "url" }));
+    await poll();
+    const address = input("Address the sign-in page ended on");
+    assert.deepEqual([address.type, address.value], ["text", ""]);
+    assert.equal(document.querySelector('input[aria-label="Paste the code"]'), null);
+
+    // A new sign-in page (same kind) is a new paste-back too.
+    await type(address, "http://localhost:1/cb?code=old");
+    current = session("waiting", oauth({ callbackKind: "url", authorizationUrl: "https://claude.example.test/oauth?again=1" }));
+    await poll();
+    assert.equal(input("Address the sign-in page ended on").value, "");
+
+    // Cancelling drops what was typed; the next sign-in starts empty.
+    await type(input("Address the sign-in page ended on"), "http://localhost:1/cb?code=abc");
+    await click(button("Cancel"));
+    await click(button(/Try again/));
+    assert.equal(input("Paste the code").value, "");
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("a paste for a step T3 has replaced (409) shows the new step at once, empty, with no error", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [{ body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } }];
+  script[COMPLETE] = [{ status: 409, body: { error: "The sign-in page changed. Check it and paste again." } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    current = session("waiting", oauth({ callbackKind: "url", interactionId: "u1" })); // the gateway moved on; this page hasn't polled yet
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    assert.deepEqual(bodyOf(COMPLETE), { callbackUrl: "Zq81x#st4te", interactionId: "b1" });
+    assert.equal(document.querySelector("[role=alert]"), null);
+    assert.equal(input("Address the sign-in page ended on").value, "");
+    assert.doesNotMatch(document.body.innerHTML, /Zq81x|st4te/);
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("a late read after a 409 can't undo a newer finished sign-in", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const GET = "/api/t3/providers/auth/auth-1";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [{ body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    let release: () => void = () => {};
+    // The refresh after the 409 is slow, and what it read (a waiting step, even stamped later) is out of date by the time it lands.
+    script[GET] = [{ body: { session: session("waiting", oauth({ callbackKind: "url", interactionId: "u1" }), { updatedAt: 99 }) }, gate: new Promise<void>((resolve) => { release = resolve; }) }];
+    script[COMPLETE] = [{ status: 409, body: { error: "The sign-in page changed. Check it and paste again." } }];
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    // Meanwhile the live updates finish the sign-in.
+    current = session("signed-in", { kind: "done", account: null }, { updatedAt: 3 });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); });
+    assert.match(document.querySelector('[data-provider="codex"]')!.textContent!, /Connected/);
+    await act(async () => { release(); await flush(); });
+    assert.match(document.querySelector('[data-provider="codex"]')!.textContent!, /Connected/, "still connected after the late read");
+    assert.equal(document.querySelector('input[aria-label="Address the sign-in page ended on"]'), null);
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("a late failed read after a 409 can't undo a newer finished sign-in either", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const GET = "/api/t3/providers/auth/auth-1";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [{ body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    let release: () => void = () => {};
+    script[GET] = [{ status: 503, body: { error: "T3 Code couldn't do that right now." }, gate: new Promise<void>((resolve) => { release = resolve; }) }];
+    script[COMPLETE] = [{ status: 409, body: { error: "The sign-in page changed. Check it and paste again." } }];
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    current = session("signed-in", { kind: "done", account: null }, { updatedAt: 3 });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); });
+    const card = () => document.querySelector('[data-provider="codex"]')!;
+    assert.match(card().textContent!, /Connected/);
+    await act(async () => { release(); await flush(); });
+    assert.match(card().textContent!, /Connected/, "still connected after the late failure");
+    assert.equal(card().querySelector("[role=alert]"), null);
+    assert.ok(![...card().querySelectorAll("button")].some((candidate) => candidate.textContent === "Try again"));
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("a late failed read after a 409 can't hide the new step the live updates brought", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const GET = "/api/t3/providers/auth/auth-1";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [{ body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    let release: () => void = () => {};
+    script[GET] = [{ status: 503, body: { error: "T3 Code couldn't do that right now." }, gate: new Promise<void>((resolve) => { release = resolve; }) }];
+    script[COMPLETE] = [{ status: 409, body: { error: "The sign-in page changed. Check it and paste again." } }];
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    // The live updates bring the replacement step (same session, still waiting).
+    current = session("waiting", oauth({ callbackKind: "url", interactionId: "u1" }), { updatedAt: 2 });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); });
+    assert.equal(input("Address the sign-in page ended on").value, "");
+    await act(async () => { release(); await flush(); });
+    const card = document.querySelector('[data-provider="codex"]')!;
+    assert.ok(card.querySelector('input[aria-label="Address the sign-in page ended on"]'), "the new step stays");
+    assert.equal(card.querySelector("[role=alert]"), null);
+    assert.ok(![...card.querySelectorAll("button")].some((candidate) => candidate.textContent === "Try again"));
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("an identical update while a submit is open doesn't hide that submit's failure", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [{ body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    let release: () => void = () => {};
+    script[COMPLETE] = [{ status: 400, body: { error: "Invalid code" }, gate: new Promise<void>((resolve) => { release = resolve; }) }];
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); }); // a poll repeats the same step
+    await act(async () => { release(); await flush(); });
+    assert.equal(document.querySelector("[role=alert]")?.textContent, "That didn't work. Check the code and try again.");
   } finally { await act(async () => root.unmount()); }
 });
 

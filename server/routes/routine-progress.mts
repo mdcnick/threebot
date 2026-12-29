@@ -5,9 +5,17 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Bot } from "../main-bot.mts";
 import { clearRoutineProgress, inspectRoutineProgress } from "../routine-progress.mts";
 import { routineOwner, type RoutineRecord } from "../routine-alerts.mts";
+import { isRoutineRunning } from "../../shared/routine-status.mts";
 
 /** The parts of a T3 scheduled task this route reads: whose it is, and whether a run is in progress. */
-export type ProgressRoutineTask = { id: string; projectId?: string | null; threadId?: string | null; lastRunStatus?: string | null };
+export type ProgressRoutineTask = {
+  id: string;
+  projectId?: string | null;
+  threadId?: string | null;
+  lastRunStatus?: string | null;
+  lastRunQueued?: boolean;
+  lastRunInProgress?: boolean;
+};
 
 type ReadBody = (req: IncomingMessage, limit?: number) => Promise<any>;
 
@@ -84,7 +92,7 @@ export function createRoutineProgressRoutes({
         }
       }
 
-      if (task.lastRunStatus === "running") return answer(res, 409, { code: "running", message: RUNNING_PROGRESS });
+      if (isRoutineRunning(task)) return answer(res, 409, { code: "running", message: RUNNING_PROGRESS });
       let expectedUpdatedAt: string | null | undefined;
       try {
         const body = await readBody(req, 16_384);

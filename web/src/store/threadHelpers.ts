@@ -1,6 +1,7 @@
+import { findRequest, requestStatus } from "../lib/runtimeRequests";
 import { threadKey } from "../lib/t3";
 import type { PeerLink } from "../lib/t3Cards";
-import type { Bot, ScheduledTask, ThreadMeta, ThreadShell, TurnItem } from "../lib/types";
+import type { Bot, RuntimeRequest, ScheduledTask, ThreadMeta, ThreadShell, TurnItem } from "../lib/types";
 import type { ThreadData } from "./context";
 
 export const ACTIVE_RUN_STATUSES = ["preparing", "queued", "starting", "running", "waiting"] as const;
@@ -36,20 +37,40 @@ export function scopedShell(thread: ThreadShell, environmentId?: string): Thread
   };
 }
 
-export function projectionItems(projection: {
+export function projectionItemsWithRetained(projection: {
   visibleTurnItems?: { item: TurnItem }[];
   turnItems?: TurnItem[];
-}): Record<string, TurnItem> {
+  runtimeRequests?: RuntimeRequest[];
+}): { items: Record<string, TurnItem>; offWindowItemIds: string[] } {
   const items: Record<string, TurnItem> = {};
+  const offWindowItemIds: string[] = [];
   for (const v of projection.visibleTurnItems ?? []) items[v.item.id] = v.item;
   if (!projection.visibleTurnItems?.length) {
     for (const i of projection.turnItems ?? []) items[i.id] = i;
   } else {
+    const requests = Object.fromEntries((projection.runtimeRequests ?? []).map((r) => [r.id, r]));
+    const claimed = new Set<string>();
+    for (const v of projection.visibleTurnItems) {
+      if (typeof v.item.requestId === "string" && v.item.requestId && requests[v.item.requestId]) claimed.add(v.item.requestId);
+    }
     for (const i of projection.turnItems ?? []) {
-      if (i.type === "run_interrupt_request" && !items[i.id]) items[i.id] = i;
+      if (typeof i.requestId === "string" && i.requestId && requests[i.requestId]) claimed.add(i.requestId);
+    }
+    for (const i of projection.turnItems ?? []) {
+      if (items[i.id]) continue;
+      if (i.type === "run_interrupt_request") {
+        items[i.id] = i;
+        offWindowItemIds.push(i.id);
+      } else if (i.type === "user_input_request" || i.type === "approval_request") {
+        const request = findRequest(requests, i.requestId, { item: i, claimed });
+        if (request?.status === "pending" && requestStatus(i, request) === "pending") {
+          items[i.id] = i;
+          offWindowItemIds.push(i.id);
+        }
+      }
     }
   }
-  return items;
+  return { items, offWindowItemIds };
 }
 
 export function taskMode(task: ScheduledTask): string {

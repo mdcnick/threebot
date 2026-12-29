@@ -30,7 +30,8 @@ export async function startTestGateway(
     await prepare(root);
     const processHandle = spawn(process.execPath, [fileURLToPath(new URL('../server/gateway.mts', import.meta.url))], {
       env: {
-        PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, 'codex'), HOST: '127.0.0.1', PORT: '0',
+        // os.homedir() reads USERPROFILE on Windows: without it the gateway would work in the developer's own home.
+        PATH: process.env.PATH, HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, 'codex'), HOST: '127.0.0.1', PORT: '0',
         BOTS_ROOT: path.join(root, 'bots'), STATIC_DIR: path.join(root, 'dist'), T3_URL: 'http://127.0.0.1:1', T3_TOKEN: 'fixture-only',
         BOT_MCP_TOKEN: 'fixture-only', BOT_PASSWORD: '', VAULT_FILE: path.join(root, 'vault.enc'), VAULT_KEY_FILE: path.join(root, 'vault-key'),
         CF_ACCESS_TEAM_DOMAIN: 'fixture.invalid', CF_ACCESS_AUD: 'fixture', CF_ACCESS_EMAILS: 'me@example.com',

@@ -206,14 +206,7 @@ export function createRoomEngine({ rooms, rpc, bots, defaults, notify, maskText,
     if (member.threadId) return member;
     const bot = roster.get(member.slug);
     if (!bot) throw new Error(`unknown Bot: ${member.slug}`);
-    const launched = await launchRoomThread({ rpc, room, slug: member.slug, bot, settings: room.settings, defaults: launchDefaults });
-    const updated = await rooms.setMember(room.id, member.slug, {
-      threadId: launched.threadId,
-      status: "ready",
-      model: launched.modelSelection,
-      runtimeMode: launched.runtimeMode,
-    });
-    return updated.members.find((candidate) => candidate.slug === member.slug) ?? member;
+    return launchRoomThread({ rooms, rpc, room, slug: member.slug, bot, settings: room.settings, defaults: launchDefaults });
   }
 
   /**

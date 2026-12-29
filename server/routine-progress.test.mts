@@ -183,15 +183,16 @@ test("a note is plain Markdown on disk, so the user can read and edit it", async
   assert.equal(await readFile(routineProgressFile(directory, "task-1"), "utf8"), "## Where it stands\n- Handled #40\n- Next #41");
 });
 
-test("a linked .bot or routines folder can't lead a note outside the Bot's folder", { skip: process.platform === "win32" }, async (t) => {
+test("a linked .bot or routines folder can't lead a note outside the Bot's folder", async (t) => {
+  const type = process.platform === "win32" ? "junction" : "dir";
   const directory = await botDir(t);
   const outside = await botDir(t);
-  await symlink(outside, path.join(directory, ".bot"));
+  await symlink(outside, path.join(directory, ".bot"), type);
   await assert.rejects(saveRoutineProgress({ botDir: directory, routineId: "task-1", content: "Handled up to #40." }), /outside the Bot's folder/u);
   assert.equal((await readRoutineProgress({ botDir: directory, routineId: "task-1" })).progress, null);
   assert.deepEqual(await readdir(outside), []);
   const other = await botDir(t);
   await mkdir(path.join(other, ".bot"));
-  await symlink(outside, path.join(other, ".bot", "routines"));
+  await symlink(outside, path.join(other, ".bot", "routines"), type);
   await assert.rejects(saveRoutineProgress({ botDir: other, routineId: "task-1", content: "x" }), /outside the Bot's folder/u);
 });

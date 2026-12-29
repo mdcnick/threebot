@@ -14,6 +14,9 @@ export const PALETTES: { id: Palette; label: string; dark: [bg: string, accent: 
   { id: "ocean", label: "Ocean", dark: ["oklch(0.243 0.024 251)", "oklch(0.76 0.11 242)"], light: ["oklch(0.974 0.003 242)", "oklch(0.54 0.12 247)"] },
   { id: "ember", label: "Ember", dark: ["oklch(0.246 0.019 42)", "oklch(0.76 0.12 52)"], light: ["oklch(0.977 0.003 61)", "oklch(0.55 0.13 45)"] },
   { id: "iris", label: "Iris", dark: ["oklch(0.226 0.031 294)", "oklch(0.67 0.17 294)"], light: ["oklch(0.977 0.004 303)", "oklch(0.53 0.15 294)"] },
+  { id: "warm-parchment", label: "Warm Parchment", dark: ["#211b17", "#ffab80"], light: ["#fcf6e9", "#953e24"] },
+  { id: "studio-slate", label: "Studio Slate", dark: ["#181b20", "#80b4ff"], light: ["#f7f8fa", "#064ecc"] },
+  { id: "midnight-glass", label: "Midnight Glass", dark: ["#0a1426", "#76dff5"], light: ["#f1f8fc", "#00617a"] },
 ];
 
 export const DEFAULT_PALETTE: Palette = "amoled";
@@ -69,10 +72,6 @@ export const DOT_BACKGROUNDS: Readonly<Record<"light" | "dark" | "graphite", rea
   dark: ["#0e0e0e", "#1b1b1b", "#232323"],
   graphite: ["#0e0e0e", "#1a1a1a", "#212121"],
 };
-
-export function paletteLabel(id: string | undefined) {
-  return PALETTES.find((palette) => palette.id === id)?.label ?? PALETTES[0].label;
-}
 
 /** Whether the document should use dark tokens for this mode and OS preference. */
 export function isDarkMode(theme: Settings["theme"], systemDark: boolean) {

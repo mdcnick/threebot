@@ -8,7 +8,7 @@ import type { BotRef, McpAuth } from "./vault-mcp.mts";
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 type ToolArgs = Record<string, unknown>;
 
-const threadIdProp = { type: "string", description: "Your main conversation's T3 thread id (in AGENTS.md, or mainThreadId in .bot/bot.json)." };
+const threadIdProp = { type: "string", description: "Your main T3 thread id (in your instructions)." };
 
 /** The search tool, listed beside the Vault, Projects and progress tools on the same server. */
 export const MEMORY_SEARCH_TOOLS = [
@@ -16,7 +16,7 @@ export const MEMORY_SEARCH_TOOLS = [
     name: "memory_search",
     title: "Search your memory",
     description:
-      "Search what you saved earlier: memory/MEMORY.md, the notes in memory/notes/, memory/log.md and the shared memory file. Returns only the matching blocks, each with its path and line numbers, so you don't read whole files to find one line. Read the file a hit names for its full context. Read-only.",
+      "Search what you saved earlier: memory/MEMORY.md, the notes in memory/notes/, memory/log.md and the shared memory file. Returns only the matching blocks, each with its path and line numbers; read the file a hit names for its full context. Read-only.",
     inputSchema: {
       type: "object",
       properties: {

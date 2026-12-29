@@ -7,7 +7,7 @@ import type { BotRef } from "./vault-mcp.mts";
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 type ToolArgs = Record<string, unknown>;
 
-const threadIdProp = { type: "string", description: "Your main conversation's T3 thread id (in AGENTS.md, or mainThreadId in .bot/bot.json)." };
+const threadIdProp = { type: "string", description: "Your main T3 thread id (in your instructions)." };
 const routineIdProp = { type: "string", description: "The routine's id from T3's list_scheduled_tasks." };
 
 /** The progress tools, listed beside the Vault and Projects tools on the same server. */
@@ -16,7 +16,7 @@ export const ROUTINE_PROGRESS_TOOLS = [
     name: "routine_progress_read",
     title: "Read a routine's progress note",
     description:
-      "Read the one progress note a routine keeps between runs: where its work stands and what is left. Read it at the start of a routine run before doing the work again. Returns null until a run saves one.",
+      "The one progress note a routine keeps between runs: where its work stands and what is left. Read it at the start of a run. Returns null until a run saves one.",
     inputSchema: { type: "object", properties: { routineId: routineIdProp, threadId: threadIdProp }, required: ["routineId", "threadId"] },
     annotations: { readOnlyHint: true },
   },

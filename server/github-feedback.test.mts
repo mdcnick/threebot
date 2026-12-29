@@ -22,6 +22,8 @@ import { createFeedbackRoutes } from "./routes/feedback.mts";
 import { createVault } from "./vault.mts";
 import { createBotTools } from "./vault-mcp.mts";
 
+const noDuplicates = async () => [];
+
 function tempDir() {
   return mkdtempSync(path.join(tmpdir(), "threebot-feedback-test-"));
 }
@@ -107,6 +109,7 @@ test("ask mode proposes, deduplicates within 24h, sends with enableBackground, a
   });
   let clock = Date.parse("2026-12-10T10:00:00Z");
   const service = createFeedbackService({
+    findDuplicates: noDuplicates,
     db,
     getMode: async () => mode,
     setMode: async (next) => { mode = next; },
@@ -205,6 +208,7 @@ test("background mode falls back to a pending card when gh is unavailable", asyn
     "gh issue create": enoent,
   });
   const service = createFeedbackService({
+    findDuplicates: noDuplicates,
     db,
     getMode: async () => "background",
     setMode: async () => {},
@@ -241,6 +245,7 @@ test("MCP bot tools expose threebot_suggest_issue only when enabled, and routes 
     "gh issue create": "https://github.com/swk-tools/threebot/issues/77\n",
   });
   const service = createFeedbackService({
+    findDuplicates: noDuplicates,
     db,
     getMode: async () => mode,
     setMode: async (next) => { mode = next; },
@@ -322,6 +327,7 @@ test("concurrent sendProposal deduplicates gh calls and refuses dismissed propos
     return "octocat\n";
   };
   const service = createFeedbackService({
+    findDuplicates: noDuplicates,
     db,
     getMode: async () => "ask",
     setMode: async () => {},

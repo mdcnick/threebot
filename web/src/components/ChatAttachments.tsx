@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { CloudDownload, Download, FileText, LoaderCircle, Pencil, X } from "lucide-react";
-import { assetUrl, threadTarget, toast } from "../store";
+import { assetUrl, machineSigns, threadTarget, toast, useApp } from "../store";
 import { assetKey, assetSource, isAssetSource } from "../lib/assetCopies";
 import { fileGlyphKind, fileTypeLabel, formatSize } from "../lib/fileCards";
 import { FileCard } from "./FileCard";
@@ -74,24 +74,34 @@ export function ChatAttachmentList({ attachments, align = "end", onAsk, owner, t
 
 function Attachment({ attachment, onOpen, owner, threadId }: { threadId?: string; attachment: ChatAttachment; onOpen: () => void; owner?: string }) {
   const environmentId = threadId ? threadTarget(threadId).environmentId : undefined;
+  const signs = useApp((s) => machineSigns(environmentId, s.machines));
   const [thumbnail, setThumbnail] = useState<string | null>(attachment.previewUrl ?? null);
   const [downloadState, setDownloadState] = useState<"idle" | "preparing" | "started" | "error">("idle");
   const operation = useRef<symbol | null>(null);
+  /** The picture on screen: its machine starting or ceasing to sign leaves it as it is. */
+  const loaded = useRef<string | null>(null);
+  const loadKey = JSON.stringify([attachment.id, attachment.name, attachment.previewUrl, attachment.type, environmentId, threadId, owner]);
   useEffect(() => {
+    setDownloadState("idle");
+    return () => { operation.current = null; };
+  }, [loadKey]);
+  useEffect(() => {
+    if (loaded.current === loadKey) return;
+    loaded.current = null;
     let live = true;
-    setThumbnail(attachment.previewUrl ?? null); setDownloadState("idle");
+    setThumbnail(attachment.previewUrl ?? null);
     if (attachment.type === "image" && !attachment.previewUrl) {
       assetSource(
         () => assetUrl({ _tag: "attachment", attachmentId: attachment.id, disposition: "inline" }, environmentId),
         assetKey({ _tag: "attachment", attachmentId: attachment.id }, threadId),
-        { knownBytes: attachment.sizeBytes ?? undefined, owner },
+        { knownBytes: attachment.sizeBytes ?? undefined, owner, allowed: () => live && machineSigns(environmentId) },
       ).then((url) => {
         if (!isAssetSource(url)) throw new Error("Invalid asset response");
-        if (live) setThumbnail(url);
+        if (live) { loaded.current = loadKey; setThumbnail(url); }
       }).catch(() => { if (live) setThumbnail(null); });
     }
-    return () => { live = false; operation.current = null; };
-  }, [attachment.id, attachment.name, attachment.previewUrl, attachment.type, environmentId, threadId, owner]);
+    return () => { live = false; };
+  }, [loadKey, signs]);
   const download = async () => {
     if (operation.current) return;
     const token = Symbol(); operation.current = token; setDownloadState("preparing");
@@ -114,21 +124,26 @@ function Attachment({ attachment, onOpen, owner, threadId }: { threadId?: string
   const { ref, open, viewer } = useOpenImage(attachment.fileKind === "image" ? { scopeThreadId: threadId, key: `attachment:${attachment.id}`, alt: attachment.name, name: attachment.name,
     resource: { _tag: "attachment", attachmentId: attachment.id, disposition: "inline" }, download: { _tag: "attachment", attachmentId: attachment.id, disposition: "attachment" } } : null);
   const { name, detail } = presentation(attachment);
+  const DownloadIcon = downloadState === "preparing" ? LoaderCircle : image ? Download : CloudDownload;
+  const downloadButton = (
+    <button type="button" onClick={download} disabled={downloadState === "preparing"} aria-label={`Download ${name}`} title={`Download ${name}`}
+      className={clsx(
+        "grid size-9 shrink-0 place-items-center rounded-full text-muted hover:text-fg hover:inset-ring hover:inset-ring-fg/60 focus-visible:outline-2 focus-visible:outline-fg disabled:opacity-50 pointer-coarse:size-11",
+        image ? "absolute right-1 bottom-1 border border-line bg-elevated hover:bg-chat focus-visible:-outline-offset-4"
+          : "hover:bg-hover focus-visible:outline-offset-2",
+      )}>
+      <DownloadIcon size={image ? 15 : 18} aria-hidden="true" className={downloadState === "preparing" ? "motion-safe:animate-spin" : undefined} />
+    </button>
+  );
   return <div className="min-w-0 max-w-full">
-    {image ? <div className="chat-attachment group relative flex min-w-0 max-w-full items-center gap-1 rounded-2xl">
+    {image ? <div className="chat-attachment relative flex min-w-0 max-w-full items-center gap-1 rounded-2xl">
       <button type="button" ref={ref} onClick={open} aria-label={`Open ${attachment.name}`} title={attachment.name} className="min-w-0 overflow-hidden rounded-2xl text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent">
-        <img src={thumbnail} alt={attachment.name} onError={() => setThumbnail(null)} className="chat-attachment-image max-h-56 max-w-[260px] rounded-2xl border border-line object-cover" />
+        <img src={thumbnail} alt={attachment.name} onError={() => { loaded.current = null; setThumbnail(null); }} className="chat-attachment-image max-h-56 max-w-[260px] rounded-2xl border border-line object-cover" />
       </button>
-      <button type="button" onClick={download} disabled={downloadState === "preparing"} aria-label={`Download ${attachment.name}`} title={`Download ${attachment.name}`}
-        className="absolute right-1 bottom-1 grid size-9 shrink-0 place-items-center rounded-full border border-line bg-elevated/90 text-muted hover:bg-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">
-        {downloadState === "preparing" ? <LoaderCircle size={15} aria-hidden="true" className="animate-spin" /> : <Download size={15} aria-hidden="true" />}
-      </button>
+      {downloadButton}
     </div>
       : <FileCard name={name} detail={detail} kind={fileGlyphKind(attachment.name)} onOpen={attachment.fileKind === "image" ? open : onOpen} buttonRef={ref}>
-        <button type="button" onClick={download} disabled={downloadState === "preparing"} aria-label={`Download ${attachment.name}`} title={`Download ${attachment.name}`}
-          className="grid size-[18px] place-items-center rounded-full text-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">
-          {downloadState === "preparing" ? <LoaderCircle size={18} aria-hidden="true" className="animate-spin" /> : <CloudDownload size={18} aria-hidden="true" />}
-        </button>
+        {downloadButton}
       </FileCard>}
     {downloadState === "error" && <p role="alert" className="px-2 pt-1 text-[12px] text-muted">Couldn't download. Try again.</p>}
     {viewer}
@@ -155,6 +170,7 @@ function PendingAttachment({ attachment: a, state, progress = 0, onRemove, onRet
   const t = useT();
   // A draft restored after a reload or a room switch keeps only metadata: sign the uploaded picture again.
   const restored = a.type === "image" && !a.previewUrl && state === "ready";
+  const signs = useApp((s) => machineSigns(a.environmentId, s.machines));
   const [signed, setSigned] = useState<string | null>(null);
   const [annotating, setAnnotating] = useState(false);
   useEffect(() => {
@@ -163,43 +179,43 @@ function PendingAttachment({ attachment: a, state, progress = 0, onRemove, onRet
     assetUrl({ _tag: "attachment", attachmentId: a.id, disposition: "inline" }, a.environmentId)
       .then((url) => { if (live && isAssetSource(url)) setSigned(url); }).catch(() => {});
     return () => { live = false; };
-  }, [a.id, a.environmentId, restored]);
+  }, [a.id, a.environmentId, restored, signs]);
   const preview = a.previewUrl ?? signed ?? undefined;
   const canAnnotate = a.type === "image" && state === "ready" && Boolean(preview) && Boolean(onAnnotate);
   return (
     <div className="chat-pending-attachment group relative flex max-w-full items-center gap-2 rounded-xl bg-card">
       {preview && <img src={preview} alt={a.name} onError={() => setSigned(null)} className="size-14 shrink-0 rounded-xl object-cover" />}
       {(!preview || state !== "ready") && (
-        <div className="flex h-14 min-w-0 flex-col justify-center gap-1 pr-6 pl-2 text-[12px]">
+        <div className="flex min-h-14 min-w-0 flex-col justify-center gap-1 py-1 pl-2 text-[12px]">
           <div className="flex min-w-0 items-center gap-1.5">
             {!preview && <FileText size={14} className="shrink-0" />}
             <span className="max-w-[140px] truncate" title={a.name}>{a.name}</span>
           </div>
           {state === "uploading" && (
-            <div className="flex items-center gap-2 text-[11px] text-muted tabular-nums">
-              <progress max={100} value={progress} aria-label={t("chat.attachments.uploading") + " " + a.name} className="h-1 w-20 max-w-full accent-current" />
+            <div className="flex items-center gap-2 text-[12px] text-fg tabular-nums">
+              <progress max={100} value={progress} aria-label={t("chat.attachments.uploading") + " " + a.name} className="h-1.5 w-20 min-w-0 accent-current" />
               {progress}%
             </div>
           )}
           {state === "failed" && (
-            <div role="alert" className="flex items-center gap-2 text-danger">
+            <div role="alert" className="flex flex-wrap items-center gap-x-2 text-fg">
               <span>{t("chat.attachments.failed")}</span>
               <button type="button" className="font-medium underline" aria-label={t("common.retry") + " " + a.name} onClick={() => onRetry(a.id)}>{t("common.retry")}</button>
             </div>
           )}
           {(state === "queued" || state === "offline" || state === "waiting-retry") && (
-            <span role="status" className="text-muted">{state === "queued" ? t("common.waiting") : state === "offline" ? t("common.offline") : t("chat.emptyTurn.retrying")}</span>
+            <span role="status" className="text-fg">{state === "queued" ? t("common.waiting") : state === "offline" ? t("common.offline") : t("chat.emptyTurn.retrying")}</span>
           )}
         </div>
       )}
-      <button type="button" onClick={() => onRemove(a.id)} className="composer-remove-attachment absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-pill text-pill-fg" aria-label={t("chat.attachments.remove", { name: a.name })} title={t("chat.attachments.remove", { name: a.name })}>
-        <X size={11} />
+      <button type="button" onClick={() => onRemove(a.id)} className="composer-remove-attachment absolute grid size-5 place-items-center rounded-full bg-pill text-pill-fg" aria-label={t("chat.attachments.remove", { name: a.name })} title={t("chat.attachments.remove", { name: a.name })}>
+        <X size={15} />
       </button>
       {canAnnotate && (
         <button
           type="button"
           onClick={() => setAnnotating(true)}
-          className="composer-annotate-attachment absolute -bottom-1.5 -left-1.5 grid size-5 place-items-center rounded-full border border-line bg-elevated text-fg shadow-xs hover:bg-hover"
+          className="composer-annotate-attachment absolute bottom-0 left-0 grid size-5 place-items-center rounded-full border border-line bg-elevated text-fg shadow-xs hover:bg-hover"
           aria-label={`Annotate ${a.name}`}
           title="Annotate"
         >

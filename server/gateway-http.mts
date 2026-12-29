@@ -3,6 +3,7 @@
 import { promises as fs, readFileSync } from "node:fs";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import path from "node:path";
+import type { PeerDiagnostic } from "../shared/peer-diagnostics.mts";
 import { createJsonResponder } from "./json-response.mts";
 import type { HttpError } from "./routes/router.mts";
 import { createCompressionCache, encodeBody, isCompressible, pickEncoding } from "./static-compression.mts";
@@ -33,6 +34,42 @@ export function send(res: ServerResponse, status: number, body: unknown, headers
   if (typeof body !== "string" && !Buffer.isBuffer(body)) return sendJson(res, status, JSON.stringify(body), headers);
   res.writeHead(status, { "content-type": "text/plain", "x-content-type-options": "nosniff", ...headers });
   res.end(body);
+}
+
+/** The JSON body an HTTP error becomes: message, optional code, diagnostic, and the target machine of a model error. */
+export function errorBody(err: unknown): { error: string; code?: string; targetEnvironmentId?: string; targetLabel?: string; requestedModel?: string; diagnostic?: PeerDiagnostic } {
+  const error = err as HttpError;
+  return {
+    error: String(error?.message ?? err),
+    ...(error?.status && error.code ? { code: error.code } : {}),
+    ...(typeof error?.targetEnvironmentId === "string" ? { targetEnvironmentId: error.targetEnvironmentId } : {}),
+    ...(typeof error?.targetLabel === "string" ? { targetLabel: error.targetLabel } : {}),
+    ...(typeof error?.requestedModel === "string" ? { requestedModel: error.requestedModel } : {}),
+    ...(error?.diagnostic ? { diagnostic: error.diagnostic } : {}),
+  };
+}
+
+/**
+ * Answers a request whose handler threw, and logs it. A 4xx `HttpError` is an expected refusal (say, an
+ * environment this machine can't reach yet): one line, without a stack, so a client retrying it doesn't
+ * fill the log. A 5xx or anything without a status is a fault, logged with its full stack.
+ */
+export function sendRequestError(
+  req: Pick<IncomingMessage, "method">,
+  res: ServerResponse,
+  requestPath: string,
+  err: unknown,
+  log: Pick<Console, "warn" | "error"> = console,
+) {
+  const status = (err as HttpError | null)?.status;
+  const expected = typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 500;
+  if (expected) log.warn(req.method, requestPath, status, String((err as Error).message ?? "").replace(/\s+/gu, " ").trim().slice(0, 500));
+  else log.error(req.method, requestPath, err);
+  if (!res.headersSent) {
+    send(res, status ?? 500, errorBody(err));
+  } else {
+    res.end();
+  }
 }
 
 /** A Bot's notification image: its PNG, or 404 when a photo has no monochrome badge. */
@@ -134,10 +171,22 @@ export async function writeJson(p: string, data: unknown) {
   }
 }
 
+export type StaticTransforms = {
+  /** Rewrites the app shell's index.html before it is served (the iOS status bar meta lives there). */
+  indexHtml?: (html: string) => string | Promise<string>;
+  /** Rewrites sw.js before it is served, so a changed shell setting reaches an installed PWA. */
+  serviceWorker?: (source: string) => string | Promise<string>;
+};
+
+/** A last path segment with an extension: a file request, where the single-page app answers routes. */
+const FILE_LIKE = /(^|\/)[^/]*\.[A-Za-z0-9]{1,12}$/;
+
 /** Create the gateway's static file server with brotli/gzip caching and video range support. */
-export function createStaticServer(staticDir: string) {
+export function createStaticServer(staticDir: string, transforms: StaticTransforms = {}, fallbackAssetsDir?: string | null) {
   // Encoded bodies are rebuild-stable: the key carries the mtime and size, so a new build misses.
   const staticCompression = createCompressionCache();
+  const indexFile = path.join(staticDir, "index.html");
+  const workerFile = path.join(staticDir, "sw.js");
 
   return async function serveStatic(req: IncomingMessage, res: ServerResponse, urlPath: string) {
     const safe = path.normalize(decodeURIComponent(urlPath)).replace(/^(\.\.[/\\])+/, "");
@@ -146,7 +195,18 @@ export function createStaticServer(staticDir: string) {
     let file = path.join(staticDir, /^\/welcome\/?$/.test(safePosix) ? "welcome/index.html" : safe);
     if (!file.startsWith(staticDir)) return send(res, 403, "forbidden");
     let stat = await fs.stat(file).catch(() => null);
+    // A page from the previous release still asks for its hashed chunks after an update. Keep them
+    // reachable from the previous version's build for one release, so an open app finishes loading.
+    if ((!stat || stat.isDirectory()) && fallbackAssetsDir && safePosix.startsWith("/assets/")) {
+      const fallback = path.join(fallbackAssetsDir, safePosix);
+      const fallbackStat = fallback.startsWith(fallbackAssetsDir) ? await fs.stat(fallback).catch(() => null) : null;
+      if (fallbackStat?.isFile()) { file = fallback; stat = fallbackStat; }
+    }
     if (!stat || stat.isDirectory()) {
+      // The app is a single page, so a path that names no asset is a route. A path that names a file
+      // is not: answering a missing one with the shell put the app inside itself when a page's own
+      // relative link pointed at a file that wasn't there.
+      if (FILE_LIKE.test(safePosix.replace(/\/+$/, ""))) return send(res, 404, "not found");
       file = path.join(staticDir, "index.html");
       stat = await fs.stat(file).catch(() => null);
     }
@@ -158,6 +218,22 @@ export function createStaticServer(staticDir: string) {
       : ext === ".mp4"
         ? "public, max-age=86400"
         : "no-cache";
+    // A transformed file is rebuilt per request: it is small, and its bytes decide what the PWA caches.
+    const transform = file === indexFile ? transforms.indexHtml : file === workerFile ? transforms.serviceWorker : undefined;
+    if (transform) {
+      const raw = Buffer.from(await transform(await fs.readFile(file, "utf8")), "utf8");
+      const encoding = pickEncoding(req.headers["accept-encoding"], isCompressible(ext, raw.length));
+      if (encoding === "unacceptable") {
+        res.writeHead(406, { vary: "Accept-Encoding", "cache-control": "no-store" });
+        return res.end();
+      }
+      const body = encoding === "identity" ? raw : await encodeBody(raw, encoding);
+      res.writeHead(200, {
+        "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": cache, vary: "Accept-Encoding",
+        ...(encoding === "identity" ? {} : { "content-encoding": encoding }), "content-length": body.length,
+      });
+      return res.end(req.method === "HEAD" ? undefined : body);
+    }
     // The bundle is text, and nothing between Tailscale and the browser compresses it.
     const compressible = isCompressible(ext, stat.size);
     const encoding = pickEncoding(req.headers["accept-encoding"], compressible);

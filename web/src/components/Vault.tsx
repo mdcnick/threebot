@@ -2,8 +2,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { ChevronDown, Copy, Download, ExternalLink, Eye, EyeOff, FileUp, KeyRound, Search, UserRound, X } from "lucide-react";
 import { IconButton, Modal, Pill, Spinner, Switch } from "./ui";
+import { SettingsLoading } from "./SettingsParts";
+import { HelpTip } from "./HelpTip";
+import { ApplePasswords } from "./ApplePasswords";
 import { toast, useApp } from "../store";
-import { addressLines, contactSummary, exportUrl, siteDomain, siteUrl, vaultApi, type ContactInput, type LoginInput, type VaultContact, type VaultItem, type VaultLogin } from "../lib/vault";
+import { addressLines, contactSummary, exportUrl, siteDomain, siteUrl, vaultApi, vaultSourceApi, type ContactInput, type LoginInput, type OnePasswordVault, type PullCounts, type VaultContact, type VaultItem, type VaultLogin, type VaultSource } from "../lib/vault";
 import { parseVaultCsv, type CsvImport } from "../lib/vaultCsv";
 import { siteIconUrl } from "../lib/siteIcons";
 
@@ -11,7 +14,7 @@ import { siteIconUrl } from "../lib/siteIcons";
 // contact info, and a dialog per item. Passwords are fetched only to reveal or copy them.
 
 type Tab = "all" | "login" | "payment" | "contact";
-type Sheet = null | { kind: "view"; id: string } | { kind: "edit"; id: string } | { kind: "new"; type: "login" | "contact" } | { kind: "import" };
+type Sheet = null | { kind: "view"; id: string } | { kind: "edit"; id: string } | { kind: "new"; type: "login" | "contact" } | { kind: "import" } | { kind: "1password" };
 
 export function VaultPane() {
   const items = useApp((s) => s.vault);
@@ -21,6 +24,7 @@ export function VaultPane() {
   const [sheet, setSheet] = useState<Sheet>(null);
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
+  const search = useRef<HTMLInputElement>(null);
   const newItemMenu = useRef<HTMLDivElement>(null);
   const openFromMenu = (next: Exclude<Sheet, null>) => {
     // The clicked menu item disappears. Give the dialog a persistent return target.
@@ -67,13 +71,13 @@ export function VaultPane() {
 
   return (
     <div className="vault-pane">
-      <p className="vault-inline-description mb-4 text-[12.5px] text-muted">Logins and contact info your Bots can type in for you.</p>
+      <p className="vault-inline-description mb-4 flex items-center text-[12.5px] text-muted">Logins and contact info your Bots can type in for you.<HelpTip topic="vault" /></p>
 
       <div className="vault-tabs scroll-thin -mx-1 mb-3 flex gap-1 overflow-x-auto px-1 pb-0.5">
         {tabs.map(([id, label, n]) => (
           <button key={id} onClick={() => setTab(id)} aria-pressed={tab === id} className={clsx("flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px]", tab === id ? "bg-active text-fg" : "text-muted hover:bg-hover hover:text-fg")}>
             {label}
-            <span className="text-[12px] text-faint">{n}</span>
+            <span className="text-[12px] tabular-nums">{n}</span>
           </button>
         ))}
       </div>
@@ -81,9 +85,9 @@ export function VaultPane() {
       <div className="vault-toolbar mb-3 flex items-center gap-2">
         <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-line bg-elevated px-3 focus-within:border-line-strong">
           <Search size={14} className="shrink-0 text-muted" />
-          <input aria-label="Search Vault" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search Vault" className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
+          <input ref={search} aria-label="Search Vault" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search Vault" className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
           {query && (
-            <button onClick={() => setQuery("")} className="text-muted hover:text-fg" aria-label="Clear search">
+            <button type="button" onClick={() => { setQuery(""); search.current?.focus(); }} className="-me-1 grid size-6 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg" aria-label="Clear search">
               <X size={13} />
             </button>
           )}
@@ -100,6 +104,7 @@ export function VaultPane() {
                 <MenuButton icon={<UserRound size={14} />} onClick={() => openFromMenu({ kind: "new", type: "contact" })}>Contact info</MenuButton>
                 <div className="my-1 h-px bg-line" />
                 <MenuButton icon={<FileUp size={14} />} onClick={() => openFromMenu({ kind: "import" })}>Import from CSV…</MenuButton>
+                <MenuButton icon={<Download size={14} />} onClick={() => openFromMenu({ kind: "1password" })}>Pull from 1Password…</MenuButton>
               </div>
             </>
           )}
@@ -108,11 +113,13 @@ export function VaultPane() {
 
       {error && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-danger/10 p-3.5 text-[13px] text-danger"><span className="min-w-0 flex-1 break-words">Couldn't load Vault: {error}</span><Pill variant="soft" onClick={() => retry((n) => n + 1)}>Retry</Pill></div>}
       {tab === "payment" ? <div role="status" className="vault-payments-boundary"><h3>Payments aren’t available yet</h3><p>Vault supports logins and contact info. Saving cards requires a secure payment provider.</p></div> : items === null && !error ? (
-        <div className="grid h-32 place-items-center text-muted">
-          <Spinner />
-        </div>
+        <SettingsLoading />
       ) : items === null ? null : shown.length === 0 ? (
-        <Empty icon={<KeyRound size={18} />}>{query ? "No matches." : "Nothing saved yet. Add a login or contact info with New item."}</Empty>
+        <div role="status" className="flex min-h-32 flex-col items-center justify-center gap-1.5 px-4 py-8 text-center">
+          {query.trim() ? <Search size={20} aria-hidden="true" /> : <KeyRound size={20} aria-hidden="true" />}
+          <p className="text-[14px] font-medium">{query.trim() ? "No matches." : "Nothing saved yet."}</p>
+          {!query.trim() && <p className="text-[13px] text-muted">Add a login or contact info with New item.</p>}
+        </div>
       ) : (
         <div className="vault-items settings-card overflow-hidden rounded-[18px]">
           {shown.map((i) => (
@@ -131,6 +138,7 @@ export function VaultPane() {
       <div className="vault-boundary mt-4 text-[12px] leading-relaxed text-muted">
         Your Bots can fill website passwords without reading them. API tokens marked as readable and contact info are available to your Bots.
       </div>
+      <ApplePasswords items={items} />
       <div className="vault-exports mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
         <a href={exportUrl("login")} download className="inline-flex items-center gap-1 text-muted underline-offset-2 hover:text-fg hover:underline">
           <Download size={12} /> Export logins (CSV)
@@ -144,6 +152,7 @@ export function VaultPane() {
       {sheet?.kind === "edit" && <EditDialog item={items?.find((i) => i.id === sheet.id) ?? null} onClose={() => setSheet({ kind: "view", id: sheet.id })} />}
       {sheet?.kind === "new" && <EditDialog type={sheet.type} item={null} onClose={() => setSheet(null)} />}
       {sheet?.kind === "import" && <ImportDialog onClose={() => setSheet(null)} />}
+      {sheet?.kind === "1password" && <OnePasswordDialog onClose={() => setSheet(null)} />}
     </div>
   );
 }
@@ -154,15 +163,6 @@ function MenuButton({ icon, children, onClick }: { icon: ReactNode; children: Re
       <span className="grid w-4 place-items-center text-muted">{icon}</span>
       {children}
     </button>
-  );
-}
-
-function Empty({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-  return (
-    <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-line px-6 py-10 text-center text-[13px] text-muted">
-      <span className="grid size-9 place-items-center rounded-full bg-card">{icon}</span>
-      {children}
-    </div>
   );
 }
 
@@ -370,7 +370,7 @@ function repeated(values: string[] | undefined, primary: string | undefined): st
   return values?.length ? values : [primary ?? ""];
 }
 
-function RepeatedFields({ kind, values, onChange }: { kind: RepeatedField; values: string[]; onChange: (values: string[]) => void }) {
+function RepeatedFields({ kind, values, onChange, single }: { kind: RepeatedField; values: string[]; onChange: (values: string[]) => void; single?: boolean }) {
   const label = kind === "website" ? "Website" : kind === "phone" ? "Phone" : "Email";
   return <div className={`vault-repeated-fields vault-repeated-${kind}`}>
     {values.map((value, index) => <div key={index} className="vault-repeated-row">
@@ -382,7 +382,7 @@ function RepeatedFields({ kind, values, onChange }: { kind: RepeatedField; value
         <button type="button" className={kind === "website" ? "text-muted" : "text-danger"} onClick={() => onChange(values.filter((_, at) => at !== index))}>Remove</button>
       </div>}
     </div>)}
-    <button type="button" className="vault-add-field" disabled={values.length >= 20} onClick={() => onChange([...values, ""])}>{kind === "website" ? "Add website" : kind === "phone" ? "Add phone" : "Add email"}</button>
+    {!single && <button type="button" className="vault-add-field" disabled={values.length >= 20} onClick={() => onChange([...values, ""])}>{kind === "website" ? "Add website" : kind === "phone" ? "Add phone" : "Add email"}</button>}
   </div>;
 }
 
@@ -413,6 +413,9 @@ function EditDialog({ item, type, onClose }: { item: VaultItem | null; type?: "l
   const kind = item?.type ?? type ?? "login";
   const [login, setLogin] = useState<LoginInput>(() => (item?.type === "login" ? { title: item.title, website: item.website ?? "", websites: item.websites, username: item.username ?? "", hints: item.hints ?? "", botCanRead: item.botCanRead === true } : { website: "", username: "", password: "", hints: "", botCanRead: false }));
   const [password, setPassword] = useState("");
+  const [generate, setGenerate] = useState(false);
+  const [length, setLength] = useState("20");
+  const [symbols, setSymbols] = useState("!@#$%*-_?");
   const [contact, setContact] = useState<ContactInput>(() => {
     if (item?.type !== "contact") return { kind: "home" };
     const { id: _i, type: _t, createdAt: _c, updatedAt: _u, title: _ti, ...rest } = item;
@@ -423,13 +426,21 @@ function EditDialog({ item, type, onClose }: { item: VaultItem | null; type?: "l
   const domain = siteDomain(websites.find(value => value.trim()));
   const wasDomainTitle = item?.type === "login" && (item.title === item.domain || !item.title);
 
-  const canSave = kind === "login" ? Boolean(domain || login.title?.trim()) : Boolean(repeated(contact.emails, contact.email).some(value => value.trim()) || repeated(contact.phones, contact.phone).some(value => value.trim()) || contact.street?.trim());
+  const canGenerate = kind === "login" && !item && !login.botCanRead && !password && websites.length === 1;
+  const canSave = generate
+    ? canGenerate && Boolean(domain && login.username?.trim()) && Number.isInteger(Number(length)) && Number(length) >= 12 && Number(length) <= 64
+    : kind === "login" ? Boolean(domain || login.title?.trim()) : Boolean(repeated(contact.emails, contact.email).some(value => value.trim()) || repeated(contact.phones, contact.phone).some(value => value.trim()) || contact.street?.trim());
   const save = async () => {
     if (!canSave || busy) return;
     setBusy(true);
     try {
       let saved: VaultItem;
-      if (kind === "login") {
+      if (generate) {
+        saved = await vaultApi.generate({
+          website: websites[0].trim(), username: login.username!.trim(), title: login.title, hints: login.hints,
+          length: Number(length), symbols,
+        });
+      } else if (kind === "login") {
         const title = !login.title?.trim() || wasDomainTitle ? domain || login.title : login.title;
         const body: LoginInput = { ...login, title };
         if (!item || password) body.password = password;
@@ -461,7 +472,7 @@ function EditDialog({ item, type, onClose }: { item: VaultItem | null; type?: "l
             Cancel
           </Pill>
           <Pill onClick={save} disabled={!canSave || busy}>
-            {busy && <Spinner />} {kind === "login" ? "Save login" : "Save contact info"}
+            {busy && <Spinner />} {generate ? "Generate and save" : kind === "login" ? "Save login" : "Save contact info"}
           </Pill>
         </>
       }
@@ -476,26 +487,43 @@ function EditDialog({ item, type, onClose }: { item: VaultItem | null; type?: "l
           {kind === "login" ? (
             <>
               <Field label="Name"><input value={login.title ?? ""} onChange={(e) => setLogin({ ...login, title: e.target.value })} className={inputClass} /></Field>
-              <RepeatedFields kind="website" values={websites} onChange={websites => setLogin({ ...login, websites, website: websites[0] ?? "" })} />
+              <RepeatedFields kind="website" values={websites} single={generate} onChange={websites => setLogin({ ...login, websites, website: websites[0] ?? "" })} />
               <div className="vault-credentials">
               <Field label="Username or email">
                 <input value={login.username ?? ""} onChange={(e) => setLogin({ ...login, username: e.target.value })} autoComplete="off" className={inputClass} />
               </Field>
-              <Field label="Password">
+              {!generate && <Field label="Password">
                 <PasswordInput value={password} onChange={setPassword} placeholder={item?.type === "login" && item.hasPassword ? "Unchanged" : ""} />
-              </Field>
+              </Field>}
+              {canGenerate && <div className="px-3 pb-2 md:px-0 md:pb-0">
+                <button type="button" aria-pressed={generate} onClick={() => setGenerate(!generate)} className="inline-flex min-h-9 items-center gap-1.5 text-[13px] text-accent hover:underline">
+                  <KeyRound size={15} aria-hidden /> {generate ? "Enter a password instead" : "Generate password"}
+                </button>
+                {generate && <>
+                  <p className="mb-2 text-[12px] text-muted">Vault creates the password when you save. Enter one HTTPS site and a username. Saving here won’t register an account on the site.</p>
+                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] gap-2">
+                    <Field label="Length">
+                      <input type="number" min={12} max={64} required value={length} onChange={e => setLength(e.target.value)} className={inputClass} />
+                    </Field>
+                    <Field label="Allowed symbols">
+                      <input autoComplete="off" spellCheck={false} maxLength={32} value={symbols} onChange={e => setSymbols(e.target.value)} className={inputClass} />
+                    </Field>
+                  </div>
+                  <p className="mt-1 text-[12px] text-muted">Use 12–64 characters. Clear the symbols for letters and numbers only.</p>
+                </>}
+              </div>}
               </div>
               <Field label="Hints">
                 <textarea value={login.hints ?? ""} onChange={(e) => setLogin({ ...login, hints: e.target.value })} rows={2} className={clsx(inputClass, "h-auto resize-none py-2")} />
               </Field>
               <p className="vault-hints-helper">Tell Bot when to use this entry</p>
-              <div className="flex items-center gap-3 rounded-xl bg-card px-3 py-2.5">
+              {!generate && <div className="flex items-center gap-3 rounded-xl bg-card px-3 py-2.5">
                 <span className="min-w-0 flex-1">
                   <span className="block text-[13.5px]">API token or key</span>
                   <span className="block text-[12px] text-muted">Bots can read it to call an API. Leave off for website passwords, which Bots only type into the sign-in page.</span>
                 </span>
                 <Switch checked={login.botCanRead === true} onChange={(v) => setLogin({ ...login, botCanRead: v })} label="API token or key" />
-              </div>
+              </div>}
 
             </>
           ) : (
@@ -584,6 +612,159 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
       )}
       {error && <div className="mt-3 text-[13px] text-danger">{error}</div>}
       <p className="mt-4 text-[12px] text-muted">Delete the exported file afterwards; it holds your passwords in plain text.</p>
+    </Sheet>
+  );
+}
+
+/**
+ * Settings › Vault › Pull from 1Password: paste a service-account token, pick one vault, press Pull.
+ * Reads through 1Password's `op` CLI; nothing is ever written back to 1Password.
+ */
+function OnePasswordDialog({ onClose }: { onClose: () => void }) {
+  const [source, setSource] = useState<VaultSource | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [token, setToken] = useState("");
+  const [vaults, setVaults] = useState<OnePasswordVault[] | null>(null);
+  const [vaultId, setVaultId] = useState("");
+  const [busy, setBusy] = useState<"" | "list" | "pull" | "disconnect">("");
+  const [error, setError] = useState("");
+  const [pulled, setPulled] = useState<PullCounts | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    vaultSourceApi.get()
+      .then((saved) => { if (active) { setSource(saved); setVaultId(saved?.vaultId ?? ""); } })
+      .catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : "Couldn't read the Vault sources"); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  // A dialog that closed must not set state from a late answer. React's Strict Mode mounts, cleans
+  // up and mounts again, so the flag is set in the effect body rather than only in the initializer.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  // List vaults only previews what the token can read: Pull is what saves the connection.
+  const list = async () => {
+    setBusy("list");
+    setError("");
+    setPulled(null);
+    try {
+      const found = await vaultSourceApi.vaults(token.trim() || undefined);
+      if (!mounted.current) return;
+      setVaults(found);
+      setVaultId((current) => (found.some((v) => v.id === current) ? current : found.length === 1 ? found[0].id : ""));
+      if (!found.length) setError("That token can't see any vaults. Service accounts don't reach Personal, Private or Employee vaults.");
+    } catch (e: any) {
+      if (mounted.current) setError(e.message);
+    } finally {
+      if (mounted.current) setBusy("");
+    }
+  };
+
+  const pull = async () => {
+    const chosen = vaults?.find((v) => v.id === vaultId);
+    setBusy("pull");
+    setError("");
+    try {
+      const counts = await vaultSourceApi.pull({ ...(token.trim() ? { token: token.trim() } : {}), vaultId, vaultName: chosen?.name ?? (source?.vaultId === vaultId ? source.vaultName : "") });
+      // The Vault itself is shared state: it reloads even if this dialog closed mid-pull.
+      const refreshed = await vaultApi.list().catch(() => null);
+      if (refreshed) useApp.setState({ vault: refreshed });
+      else toast("Pulled, but couldn't refresh Vault. Reopen Vault to reload it.");
+      if (!mounted.current) return;
+      setPulled(counts);
+      setSource(counts.source);
+      setToken("");
+    } catch (e: any) {
+      if (mounted.current) setError(e.message);
+    } finally {
+      if (mounted.current) setBusy("");
+    }
+  };
+
+  const disconnect = async () => {
+    setBusy("disconnect");
+    setError("");
+    try {
+      await vaultSourceApi.disconnect();
+      if (!mounted.current) return;
+      setSource(null);
+      setToken("");
+      setVaults(null);
+      setVaultId("");
+      setPulled(null);
+      toast("Disconnected 1Password. Vault items it pulled stay.");
+    } catch (e: any) {
+      if (mounted.current) setError(e.message);
+    } finally {
+      if (mounted.current) setBusy("");
+    }
+  };
+
+  const connected = source ? source.vaultName || source.vaultId : "";
+  const canPull = Boolean(vaultId) && (Boolean(token.trim()) || Boolean(source)) && !busy;
+
+  return (
+    <Sheet
+      title="Pull from 1Password"
+      icon={<KeyRound size={18} className="text-muted" />}
+      onClose={onClose}
+      footer={
+        <>
+          {source && <Pill variant="ghost" className="!text-danger" onClick={disconnect} disabled={Boolean(busy)}>{busy === "disconnect" && <Spinner />} Disconnect</Pill>}
+          <span className="flex-1" />
+          <Pill variant="soft" onClick={list} disabled={Boolean(busy) || (!token.trim() && !source)}>{busy === "list" && <Spinner />} List vaults</Pill>
+          <Pill onClick={pull} disabled={!canPull}>{busy === "pull" && <Spinner />} Pull</Pill>
+        </>
+      }
+    >
+      <p className="text-[13px] text-muted">Threebot reads one vault with 1Password's <code>op</code> command-line tool and a service-account token, then saves the logins here. Nothing is written back to 1Password.</p>
+      {loading ? (
+        <div className="grid h-16 place-items-center text-muted"><Spinner /></div>
+      ) : (
+        <>
+          {source && (
+            <div className="mt-3 rounded-xl border border-line px-3.5 py-3 text-[13px]">
+              <div className="truncate font-medium">Connected to {connected}</div>
+              <div className="mt-0.5 text-muted">{source.lastPullAt ? `Last pulled ${new Date(source.lastPullAt).toLocaleString()}` : "Not pulled yet"}</div>
+            </div>
+          )}
+          <div className="mt-3">
+            <Field label="Service-account token" hint={source ? "Leave empty to keep the token you saved." : "Create one in 1Password under Developer › Service Accounts."}>
+              <PasswordInput value={token} onChange={setToken} placeholder={source ? "Saved token" : "ops_…"} />
+            </Field>
+          </div>
+          {/* The token is read by the gateway and never returned to this page. */}
+          <p className="mt-3 text-[12px] text-muted">
+            Needs the 1Password CLI installed. <a href="https://developer.1password.com/docs/cli/get-started/" target="_blank" rel="noreferrer noopener" className="underline underline-offset-2 hover:text-fg">Install 1Password CLI</a>
+          </p>
+          {vaults && (
+            <div className="mt-3">
+              <Field label="Vault">
+                <select aria-label="1Password vault" value={vaultId} onChange={(e) => setVaultId(e.target.value)} className="settings-select w-full">
+                  <option value="">Choose a vault</option>
+                  {vaults.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+                </select>
+              </Field>
+            </div>
+          )}
+          {pulled && (
+            <div className="mt-3 rounded-xl border border-line px-3.5 py-3 text-[13px]">
+              <div className="font-medium">Pulled from {pulled.source?.vaultName || pulled.source?.vaultId}</div>
+              <div className="mt-0.5 text-muted">
+                {pulled.added} added{pulled.updated ? `, ${pulled.updated} updated` : ""}{pulled.skipped ? `, ${pulled.skipped} already saved` : ""}
+                {pulled.ignored ? ` · ${pulled.ignored} item${pulled.ignored === 1 ? "" : "s"} Threebot doesn't keep (notes, cards, documents)` : ""}
+              </div>
+            </div>
+          )}
+          {error && <div className="mt-3 text-[13px] text-danger">{error}</div>}
+          <p className="mt-4 text-[12px] text-muted">The vault you connect becomes visible to every Bot, minus passwords: Bots see the titles, sites, usernames and hints. Pulled logins fill pages only; none is readable by a Bot until you turn on “Bots can read this” for it here.</p>
+        </>
+      )}
     </Sheet>
   );
 }

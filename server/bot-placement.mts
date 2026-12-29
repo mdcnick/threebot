@@ -32,15 +32,6 @@ export function activeEnvironmentOf(bot: Pick<Bot, "environmentId" | "activeEnvi
   return localId && raw === "local" ? localId : raw;
 }
 
-/** Resolve the Bot's active `{ environmentId, projectId, mainThreadId }` tuple. */
-export function activePlacementOf(bot: Bot, localId?: string | null): { environmentId: string; projectId: string | null; mainThreadId: string | null } {
-  const envId = activeEnvironmentOf(bot, localId);
-  const placements = (bot.placements && typeof bot.placements === "object" ? bot.placements : null) as Record<string, BotPlacement> | null;
-  const active = placements?.[envId] ?? (envId === localId ? placements?.local : undefined);
-  if (active) return { environmentId: envId, projectId: active.projectId || bot.projectId, mainThreadId: active.mainThreadId || bot.mainThreadId };
-  return { environmentId: envId, projectId: bot.projectId, mainThreadId: bot.mainThreadId };
-}
-
 /** Pick the best online machine to fail over a portable Bot to when its active machine is unreachable. */
 export function pickFailoverTarget(bot: Bot, machines: Machine[], localId?: string | null): Machine | null {
   if (bot.adopted || bot.policy === "pinned") return null;

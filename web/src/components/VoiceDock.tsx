@@ -76,7 +76,7 @@ export function VoiceDock({ bot, threadId, observation, onEnd }: { bot: Bot; thr
 
   return <div className="voice-dock" data-phase={state.phase} role="group" aria-label={t("chat.voice.callAria", { bot: bot.name })}>
     <div className="voice-dock-bar">
-      <ActivityAvatar threadId={threadId} status={null} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={34} />
+      <ActivityAvatar threadId={threadId} status={null} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={34} />
       <button type="button" className="voice-dock-wave" aria-label={statusText} disabled={state.phase !== "speaking"} onClick={() => session.current?.skip()}>
         {Array.from({ length: 20 }, (_, index) => <span key={index} style={{ animationDelay: `${index * 45}ms` }} aria-hidden="true" />)}
       </button>

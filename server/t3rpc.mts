@@ -1,5 +1,5 @@
 // Minimal T3 Code client (orchestration protocol 2; exercise a real runtime with npm run check:t3).
-// Transport: Effect RPC over WebSocket, JSON serialization, one message per frame.
+// Transport: Effect RPC over WebSocket, JSON serialization, one message per frame (long ones in parts; see below).
 // Uses Node's built-in WebSocket (Node >= 22) and fetch; no dependencies.
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -11,6 +11,188 @@ type Pending = { resolve: (value: RpcValue) => void; reject: (error: unknown) =>
 export function loadToken(path: string): string {
   if (process.env.T3_TOKEN) return process.env.T3_TOKEN.trim();
   return readFileSync(path, "utf8").trim();
+}
+
+/** A connection that refused to carry credentials because it reaches the wrong T3 Code environment, or none (verified-t3-connection.mts). */
+export const ENVIRONMENT_CHECK_FAILURE = Symbol.for("threebot.t3EnvironmentCheckFailure");
+
+export type EnvironmentCheckError = Error & { status: number };
+
+export const unavailableError = (cause?: unknown): EnvironmentCheckError => Object.assign(
+  new Error("This profile's T3 Code environment is unavailable", cause !== undefined ? { cause } : undefined),
+  { status: 503, [ENVIRONMENT_CHECK_FAILURE]: true },
+);
+export const differentEnvironmentError = (): EnvironmentCheckError => Object.assign(
+  new Error("This address now points to a different T3 Code environment"),
+  { status: 409, [ENVIRONMENT_CHECK_FAILURE]: true },
+);
+
+/** Minimal structural shape for an undici Dispatcher so t3rpc.mts stays free of external runtime imports. */
+export type T3Dispatcher = { close?: () => Promise<void> };
+
+/**
+ * Symbol attached to a verified undici dispatcher (verified-t3-connection.mts) to create a single-attempt
+ * dispatcher scoped to one WebSocket handshake, so its verification failure is delivered only to that
+ * socket and can never bleed into concurrent requests sharing the dispatcher.
+ */
+export const SCOPED_VERIFIED_DISPATCHER = Symbol.for("threebot.scopedVerifiedDispatcher");
+
+export type ScopedVerifiedDispatcherFactory = (onFailure: (error: EnvironmentCheckError) => void) => T3Dispatcher;
+
+/** Reads Node/undici's active global dispatcher without importing `undici` at runtime (check:t3 runs with no server/node_modules). */
+function activeGlobalDispatcher(): unknown {
+  const g = globalThis as Record<symbol, unknown>;
+  return g[Symbol.for("undici.globalDispatcher.2")] ?? g[Symbol.for("undici.globalDispatcher.1")];
+}
+
+/** That failure, when `error` (or one of its causes, as fetch wraps it) is one; its `status` is 409 or 503. */
+export function environmentCheckFailure(error: unknown): EnvironmentCheckError | undefined {
+  let current = error;
+  for (let depth = 0; current && typeof current === "object" && depth < 5; depth++) {
+    if ((current as Record<symbol, unknown>)[ENVIRONMENT_CHECK_FAILURE]) return current as EnvironmentCheckError;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+// Node's built-in WebSocket closes with 1006 on a compressed message that inflates past 4 MiB, and one shell
+// snapshot of a busy T3 is larger. With `frameParts` in the socket URL, T3 sends a long text message as parts of
+// at most 48 KiB: every part but the last starts with a record separator, which no JSON message does, and the
+// last has none. Servers without frame parts ignore the parameter and send whole messages, which pass through.
+const FRAME_PARTS_QUERY_PARAM = "frameParts";
+const FRAME_PART_PREFIX = "\u001e";
+/** The most UTF-16 code units the parts of one message may add up to before the socket is dropped. */
+export const MAX_JOINED_FRAME_CHARS = 128 * 1024 * 1024;
+/**
+ * The most parts one message may span. A message of MAX_JOINED_FRAME_CHARS three-byte characters needs 8,192 parts
+ * of 48 KiB; this allows twice that, so only a misbehaving server reaches it.
+ */
+export const MAX_JOINED_FRAME_PARTS = 16_384;
+
+/** Joins T3's frame parts into whole messages. Push frames in arrival order; `reset` drops a partial message. */
+export function createFramePartJoiner(maxChars = MAX_JOINED_FRAME_CHARS, maxParts = MAX_JOINED_FRAME_PARTS) {
+  let parts: string[] = [];
+  let size = 0;
+  const reset = () => { parts = []; size = 0; };
+  const fail = (message: string): never => { reset(); throw new Error(message); };
+  return {
+    /** The whole message once its last part arrives; null while more parts are due. Throws on a bad part sequence. */
+    push(frame: string): string | null {
+      const part = frame.startsWith(FRAME_PART_PREFIX);
+      const length = part ? frame.length - FRAME_PART_PREFIX.length : frame.length;
+      // T3 never sends an empty part before the last one; a run of bare separators would grow `parts` for free.
+      if (part && length === 0) fail("T3 sent an empty frame part");
+      // A part that fills the limit leaves no room for the last part, so it fails now.
+      const count = parts.length + 1;
+      if (part ? count >= maxParts : count > maxParts) fail(`T3 message exceeds ${maxParts} parts`);
+      if (size + length > maxChars) fail(`T3 message exceeds ${maxChars} characters (${size + length} so far)`);
+      if (part) {
+        parts.push(frame.slice(FRAME_PART_PREFIX.length));
+        size += length;
+        return null;
+      }
+      if (parts.length === 0) return frame;
+      parts.push(frame);
+      const whole = parts.join("");
+      reset();
+      return whole;
+    },
+    reset,
+    maxChars,
+    get pendingChars() { return size; },
+    get pendingParts() { return parts.length; },
+  };
+}
+
+/** Error text for a log line: no URLs (they carry the socket ticket), cookies, credentials or ticket/token values. */
+export function sanitizeSocketDetail(text: string): string {
+  return text
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "<url>")
+    // Cookie headers and `cookie=...` segments run across `;`-separated pairs.
+    .replace(/\b((?:Set-)?Cookie)\s*([=:])\s*[^\s;,=]+(?:=[^\s;,]*)?(?:\s*;\s*[^\s;,=]+(?:=[^\s;,]*)?)*/giu, (_m, name: string, sep: string) =>
+      sep === ":" ? `${name}: <redacted>` : `${name}=<redacted>`)
+    .replace(/\b(Bearer|Basic)\s+\S+/giu, "$1 <redacted>")
+    // Quoted values (`password="two words"`) must consume the full quoted span while preserving surrounding quotes.
+    .replace(
+      /\b(wsTicket|ticket|token|access_token|refresh_token|id_token|api[_-]?key|password|passwd|secret|session|sid|cookie)(["']?\s*[=:]\s*)(?:(["'])(?:\\.|(?!\3)[^\\])*\3|(?!<redacted>)[^\s&"',;]+)/giu,
+      (_m, key: string, sep: string, quote?: string) => (quote ? `${key}${sep}${quote}<redacted>${quote}` : `${key}${sep}<redacted>`),
+    )
+    .slice(0, 300);
+}
+
+function describeSocketError(event: Event): string {
+  const error = (event as ErrorEvent).error as (Error & { code?: unknown; cause?: { code?: unknown; message?: unknown } }) | undefined;
+  const fields = [
+    error?.name,
+    error?.message || (event as ErrorEvent).message,
+    typeof error?.code === "string" ? error.code : undefined,
+    typeof error?.cause?.code === "string" ? error.cause.code : typeof error?.cause?.message === "string" ? error.cause.message : undefined,
+  ].filter((field): field is string => typeof field === "string" && field.length > 0);
+  return fields.length ? sanitizeSocketDetail(fields.join(": ")) : "no detail";
+}
+
+// What T3 sends back over the socket (Effect RPC's server messages). A tag this client does not know is skipped, so a
+// newer server can add messages; a known tag with the wrong shape fails the socket.
+type ServerMessage =
+  | { _tag: "Pong" | "Unknown" }
+  | { _tag: "Defect"; defect: unknown }
+  | { _tag: "Chunk"; requestId: string; values: unknown[] }
+  | { _tag: "Exit"; requestId: string; exit: { _tag: "Success"; value: unknown } | { _tag: "Failure"; cause: unknown } };
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function requestIdOf(msg: Record<string, unknown>): string | null {
+  const id = msg.requestId;
+  if (typeof id === "string" && id.length > 0) return id;
+  if (typeof id === "number" && Number.isSafeInteger(id) && id >= 0) return String(id);
+  return null;
+}
+
+/** Checks one envelope from T3; throws on one that cannot be handled safely. */
+export function parseServerMessage(value: unknown): ServerMessage {
+  if (!isRecord(value) || typeof value._tag !== "string") throw new Error("T3 sent a message that is not an RPC envelope");
+  const tag = value._tag;
+  const invalid = () => new Error(`T3 sent an invalid ${tag} message`);
+  switch (tag) {
+    case "Pong": return { _tag: "Pong" };
+    case "Defect": return { _tag: "Defect", defect: value.defect };
+    case "Chunk": {
+      const requestId = requestIdOf(value);
+      if (requestId === null || !Array.isArray(value.values)) throw invalid();
+      return { _tag: "Chunk", requestId, values: value.values };
+    }
+    case "Exit": {
+      const requestId = requestIdOf(value);
+      const exit = value.exit;
+      if (requestId === null || !isRecord(exit)) throw invalid();
+      if (exit._tag === "Success") return { _tag: "Exit", requestId, exit: { _tag: "Success", value: exit.value } };
+      if (exit._tag === "Failure") return { _tag: "Exit", requestId, exit: { _tag: "Failure", cause: exit.cause } };
+      throw invalid();
+    }
+    default: return { _tag: "Unknown" };
+  }
+}
+
+function defectKind(defect: unknown): string {
+  if (!isRecord(defect)) return typeof defect;
+  const kind = defect._tag ?? defect.name;
+  return typeof kind === "string" ? kind : "unknown";
+}
+
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/** A binary frame as text, held to the same size limit as a joined text message. */
+function decodeBinaryFrame(frames: ReturnType<typeof createFramePartJoiner>, raw: unknown): string {
+  // T3 splits only text frames, so a binary frame inside a split message is out of order.
+  if (frames.pendingParts > 0) throw new Error("T3 sent a binary frame inside a split message");
+  let bytes: Uint8Array;
+  if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
+  else if (ArrayBuffer.isView(raw)) bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  // A Blob (binaryType changed after connect) can only be read asynchronously, after later frames.
+  else throw new Error(`T3 sent a binary frame this client cannot read (${raw instanceof Blob ? "Blob" : typeof raw})`);
+  if (bytes.byteLength > frames.maxChars) throw new Error(`T3 binary message exceeds ${frames.maxChars} bytes (${bytes.byteLength})`);
+  try { return utf8.decode(bytes); } catch { throw new Error(`T3 sent a binary message that is not UTF-8 (${bytes.byteLength} bytes)`); }
 }
 
 /** The error a call gets when T3 does not answer within the client's `timeoutMs`. */
@@ -28,31 +210,65 @@ export class T3Client {
   declare token: string;
   declare clientLabel: string;
   declare beforeRequest?: () => Promise<unknown>;
+  /** Carries this client's HTTP requests and its socket (see verified-t3-connection.mts); the global one when unset. */
+  declare dispatcher?: T3Dispatcher;
   /** When set, connect, `http` and `call` give up after this many milliseconds instead of waiting forever. */
   declare timeoutMs?: number;
   declare nextId: number;
   declare pending: Map<string, Pending>;
   declare ws: WebSocket;
   declare pingTimer: ReturnType<typeof setInterval>;
+  /** The current socket's partly received message, if any. */
+  declare frames: ReturnType<typeof createFramePartJoiner>;
 
-  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest, timeoutMs }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown>; timeoutMs?: number }) {
+  /** The most characters (text) or bytes (binary) one message may have before the socket is dropped. */
+  declare maxMessageChars: number;
+  /** Sockets this client intentionally closed or dropped, so teardown errors from an aborted close handshake aren't logged. */
+  #closingSockets = new WeakSet<WebSocket>();
+
+  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest, dispatcher, timeoutMs, maxMessageChars = MAX_JOINED_FRAME_CHARS }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown>; dispatcher?: T3Dispatcher; timeoutMs?: number; maxMessageChars?: number }) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.token = token;
     this.clientLabel = clientLabel;
     this.beforeRequest = beforeRequest;
+    this.dispatcher = dispatcher;
     this.timeoutMs = timeoutMs;
+    this.maxMessageChars = maxMessageChars;
     this.nextId = 1;
     this.pending = new Map(); // requestId -> { resolve, reject, onChunk }
   }
 
+  /** `path` under the base URL. Base and `path` queries both stay, fragments go, and `ws` swaps http(s) for ws(s). */
+  #url(path: string, ws = false): URL {
+    const url = new URL(this.baseUrl);
+    const clean = path.split("#", 1)[0] ?? "";
+    const q = clean.indexOf("?");
+    url.pathname = url.pathname.replace(/\/+$/u, "") + (q === -1 ? clean : clean.slice(0, q));
+    if (q !== -1) {
+      for (const [key, value] of new URLSearchParams(clean.slice(q + 1))) {
+        url.searchParams.append(key, value);
+      }
+    }
+    url.hash = "";
+    if (ws) url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    return url;
+  }
+
   async http(path: string, init: RequestInit = {}): Promise<RpcValue> {
     if (this.beforeRequest) await this.beforeRequest();
-    const res = await fetch(this.baseUrl + path, {
-      ...init,
-      ...(this.beforeRequest ? { redirect: "error" } : {}),
-      ...(this.timeoutMs && !init.signal ? { signal: AbortSignal.timeout(this.timeoutMs) } : {}),
-      headers: { authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) },
-    });
+    let res: Response;
+    try {
+      res = await fetch(this.#url(path), {
+        ...init,
+        ...(this.beforeRequest ? { redirect: "error" } : {}),
+        ...(this.timeoutMs && !init.signal ? { signal: AbortSignal.timeout(this.timeoutMs) } : {}),
+        ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
+        headers: { authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) },
+      } as RequestInit);
+    } catch (error) {
+      // A connection that failed its environment check says why (409 or 503) under fetch's generic failure.
+      throw environmentCheckFailure(error) ?? error;
+    }
     const text = await res.text();
     let body: RpcValue;
     try { body = JSON.parse(text); } catch { body = text; }
@@ -65,21 +281,70 @@ export class T3Client {
     // (With the `ws` package you could instead send `Authorization: Bearer ...` on the upgrade.)
     const { ticket } = await this.http("/api/auth/websocket-ticket/rpc", { method: "POST" });
     if (this.beforeRequest) await this.beforeRequest();
-    const url = new URL(this.baseUrl.replace(/^http/, "ws") + "/ws");
+    const url = this.#url("/ws", true);
     url.searchParams.set("orchestrationProtocol", "2"); // required, else HTTP 426
     url.searchParams.set("wsTicket", ticket);
     url.searchParams.set("clientSurface", "web");
-    this.ws = new WebSocket(url);
+    url.searchParams.set(FRAME_PARTS_QUERY_PARAM, "1");
+    // Node 22/24's undici WebSocket discards connector errors on ErrorEvent. When using a verified
+    // dispatcher (explicit or global), spin up a single-connection scoped dispatcher for this WebSocket
+    // handshake so its refusal reaches only this socket and never bleeds into concurrent connections.
+    let verifiedFailure: EnvironmentCheckError | undefined;
+    const baseDispatcher = this.dispatcher ?? activeGlobalDispatcher();
+    const scopedFactory = baseDispatcher && typeof baseDispatcher === "object"
+      ? (baseDispatcher as unknown as Record<symbol, ScopedVerifiedDispatcherFactory | undefined>)[SCOPED_VERIFIED_DISPATCHER]
+      : undefined;
+    const scopedDispatcher = scopedFactory?.((err) => {
+      if (!verifiedFailure || err.status === 409) verifiedFailure = err;
+    });
+    const wsDispatcher = scopedDispatcher ?? this.dispatcher;
+    this.ws = wsDispatcher
+      // Node's WebSocket takes undici's init object, which DOM's typings don't describe.
+      ? new WebSocket(url, { dispatcher: wsDispatcher } as unknown as string[])
+      : new WebSocket(url);
+    // Binary frames as ArrayBuffer, which can be read synchronously; a Blob cannot.
+    this.ws.binaryType = "arraybuffer";
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let opened = false;
     await new Promise((resolve, reject) => {
-      this.ws.addEventListener("open", resolve, { once: true });
-      this.ws.addEventListener("error", (e) => reject((e as ErrorEvent).error ?? new Error("ws error")), { once: true });
+      this.ws.addEventListener("open", () => { opened = true; resolve(undefined); }, { once: true });
+      // A refused or failed upgrade gives an ErrorEvent with an empty TypeError: name it, so callers can tell a T3
+      // that isn't up yet (transient, nothing sent) from a real error. Preserve a verified-connection refusal (409/503).
+      this.ws.addEventListener("error", (e) => {
+        const underlying = (e as ErrorEvent).error;
+        const envFailure = environmentCheckFailure(underlying) ?? verifiedFailure;
+        if (envFailure) return reject(envFailure);
+        const detail = sanitizeSocketDetail((underlying as Error | undefined)?.message || (e as ErrorEvent).message || "");
+        reject(Object.assign(new Error(`T3 socket failed to open${detail ? `: ${detail}` : ""}`), { name: "T3SocketError", code: "ECONNREFUSED" }));
+      }, { once: true });
       if (this.timeoutMs) timer = setTimeout(() => { reject(new T3TimeoutError("T3 socket did not open in time")); this.ws.close(); }, this.timeoutMs);
-    }).finally(() => clearTimeout(timer));
-    this.ws.addEventListener("message", (ev) => this.#onMessage(ev.data));
-    this.ws.addEventListener("close", (ev) => {
+    }).finally(() => {
+      clearTimeout(timer);
+      if (scopedDispatcher) {
+        if (opened) this.ws.addEventListener("close", () => { void scopedDispatcher.close?.().catch(() => {}); }, { once: true });
+        else void scopedDispatcher.close?.().catch(() => {});
+      }
+    });
+    const ws = this.ws;
+    const frames = this.frames = createFramePartJoiner(this.maxMessageChars);
+    ws.addEventListener("message", (ev) => this.#onFrame(ws, frames, ev.data));
+    const openedAt = Date.now();
+    const lived = () => ((Date.now() - openedAt) / 1000).toFixed(1);
+    // Node reports a failure after the open as an error event just before a 1006 close: log what it says,
+    // unless this client already started closing or dropping the socket (Node 24's undici WebSocket emits a
+    // bare TypeError from #onSocketClose when the peer drops TCP before finishing our close handshake).
+    ws.addEventListener("error", (e) => {
+      if (this.#closingSockets.has(ws)) return;
+      console.warn(`[t3rpc] socket error after ${lived()} s: ${describeSocketError(e)}`);
+    });
+    ws.addEventListener("close", (ev) => {
       clearInterval(this.pingTimer);
-      for (const p of this.pending.values()) p.reject(new Error(`socket closed ${ev.code} ${ev.reason}`));
+      frames.reset();
+      // How long the socket lived goes into the error, so a log shows a drop on a fixed lifetime.
+      // The close reason is the peer's text, so it is sanitized like any other detail.
+      const reason = ev.reason ? sanitizeSocketDetail(ev.reason) : "";
+      const error = `socket closed ${ev.code}${reason ? ` ${reason}` : ""} after ${lived()} s`;
+      for (const p of this.pending.values()) p.reject(new Error(error));
       this.pending.clear();
     });
     this.pingTimer = setInterval(() => this.#send({ _tag: "Ping" }), 10_000);
@@ -87,29 +352,73 @@ export class T3Client {
 
   close() {
     clearInterval(this.pingTimer);
-    try { this.#send({ _tag: "Eof" }); } catch {}
+    if (this.ws) this.#closingSockets.add(this.ws);
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      try { this.#send({ _tag: "Eof" }); } catch {}
+    }
     this.ws?.close();
   }
 
   #send(msg: Record<string, unknown>) { this.ws.send(JSON.stringify(msg)); }
 
-  #onMessage(raw: string | ArrayBuffer) {
-    const data = JSON.parse(typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8"));
-    for (const msg of Array.isArray(data) ? data : [data]) {
-      if (msg._tag === "Pong") continue;
+  // Anything T3 sends that cannot be joined, decoded, parsed or validated leaves the stream's state unknown, so the
+  // socket is dropped: pending calls fail now and the next caller reconnects. Nothing may throw out of this listener:
+  // Node reports that as an uncaught exception, which would take the gateway down.
+  #onFrame(ws: WebSocket, frames: ReturnType<typeof createFramePartJoiner>, raw: unknown) {
+    // Frames still arriving after a drop belong to the abandoned stream.
+    if (ws.readyState !== WebSocket.OPEN) return;
+    try {
+      const text = typeof raw === "string" ? frames.push(raw) : decodeBinaryFrame(frames, raw);
+      if (text === null) return;
+      let data: unknown;
+      try { data = JSON.parse(text); } catch { throw new Error(`T3 sent a message that is not JSON (${text.length} characters)`); }
+      // A whole batch is checked before any of it settles a call, so a bad envelope never strands a pending entry.
+      this.#dispatch((Array.isArray(data) ? data : [data]).map(parseServerMessage));
+    } catch (error) {
+      this.#drop(ws, frames, error instanceof Error ? error.message : "T3 message handling failed");
+    }
+  }
+
+  #drop(ws: WebSocket, frames: ReturnType<typeof createFramePartJoiner>, reason: string) {
+    this.#closingSockets.add(ws);
+    const detail = sanitizeSocketDetail(reason);
+    console.warn(`[t3rpc] ${detail}; closing the socket`);
+    frames.reset();
+    const error = new Error(detail);
+    for (const p of this.pending.values()) p.reject(error);
+    this.pending.clear();
+    clearInterval(this.pingTimer);
+    try { ws.close(4000, "bad message"); } catch {}
+  }
+
+  #dispatch(messages: ServerMessage[]) {
+    for (const msg of messages) {
       // A defect can echo a request, secrets included, so only its kind is logged.
-      if (msg._tag === "Defect") { console.error("[rpc defect]", typeof msg.defect === "object" && msg.defect ? msg.defect._tag ?? msg.defect.name ?? "unknown" : typeof msg.defect); continue; }
-      const p = this.pending.get(String(msg.requestId));
+      if (msg._tag === "Defect") { console.error("[rpc defect]", defectKind(msg.defect)); continue; }
+      if (msg._tag !== "Chunk" && msg._tag !== "Exit") continue;
+      const p = this.pending.get(msg.requestId);
       if (!p) continue;
       if (msg._tag === "Chunk") {
         // Server waits for an Ack before sending the next chunk of a stream.
-        this.#send({ _tag: "Ack", requestId: String(msg.requestId) });
-        for (const v of msg.values) p.onChunk?.(v);
-      } else if (msg._tag === "Exit") {
-        this.pending.delete(String(msg.requestId));
-        const exit = msg.exit;
-        if (exit._tag === "Success") p.resolve(exit.value);
-        else p.reject(Object.assign(new Error(describeCause(exit.cause)), { cause: exit.cause }));
+        this.#send({ _tag: "Ack", requestId: msg.requestId });
+        try {
+          for (const v of msg.values) p.onChunk?.(v);
+        } catch (error) {
+          // A throwing consumer ends its own stream, not the socket every other call shares.
+          this.pending.delete(msg.requestId);
+          try { this.#send({ _tag: "Interrupt", requestId: msg.requestId }); } catch {}
+          p.reject(error);
+          let detail = "unknown error";
+          try { detail = sanitizeSocketDetail(error instanceof Error ? error.message : String(error)); } catch {}
+          console.warn(`[t3rpc] a stream handler threw (${detail}); interrupting the stream`);
+        }
+      } else if (msg.exit._tag === "Success") {
+        this.pending.delete(msg.requestId);
+        p.resolve(msg.exit.value);
+      } else {
+        const err = Object.assign(new Error(describeCause(msg.exit.cause)), { cause: msg.exit.cause });
+        this.pending.delete(msg.requestId);
+        p.reject(err);
       }
     }
   }
@@ -197,16 +506,19 @@ export function createSharedT3Client(create: () => T3Client): () => Promise<T3Cl
   };
 }
 
-// The cause is T3's encoded Effect Cause, so its shape is checked field by field below.
-function describeCause(cause: RpcValue): string {
-  if (!cause) return "unknown failure";
-  // Effect v4 encodes a Cause as an array of reasons: [{_tag:"Fail",error}|{_tag:"Die",defect}|{_tag:"Interrupt"}]
-  if (Array.isArray(cause)) return cause.map(describeCause).join("; ");
-  if (cause._tag === "Interrupt") return "interrupted";
-  if (cause._tag === "Fail") return JSON.stringify(cause.error);
-  if (cause._tag === "Die") return "defect: " + JSON.stringify(cause.defect);
-  if (Array.isArray(cause.failures)) return cause.failures.map(describeCause).join("; ");
-  return JSON.stringify(cause);
+function safeJson(value: unknown): string {
+  try { return JSON.stringify(value) ?? String(value); } catch { return "[unserializable]"; }
 }
 
-export { randomUUID };
+// The cause is T3's encoded Effect Cause, so its shape is checked field by field below.
+function describeCause(cause: RpcValue, depth = 0): string {
+  if (!cause) return "unknown failure";
+  if (depth > 16) return "[nested cause]";
+  // Effect v4 encodes a Cause as an array of reasons: [{_tag:"Fail",error}|{_tag:"Die",defect}|{_tag:"Interrupt"}]
+  if (Array.isArray(cause)) return cause.map((item) => describeCause(item, depth + 1)).join("; ");
+  if (cause._tag === "Interrupt") return "interrupted";
+  if (cause._tag === "Fail") return safeJson(cause.error);
+  if (cause._tag === "Die") return "defect: " + safeJson(cause.defect);
+  if (Array.isArray(cause.failures)) return cause.failures.map((item: RpcValue) => describeCause(item, depth + 1)).join("; ");
+  return safeJson(cause);
+}

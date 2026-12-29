@@ -59,6 +59,8 @@ export function cycleFilter<T>(filters: readonly T[], current: T, step: 1 | -1):
   return filters[(at + step + filters.length) % filters.length];
 }
 
+export const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+
 /** A shortcut such as "mod+alt+b" as the platform writes it: ⌥⌘B on Apple devices, Ctrl+Alt+B elsewhere. */
 export function shortcutLabel(shortcut: string, apple: boolean): string {
   const parts = shortcut.split("+");

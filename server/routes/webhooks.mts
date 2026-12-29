@@ -122,13 +122,19 @@ export function createWebhookRoutes({
   });
 
   router.post(/^\/api\/webhooks\/([\w:%.-]{1,600})$/, async ({ req, res, match }) => {
-    const routineId = decodeURIComponent(match![1]);
+    let routineId = match![1];
+    let malformed = false;
+    try { routineId = decodeURIComponent(routineId); } catch { malformed = true; }
     const header = String(req.headers.authorization ?? "");
     const bearer = /^Bearer\s+(.+)$/i.exec(header)?.[1]?.trim() ?? "";
     const tokenOk = Boolean(webhookToken && bearer && safeEqual(bearer, webhookToken));
     if (!tokenOk && !(await authed(req))) {
       recordAudit({ action: "webhook.trigger", target: routineId, status: "denied" });
       return send(res, 401, { error: "unauthorized" });
+    }
+    if (malformed) {
+      recordAudit({ action: "webhook.trigger", target: routineId, status: "error" });
+      return send(res, 400, { error: "Invalid routine id" });
     }
     try {
       await runRoutine(routineId);

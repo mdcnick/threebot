@@ -57,6 +57,8 @@ export function contrast(a: string, b: string) {
 
 /** Typical page colours behind a Bot in each theme: the app's light canvas and dark canvas. */
 export const SURFACES = { light: "#f9f8fd", dark: "#16141f" } as const;
+/** Default sidebar backgrounds where compact sleeping avatars sit. */
+export const SIDEBARS = { light: "#f2f0fb", dark: "#0e0c17" } as const;
 export type Theme = keyof typeof SURFACES;
 /** Below this a fill blends into the page. Every palette colour except white clears it. */
 export const READABLE = 1.6;
@@ -103,6 +105,27 @@ export function avatarInk(fill: string): Record<Theme, ThemeInk> {
 export function textInk(fill: string, theme: Theme) {
   const hex = normalizeHex(fill) ?? NAMED_COLORS[DEFAULT_COLOR];
   return contrast(hex, SURFACES[theme]) >= READABLE ? hex : standOff(hex, theme, 3);
+}
+
+/**
+ * Tinted stroke colour for sleep Zzz glyphs: keeps the Bot's hue while ensuring >= 5.2:1
+ * contrast against both the default sidebar and page canvas (staying >= 3.3:1 even at 0.78 opacity).
+ */
+export function sleepInk(fill: string, theme: Theme): string {
+  const base = parseHex(fill);
+  const target: Rgb = theme === "light" ? [27, 24, 48] : [242, 240, 251];
+  for (let t = 0; t <= 1.001; t += 0.05) {
+    const candidate = toHex(mix(base, target, Math.min(1, t)));
+    if (contrast(candidate, SIDEBARS[theme]) >= 5.2 && contrast(candidate, SURFACES[theme]) >= 5.2) return candidate;
+  }
+  return toHex(target);
+}
+
+/** CSS `light-dark(...)` sleep Zzz stroke for a Bot fill (hex or `light-dark(...)`). */
+export function sleepInkPair(fill: string): string {
+  if (!fill.startsWith("#")) return fill;
+  const light = sleepInk(fill, "light"), dark = sleepInk(fill, "dark");
+  return light === dark ? light : `light-dark(${light}, ${dark})`;
 }
 
 // HSV for the picker: hue 0-360, saturation and value 0-1.

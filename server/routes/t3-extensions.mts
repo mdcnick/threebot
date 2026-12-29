@@ -104,9 +104,15 @@ export function createT3ExtensionRoutes(options: T3ExtensionRoutesOptions) {
     const value = await body(req, 64 * 1024);
     return { session: await auth.respond(match![1], { value: value.value ?? (value.values || value.action ? undefined : ""), values: value.values, action: value.action }) };
   }));
+  // `callbackUrl` (the address the page ended on, or a one-time code) and, from current apps, the
+  // `interactionId` it was pasted for, so a paste for a step T3 has since replaced never reaches T3.
   router.post(new RegExp(`^/api/t3/providers/auth/${ID}/complete$`), safe(async ({ req, match }) => {
-    const callbackUrl = (await body(req, 32 * 1024)).callbackUrl;
-    return { session: await auth.complete(match![1], typeof callbackUrl === "string" && callbackUrl.trim() ? callbackUrl.trim() : undefined) };
+    const { callbackUrl, interactionId } = await body(req, 32 * 1024);
+    return { session: await auth.complete(
+      match![1],
+      typeof callbackUrl === "string" && callbackUrl.trim() ? callbackUrl.trim() : undefined,
+      typeof interactionId === "string" && interactionId ? interactionId : undefined,
+    ) };
   }));
   router.post(new RegExp(`^/api/t3/providers/auth/${ID}/cancel$`), safe(async ({ match }) => ({ session: await auth.cancel(match![1]) })));
   // The live relay: every change to the sign-in as an SSE `auth` event, ending once it's finished.

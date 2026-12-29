@@ -73,6 +73,259 @@ export function usageDisplayPercent(percent: number | null | undefined): number 
   return Math.min(99, Math.round(percent));
 }
 
+/** Remaining quota at or below this reads as low (the mirror of `USAGE_WARN_PERCENT` used). */
+export const LOW_REMAINING_PERCENT = 20;
+
+export type QuotaLevel = "ok" | "low" | "exhausted";
+
+export type QuotaWindowDescription = {
+  remainingPercent: number;
+  isSubOnePercent: boolean;
+  fillPercent: number;
+  level: QuotaLevel;
+  stale: boolean;
+  exhausted: boolean;
+  resetMs: number | null;
+};
+
+export type LowestRemainingWindow = {
+  window: ProviderLimitWindow;
+  description: QuotaWindowDescription;
+};
+
+export type LowestRemainingMatch = {
+  providerId: string;
+  providerName: string;
+  driver: string;
+  window: ProviderLimitWindow;
+  description: QuotaWindowDescription;
+};
+
+/** Whether a window's reset has already passed, so its last reported usage is stale. */
+export function isWindowStale(win: Pick<ProviderLimitWindow, "resetsAt">, now = Date.now()): boolean {
+  if (!win.resetsAt) return false;
+  const resetsAtMs = Date.parse(win.resetsAt);
+  return Number.isFinite(resetsAtMs) && resetsAtMs <= now;
+}
+
+/**
+ * Whether a window is used up and has not reset yet. This is the failover predicate, kept exact:
+ * an unparseable reset behaves like no reset (`!(NaN <= now)` is true).
+ */
+export function isWindowExhausted(win: Pick<ProviderLimitWindow, "usedPercent" | "resetsAt">, now = Date.now()): boolean {
+  return Number.isFinite(win.usedPercent) && win.usedPercent >= 100 && (!win.resetsAt || !(Date.parse(win.resetsAt) <= now));
+}
+
+/**
+ * Describe a window in "% left" terms. `remainingPercent` is 0 only when the window is used up;
+ * a positive remainder under 1% reads as 1% with `isSubOnePercent` set. `level` is decided on the
+ * unrounded value, and `stale` stays independent from it.
+ */
+export function describeQuotaWindow(win: Pick<ProviderLimitWindow, "usedPercent" | "resetsAt">, now = Date.now()): QuotaWindowDescription | null {
+  if (!Number.isFinite(win.usedPercent) || win.usedPercent < 0 || win.usedPercent > 100) return null;
+  const stale = isWindowStale(win, now);
+  const rawRemaining = Math.max(0, Math.min(100, 100 - win.usedPercent));
+  const remainingPercent = 100 - usageDisplayPercent(win.usedPercent);
+  const isSubOnePercent = rawRemaining > 0 && rawRemaining < 1;
+  const level: QuotaLevel = win.usedPercent >= 100 ? "exhausted" : rawRemaining <= LOW_REMAINING_PERCENT ? "low" : "ok";
+  const exhausted = isWindowExhausted(win, now);
+  const fillPercent = remainingPercent === 0 ? 0 : Math.min(100, Math.max(3, remainingPercent));
+  const resetsAtMs = win.resetsAt ? Date.parse(win.resetsAt) : Number.NaN;
+  const resetMs = Number.isFinite(resetsAtMs) ? resetsAtMs - now : null;
+  return { remainingPercent, isSubOnePercent, fillPercent, level, stale, exhausted, resetMs };
+}
+
+const QUOTA_KIND_URGENCY: Record<ProviderWindowKind, number> = {
+  session: 0,
+  daily: 1,
+  weekly: 2,
+  monthly: 3,
+  other: 4,
+};
+
+type QuotaCandidate = {
+  window: ProviderLimitWindow;
+  description: QuotaWindowDescription;
+};
+
+function isBetterQuotaCandidate(candidate: QuotaCandidate, best: QuotaCandidate): boolean {
+  if (candidate.description.stale !== best.description.stale) return !candidate.description.stale;
+  if (candidate.window.usedPercent !== best.window.usedPercent) return candidate.window.usedPercent > best.window.usedPercent;
+  const urgency = QUOTA_KIND_URGENCY[candidate.window.kind] - QUOTA_KIND_URGENCY[best.window.kind];
+  if (urgency !== 0) return urgency < 0;
+  const candidateReset = candidate.description.resetMs ?? Number.POSITIVE_INFINITY;
+  const bestReset = best.description.resetMs ?? Number.POSITIVE_INFINITY;
+  if (candidateReset !== bestReset) return candidateReset < bestReset;
+  return false;
+}
+
+/** The window with the least quota left in a provider: live windows first, then most used, kind urgency, sooner reset. */
+export function lowestRemainingWindow(provider: Pick<ParsedProviderLimit, "unavailable" | "windows">, now = Date.now()): LowestRemainingWindow | null {
+  if (provider.unavailable) return null;
+  let best: QuotaCandidate | null = null;
+  for (const win of provider.windows) {
+    const description = describeQuotaWindow(win, now);
+    if (!description) continue;
+    const candidate: QuotaCandidate = { window: win, description };
+    if (!best || isBetterQuotaCandidate(candidate, best)) best = candidate;
+  }
+  return best;
+}
+
+/** The window with the least quota left across every available provider, with the same ranking as `lowestRemainingWindow`. */
+export function lowestRemaining(providers: readonly ParsedProviderLimit[], now = Date.now()): LowestRemainingMatch | null {
+  let bestProvider: ParsedProviderLimit | null = null;
+  let best: QuotaCandidate | null = null;
+  for (const provider of providers) {
+    if (provider.unavailable) continue;
+    for (const win of provider.windows) {
+      const description = describeQuotaWindow(win, now);
+      if (!description) continue;
+      const candidate: QuotaCandidate = { window: win, description };
+      if (!best || isBetterQuotaCandidate(candidate, best)) {
+        best = candidate;
+        bestProvider = provider;
+      }
+    }
+  }
+  if (!best || !bestProvider) return null;
+  return {
+    providerId: bestProvider.id,
+    providerName: bestProvider.name,
+    driver: bestProvider.driver || inferDriverForLab(bestProvider.lab),
+    window: best.window,
+    description: best.description,
+  };
+}
+
+export type ProviderAccountLimitWindow = {
+  window: ProviderLimitWindow;
+  description: QuotaWindowDescription;
+};
+
+/** One provider account with every one of its windows, most urgent first (live windows before stale ones). */
+export type ProviderAccountLimitCard = {
+  provider: ParsedProviderLimit;
+  windows: ProviderAccountLimitWindow[];
+};
+
+/** All accounts of one real provider driver, in first-appearance order. */
+export type ProviderDriverLimitGroup = {
+  driver: string;
+  providerName: string;
+  lab: UsageLabId;
+  accounts: ProviderAccountLimitCard[];
+  accountCount: number;
+  /** Any window is low, exhausted, or stale. */
+  needsAttention: boolean;
+};
+
+const PROVIDER_DRIVER_NAMES: Readonly<Record<string, string>> = {
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  codex: "Codex",
+  claudeagent: "Claude",
+  claude: "Claude",
+  anthropic: "Claude",
+  gemini: "Gemini",
+  google: "Google",
+  openai: "OpenAI",
+  grok: "Grok",
+  xai: "xAI",
+  "x-ai": "xAI",
+  pi: "Pi",
+  ollama: "Ollama",
+};
+
+const PROVIDER_DRIVER_CANONICAL: Readonly<Record<string, string>> = {
+  claudeagent: "claudeAgent",
+  "claude-agent": "claudeAgent",
+  claude: "claudeAgent",
+  anthropic: "claudeAgent",
+  antigravity: "antigravity",
+  opencode: "opencode",
+  codex: "codex",
+  openai: "codex",
+  gemini: "gemini",
+  google: "google",
+  grok: "grok",
+  xai: "grok",
+  "x-ai": "grok",
+  pi: "pi",
+  ollama: "ollama",
+};
+
+function canonicalDriverKey(driver: string): string {
+  const normalized = driver.trim().toLowerCase();
+  if (!normalized) return "other";
+  return PROVIDER_DRIVER_CANONICAL[normalized] ?? normalized;
+}
+
+/** Faithful display name for a real driver: never "Gemini" for Antigravity, never an account's personal name for unknown drivers. */
+export function providerDriverDisplayName(driver: string): string {
+  const normalized = driver.trim().toLowerCase();
+  const known = PROVIDER_DRIVER_NAMES[normalized];
+  if (known) return known;
+  const trimmed = driver.trim();
+  if (!trimmed || normalized === "other") return "Other";
+  return trimmed[0]!.toUpperCase() + trimmed.slice(1);
+}
+
+function compareQuotaCandidates(a: QuotaCandidate, b: QuotaCandidate): number {
+  if (a.description.stale !== b.description.stale) return a.description.stale ? 1 : -1;
+  if (a.window.usedPercent !== b.window.usedPercent) return b.window.usedPercent - a.window.usedPercent;
+  const urgency = QUOTA_KIND_URGENCY[a.window.kind] - QUOTA_KIND_URGENCY[b.window.kind];
+  if (urgency !== 0) return urgency;
+  const aReset = a.description.resetMs ?? Number.POSITIVE_INFINITY;
+  const bReset = b.description.resetMs ?? Number.POSITIVE_INFINITY;
+  return aReset - bReset;
+}
+
+/**
+ * Group provider limits by real driver → account → every window (urgent first), keeping
+ * appearance order, account metadata, and a per-group attention summary. Additive beside
+ * `groupProviderLimits`: no averaging across accounts, no window dropped.
+ */
+export function groupProviderLimitsByAccount(
+  providers: readonly ParsedProviderLimit[],
+  now = Date.now(),
+): ProviderDriverLimitGroup[] {
+  const groups: ProviderDriverLimitGroup[] = [];
+  const byDriver = new Map<string, ProviderDriverLimitGroup>();
+  for (const provider of providers) {
+    const rawDriver = provider.driver || inferDriverForLab(provider.lab) || "other";
+    const driver = canonicalDriverKey(rawDriver);
+    let group = byDriver.get(driver);
+    if (!group) {
+      group = {
+        driver,
+        providerName: providerDriverDisplayName(driver),
+        lab: provider.lab,
+        accounts: [],
+        accountCount: 0,
+        needsAttention: false,
+      };
+      byDriver.set(driver, group);
+      groups.push(group);
+    }
+    const windows: ProviderAccountLimitWindow[] = [];
+    if (!provider.unavailable) {
+      for (const win of provider.windows) {
+        const description = describeQuotaWindow(win, now);
+        if (!description) continue;
+        windows.push({ window: win, description });
+      }
+      windows.sort((a, b) => compareQuotaCandidates(a, b));
+      if (windows.some(({ description }) => description.stale || description.level === "low" || description.exhausted)) {
+        group.needsAttention = true;
+      }
+    }
+    group.accounts.push({ provider, windows });
+    group.accountCount = group.accounts.length;
+  }
+  return groups;
+}
+
 export const USAGE_LAB_ORDER: readonly UsageLabId[] = ["anthropic", "google", "openai", "xai", "other"];
 
 export const USAGE_LABS: Readonly<Record<UsageLabId, UsageLabMeta>> = {
@@ -107,8 +360,8 @@ export const USAGE_LABS: Readonly<Record<UsageLabId, UsageLabMeta>> = {
   other: {
     id: "other",
     name: "Other",
-    shortLabel: "Other",
-    displayLabel: "Other",
+    shortLabel: "Other models",
+    displayLabel: "Other models",
     color: "#8e8e93",
   },
 };
@@ -146,6 +399,8 @@ export type ParsedProviderLimit = {
   unavailable: boolean;
   unavailableReason?: string | null;
   resetCredits: number | null;
+  /** Show the credit count without offering the reset button (hub accounts T3 can't consume for). */
+  resetCreditReadOnly?: boolean;
   externalUrl: string | null;
 };
 
@@ -465,6 +720,16 @@ export function classifyWindowKind(id: string, label: string, windowDays: number
   return "other";
 }
 
+const isProviderWindowKind = (value: unknown): value is ProviderWindowKind =>
+  value === "weekly" || value === "session" || value === "daily" || value === "monthly" || value === "other";
+
+/** Whole days in a window duration (`windowDurationMins`), or null unless it is an exact whole number of days in 1..90. */
+function windowDaysFromDurationMins(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1440 || value % 1440 !== 0) return null;
+  const days = value / 1440;
+  return days >= 1 && days <= 90 ? days : null;
+}
+
 function readWindowPercent(rawWindow: Record<string, unknown>): number {
   const direct = typeof rawWindow.usedPercent === "number"
     ? rawWindow.usedPercent
@@ -571,6 +836,8 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
       const externalUrl = readExternalUrl(provider);
       const checkedAt = validIso(provider.checkedAt);
 
+      const readOnlyCredits = provider.resetCreditReadOnly === true;
+
       let grouped = flatByInstance.get(id);
       if (!grouped) {
         grouped = {
@@ -582,6 +849,7 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
           checkedAt,
           unavailable: false,
           resetCredits,
+          ...(readOnlyCredits ? { resetCreditReadOnly: true } : {}),
           externalUrl,
         };
         flatByInstance.set(id, grouped);
@@ -589,6 +857,7 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
       } else {
         if (!grouped.driver && driver) grouped.driver = driver;
         if (!grouped.checkedAt && checkedAt) grouped.checkedAt = checkedAt;
+        if (readOnlyCredits) grouped.resetCreditReadOnly = true;
         if (!grouped.externalUrl && externalUrl) grouped.externalUrl = externalUrl;
         if (resetCredits !== null && (grouped.resetCredits === null || resetCredits > grouped.resetCredits)) {
           grouped.resetCredits = resetCredits;
@@ -650,12 +919,13 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
         : typeof rawWindow.periodDays === "number"
           ? rawWindow.periodDays
           : Number.NaN;
-      const windowDays = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 90 ? rawDays : null;
+      const validDays = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 90 ? rawDays : null;
+      const windowDays = validDays ?? windowDaysFromDurationMins(rawWindow.windowDurationMins);
 
       windows.push({
         id: winId,
         label: winLabel,
-        kind: classifyWindowKind(winId, winLabel, windowDays),
+        kind: isProviderWindowKind(rawWindow.kind) ? rawWindow.kind : classifyWindowKind(winId, winLabel, windowDays),
         usedPercent: round2(rawPct),
         resetsAt: validIso(rawWindow.resetsAt),
         startsAt: validIso(rawWindow.startsAt),
@@ -670,6 +940,7 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
         : "";
     const externalUrl = readExternalUrl(limits) ?? readExternalUrl(provider);
     const resetCredits = readResetCredits(limits) ?? readResetCredits(provider);
+    const resetCreditReadOnly = provider.resetCreditReadOnly === true || limits.resetCreditReadOnly === true;
     const unavailableInfo = readUnavailable(limits);
 
     parsed.push({
@@ -682,6 +953,7 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
       unavailable: unavailableInfo.unavailable,
       ...(unavailableInfo.reason ? { unavailableReason: unavailableInfo.reason } : {}),
       resetCredits,
+      ...(resetCreditReadOnly ? { resetCreditReadOnly: true } : {}),
       externalUrl,
     });
   }
@@ -722,13 +994,6 @@ function providerConfigMetadata(config: unknown): {
   return { disabled, metaById };
 }
 
-function windowMatchKey(win: ProviderLimitWindow): string {
-  // Match canonical single-window kinds (session, weekly, daily, monthly) when labels lack a qualifier (`·`),
-  // otherwise match by normalized id so model-qualified windows ("Weekly · Fable") stay distinct.
-  if (win.kind !== "other" && !win.label.includes("·")) return `kind:${win.kind}`;
-  return `id:${win.id.toLowerCase()}`;
-}
-
 /**
  * Merge fresh provider limits (e.g. `server.getProviderUsageLimits`) with provider config metadata
  * (e.g. `server.getConfig().providers`), keeping fresh quotas & reset credits while preserving
@@ -766,16 +1031,46 @@ export function mergeProviderUsageLimits(
     }
 
     const windows: ProviderLimitWindow[] = [];
-    const usedKeys = new Set<string>();
-    const metaByKey = new Map(meta.windows.map((w) => [windowMatchKey(w), w]));
+    const usedSecondary = new Set<number>();
+    const primaryKindCounts = new Map<ProviderWindowKind, number>();
+    for (const win of p.windows) primaryKindCounts.set(win.kind, (primaryKindCounts.get(win.kind) ?? 0) + 1);
+    const secondaryKindCounts = new Map<ProviderWindowKind, number>();
+    for (const win of meta.windows) secondaryKindCounts.set(win.kind, (secondaryKindCounts.get(win.kind) ?? 0) + 1);
 
-    for (const win of p.windows) {
-      const key = windowMatchKey(win);
-      usedKeys.add(key);
-      const fallback = metaByKey.get(key);
+    // Windows pair by exact normalized id first. A kind pairs them only when that kind is unique
+    // on both sides (a flat "weekly" record against a single config weekly); ambiguous kinds
+    // stay as separate windows instead of overwriting each other.
+    const takeSecondary = (match: (candidate: ProviderLimitWindow) => boolean): ProviderLimitWindow | undefined => {
+      const index = meta.windows.findIndex((candidate, candidateIndex) => !usedSecondary.has(candidateIndex) && match(candidate));
+      if (index < 0) return undefined;
+      usedSecondary.add(index);
+      return meta.windows[index];
+    };
+
+    // Pass 1: pair every window that has an exact normalized id match so an earlier kind fallback
+    // can never steal a config window that belongs to a later primary window by exact id.
+    const matchedSecondary: Array<ProviderLimitWindow | undefined> = p.windows.map((win) => {
+      const normalizedId = win.id.trim().toLowerCase();
+      return normalizedId
+        ? takeSecondary((candidate) => candidate.id.trim().toLowerCase() === normalizedId)
+        : undefined;
+    });
+
+    // Pass 2: pair remaining unmatched windows by kind only when that kind is unique on both sides.
+    for (let i = 0; i < p.windows.length; i++) {
+      if (matchedSecondary[i]) continue;
+      const win = p.windows[i]!;
+      if (win.kind !== "other" && primaryKindCounts.get(win.kind) === 1 && secondaryKindCounts.get(win.kind) === 1) {
+        matchedSecondary[i] = takeSecondary((candidate) => candidate.kind === win.kind);
+      }
+    }
+
+    for (let i = 0; i < p.windows.length; i++) {
+      const win = p.windows[i]!;
+      const fallback = matchedSecondary[i];
       windows.push({
         id: fallback?.id || win.id,
-        label: fallback && win.label.toLowerCase() === win.id.toLowerCase() ? fallback.label : win.label,
+        label: fallback && win.label.trim().toLowerCase() === win.id.trim().toLowerCase() ? fallback.label : win.label,
         kind: win.kind !== "other" ? win.kind : (fallback?.kind ?? "other"),
         usedPercent: win.usedPercent,
         resetsAt: win.resetsAt ?? fallback?.resetsAt ?? null,
@@ -783,10 +1078,9 @@ export function mergeProviderUsageLimits(
         windowDays: win.windowDays ?? fallback?.windowDays ?? null,
       });
     }
-    for (const win of meta.windows) {
-      const key = windowMatchKey(win);
-      if (!usedKeys.has(key)) windows.push(win);
-    }
+    meta.windows.forEach((win, index) => {
+      if (!usedSecondary.has(index)) windows.push(win);
+    });
 
     const driver = p.driver || meta.driver || cfg?.driver || "";
     const name = meta.name || cfg?.name || p.name;
@@ -803,6 +1097,7 @@ export function mergeProviderUsageLimits(
       unavailable: windows.length > 0 ? false : (p.unavailable || meta.unavailable),
       ...(meta.unavailableReason && windows.length === 0 ? { unavailableReason: meta.unavailableReason } : {}),
       resetCredits,
+      ...(p.resetCreditReadOnly === true || meta.resetCreditReadOnly === true ? { resetCreditReadOnly: true } : {}),
       externalUrl: p.externalUrl ?? meta.externalUrl,
     });
   }
@@ -814,6 +1109,10 @@ export function mergeProviderUsageLimits(
 
   return merged;
 }
+
+/** Whether a `server.getConfig()` answer is a config at all: an object with a provider list, which may be empty. */
+export const isProviderConfig = (value: unknown): value is Record<string, unknown> & { providers: unknown[] } =>
+  isRecord(value) && Array.isArray(value.providers);
 
 /** Merge already-parsed provider limits with a raw `server.getConfig()` / `providerStatuses` payload. */
 export function mergeProviderUsageWithConfig(

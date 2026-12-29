@@ -77,7 +77,7 @@ async function gateway(
   // PORT=0: the gateway binds a free port itself and prints it, so no other test can take it between a
   // choice and the bind (a port picked here and released first could be, and the gateway then exited 1).
   child = spawn(process.execPath, ['--import', pathToFileURL(networkGuard).href, fileURLToPath(new URL('./gateway.mts', import.meta.url))], {
-    env: { PATH: path.dirname(process.execPath), HOME: path.join(root, 'home'), CODEX_HOME: path.join(root, 'codex'), HOST: '127.0.0.1', PORT: '0', BOTS_ROOT: botsRoot,
+    env: { PATH: path.dirname(process.execPath), HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home'), CODEX_HOME: path.join(root, 'codex'), HOST: '127.0.0.1', PORT: '0', BOTS_ROOT: botsRoot,
       T3_URL: `http://127.0.0.1:${fakeT3.port}`, T3_TOKEN: 'fixture-t3-token', BOT_MCP_TOKEN: 'fixture-bot-token', BOT_PASSWORD: PASSWORD,
       VAULT_FILE: path.join(root, 'vault.enc'), VAULT_KEY_FILE: path.join(root, 'vault-key'), T3_SECRETS_DIR: path.join(root, 'secrets'), ...executorEnv },
     stdio: ['ignore', 'pipe', 'pipe'],

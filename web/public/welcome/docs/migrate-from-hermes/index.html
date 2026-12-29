@@ -4,15 +4,15 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Migrate from Hermes Agent — Threebot Docs</title>
-<meta name="description" content="Move a Hermes Agent setup (~/.hermes and every ~/.hermes/profiles/&lt;name&gt; profile) into Threebot without losing its soul, memory or skills, and without copying a single secret. Written so a person, a Threebot Bot, your existing Hermes agent, or Claude / Codex can run it end to en…" />
+<title>Migrate from Hermes Agent to Threebot — Threebot Docs</title>
+<meta name="description" content="Move a Hermes Agent home and every profile into Threebot, keeping SOUL.md, memory and skills while leaving .env and other secret files behind." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
 <link rel="canonical" href="https://threebot.dev/docs/migrate-from-hermes/" />
 <link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
 <link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
-<meta property="og:title" content="Migrate from Hermes Agent — Threebot Docs" />
-<meta property="og:description" content="Move a Hermes Agent setup (~/.hermes and every ~/.hermes/profiles/&lt;name&gt; profile) into Threebot without losing its soul, memory or skills, and without copying a single secret. Written so a person, a Threebot Bot, your existing Hermes agent, or Claude / Codex can run it end to en…" />
+<meta property="og:title" content="Migrate from Hermes Agent to Threebot — Threebot Docs" />
+<meta property="og:description" content="Move a Hermes Agent home and every profile into Threebot, keeping SOUL.md, memory and skills while leaving .env and other secret files behind." />
 <meta property="og:type" content="article" />
 <meta property="og:url" content="https://threebot.dev/docs/migrate-from-hermes/" />
 <meta property="og:image" content="https://threebot.dev/welcome/img/og.png?v=2" />
@@ -20,6 +20,72 @@
 <link rel="icon" href="/welcome/img/favicon-32.png" type="image/png" sizes="32x32" />
 <link rel="apple-touch-icon" href="/welcome/img/apple-touch-icon.png" />
 <link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://threebot.dev/docs/migrate-from-hermes/#article",
+      "headline": "Migrate from Hermes Agent",
+      "description": "Move a Hermes Agent home and every profile into Threebot, keeping SOUL.md, memory and skills while leaving .env and other secret files behind.",
+      "url": "https://threebot.dev/docs/migrate-from-hermes/",
+      "mainEntityOfPage": "https://threebot.dev/docs/migrate-from-hermes/",
+      "inLanguage": "en",
+      "articleSection": "Getting Started",
+      "isAccessibleForFree": true,
+      "image": "https://threebot.dev/welcome/img/og.png?v=2",
+      "author": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Threebot",
+        "url": "https://threebot.dev/"
+      },
+      "about": {
+        "@id": "https://threebot.dev/#app"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Threebot",
+          "item": "https://threebot.dev/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://threebot.dev/docs/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Migrate from Hermes Agent",
+          "item": "https://threebot.dev/docs/migrate-from-hermes/"
+        }
+      ]
+    }
+  ]
+}
+</script>
 <style>
 @font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
 :root {
@@ -45,7 +111,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -130,6 +197,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
 }
 </style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
 </head>
 <body>
 <nav class="nav" aria-label="Main">
@@ -138,6 +206,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="links">
       <a href="/#how">How it works</a>
       <a href="/catalog/">Catalog</a>
+      <a href="/stats/">Stats</a>
       <a href="/roadmap/">Roadmap</a>
       <a href="/docs/" aria-current="page">Docs</a>
       <a href="/vs/grok-bot/" class="opt">vs Grok Bot</a>
@@ -145,6 +214,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -172,18 +242,25 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/" aria-current="page">Migrate from Hermes Agent</a>
+    <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
+    <a href="/docs/remote-connections/">Remote connections: phone access, linked machines and node sync</a>
     <a href="/docs/routines/">Routines</a>
     <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
     <a href="/docs/themes/">Themes &amp; Customizability</a>
+    <a href="/docs/bot-avatars/">Bot avatars: shapes, colours and drawn avatars</a>
     <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
     <a href="/docs/harnesses/">Harnesses</a>
+    <a href="/docs/connected-apps/">Connected apps: Executor and Google OAuth setup</a>
+    <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</a>
     <a href="/docs/self-hosting/">Self-hosting</a>
     <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>
     <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing Guide</a>
+    <a href="/docs/vault/">Vault: how Bots sign in and use API tokens</a>
     <a href="/docs/troubleshooting/">Troubleshooting</a>
     <a href="/docs/architecture/">Architecture</a>
     <a href="/docs/packaging-decision/">Packaging decision: standalone companion app</a>
@@ -193,25 +270,38 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   <article id="top">
     <div class="eyebrow">Getting Started · Threebot Docs</div>
     <h1>Migrate from Hermes Agent</h1>
-    <p class="lede">Move a <a href="https://github.com/NousResearch/hermes-agent" rel="noopener">Hermes Agent</a> setup (<code>~/.hermes</code> and every <code>~/.hermes/profiles/&lt;name&gt;</code> profile) into Threebot without losing its soul, memory or skills, and without copying a single secret. Written so a person, a Threebot Bot, your existing Hermes agent, or Claude / Codex can run it end to end.</p>
+    <p class="lede">Move a <a href="https://github.com/NousResearch/hermes-agent" rel="noopener">Hermes Agent</a> setup (<code>~/.hermes</code> and every <code>~/.hermes/profiles/&lt;name&gt;</code> profile) into Threebot without losing its soul, memory or skills, while leaving secret files behind. Written so a person, a Threebot Bot, your existing Hermes agent, or Claude / Codex can run it end to end.</p>
     <div class="meta-links">
       <a class="btn soft" href="/docs/">All docs</a>
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/migrate-from-hermes.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
 
     <div class="guide-body">
 <p>Human-friendly overview: <a href="https://threebot.dev/hermes/" rel="noopener">threebot.dev/hermes</a>.</p>
 <h2 id="rules-for-agents-running-this-migration">Rules for agents running this migration</h2>
 <p>Follow these on every step. They are not optional.</p>
-<ol><li><strong>Never print, copy or summarize secrets.</strong> Do not <code>cat</code>, <code>grep</code>, <code>head</code>, upload or paste <code>.env</code>, <code>.env.*</code>, <code>auth.json</code>, <code>credentials*</code>, <code>*.key</code>, <code>*.pem</code>, <code>state.db</code>, <code>*.db</code>, <code>*.sqlite*</code>, or the values under <code>config.yaml</code> (<code>api_key</code>, <code>token</code>, <code>headers</code>, <code>env</code>, <code>Authorization</code>). List key <strong>names</strong> only (for example <code>cut -d= -f1 .env</code>).</li><li><strong>Never write a secret</strong> into <code>AGENTS.md</code>, <code>MEMORY.md</code>, <code>shared-memory.md</code>, a skill, a routine prompt, a commit, or chat. Secrets go to the <strong>Threebot Vault</strong> through <code>request_secret</code>.</li><li><strong>Read-only on Hermes.</strong> Do not edit, move or delete anything under <code>~/.hermes</code>. Keep Hermes running until the user confirms the Threebot Bots work.</li><li><strong>Never edit inside the managed block</strong> of a Bot&#39;s <code>AGENTS.md</code> (<code>&lt;!-- bot:managed:start --&gt;</code> … <code>&lt;!-- bot:managed:end --&gt;</code>). Add instructions after it.</li><li><strong>Preview before writing.</strong> Show the user what will be created (Bots, memory files, skills, routines, MCP servers) and get a yes before creating anything.</li></ol>
+<ol><li><strong>Never print, copy or summarize secrets.</strong> Do not <code>cat</code>, <code>grep</code>, <code>head</code>, upload or paste <code>.env</code>, <code>.env.*</code>, <code>auth.json</code>, <code>credentials*</code>, <code>*.key</code>, <code>*.pem</code>, <code>state.db</code>, <code>*.db</code>, <code>*.sqlite*</code>, or the values under <code>config.yaml</code> (<code>api_key</code>, <code>token</code>, <code>headers</code>, <code>env</code>, <code>Authorization</code>). List key <strong>names</strong> only (for example <code>cut -d= -f1 .env</code>).</li><li><strong>Never write a secret</strong> into <code>AGENTS.md</code>, <code>MEMORY.md</code>, <code>shared-memory.md</code>, a skill, a routine prompt, a commit, or chat. Secrets go to the <strong>Threebot Vault</strong> through <code>request_secret</code>.</li><li><strong>Read-only on Hermes.</strong> Do not edit, move or delete anything under <code>~/.hermes</code>. Keep Hermes running until the user confirms the Threebot Bots work.</li><li><strong>Never edit inside the managed block</strong> of a Bot&#39;s <code>AGENTS.md</code> (<code>&lt;!-- bot:managed:start --&gt;</code> … <code>&lt;!-- bot:managed:end --&gt;</code>). Add instructions above it, or in the Bot&#39;s <strong>Instructions</strong> tab.</li><li><strong>Preview before writing.</strong> Show the user what will be created (Bots, memory files, skills, routines, MCP servers) and get a yes before creating anything.</li></ol>
 <h2 id="concept-file-mapping">Concept &amp; file mapping</h2>
-<div class="table-wrap"><table><thead><tr><th>Hermes Agent</th><th>Threebot</th><th>How it moves</th></tr></thead><tbody><tr><td><code>~/.hermes/</code> (default agent)</td><td>One Bot (named &quot;Hermes&quot; unless <code>IDENTITY.md</code> names it)</td><td>Built-in importer, or create the Bot yourself</td></tr><tr><td><code>~/.hermes/profiles/&lt;name&gt;/</code></td><td>One Bot per profile (named after the profile)</td><td>Built-in importer imports every profile it finds</td></tr><tr><td><code>SOUL.md</code> (+ <code>IDENTITY.md</code>, <code>PERSONA.md</code>)</td><td>The Bot&#39;s instructions in its <code>AGENTS.md</code>, after the managed block</td><td>Importer: automatic</td></tr><tr><td><code>memories/MEMORY.md</code> (or a root <code>MEMORY.md</code> on older Hermes)</td><td><code>memory/MEMORY.md</code></td><td>Importer: automatic, each file once</td></tr><tr><td><code>memories/USER.md</code> (or a root <code>USER.md</code>)</td><td><code>memory/notes/USER.md</code> for that Bot; facts every Bot needs go in <code>~/.threebot/bots/.botapp/shared-memory.md</code></td><td>Importer copies it per Bot; move shared facts by hand</td></tr><tr><td><code>memories/*.md</code>, <code>memory/*.md</code></td><td><code>memory/notes/&lt;name&gt;.md</code></td><td>Importer: automatic</td></tr><tr><td><code>skills/&lt;name&gt;/SKILL.md</code>, <code>skills/&lt;category&gt;/&lt;name&gt;/SKILL.md</code> (agentskills.io format) and the files beside them (<code>references/</code>, <code>scripts/</code>, <code>templates/</code>, …)</td><td><code>.bot/skills/&lt;name&gt;/</code> whole — <code>SKILL.md</code> and its files — projected to Claude, Codex, Antigravity and Pi</td><td>Importer copies the folder: text, code and config files only, with secrets, links, <code>__pycache__</code>, <code>node_modules</code> and binaries left out; a name used in two categories gets the category as a prefix</td></tr><tr><td><code>cron/jobs.json</code></td><td>Routines (<code>schedule_task</code>), in <strong>Bot Details → Routines</strong></td><td>Agent-driven (Path B, step 6)</td></tr><tr><td><code>config.yaml</code> → <code>mcp_servers</code></td><td><strong>Settings → Apps</strong> (Browse, or <strong>Add custom MCP…</strong>)</td><td>Agent-driven (Path B, step 7)</td></tr><tr><td><code>.env</code>, <code>auth.json</code>, tokens in <code>config.yaml</code></td><td><strong>Threebot Vault</strong> (<strong>Settings → Vault</strong>), or the MCP server&#39;s own sign-in</td><td>Never copied. The user re-enters what is still needed</td></tr><tr><td>Telegram, Discord, Slack and other gateways</td><td>The Threebot phone and desktop app (installable PWA) with push notifications</td><td>Install the PWA; keep the Hermes gateway running while you switch</td></tr><tr><td>Hermes as a runtime</td><td>Optional: Hermes still runs under T3 Code as an ACP agent (<code>hermes acp</code>)</td><td>Nothing to migrate; see <a href="/docs/harnesses/">Harnesses</a></td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Hermes Agent</th><th>Threebot</th><th>How it moves</th></tr></thead><tbody><tr><td><code>~/.hermes/</code> (default agent)</td><td>One Bot (named &quot;Hermes&quot; unless <code>IDENTITY.md</code> names it)</td><td>Built-in importer, or create the Bot yourself</td></tr><tr><td><code>~/.hermes/profiles/&lt;name&gt;/</code></td><td>One Bot per profile (named after the profile)</td><td>Built-in importer imports every profile it finds</td></tr><tr><td><code>SOUL.md</code> (+ <code>IDENTITY.md</code>, <code>PERSONA.md</code>)</td><td>The Bot&#39;s instructions in its <code>AGENTS.md</code>, above the managed block</td><td>Importer: automatic</td></tr><tr><td><code>memories/MEMORY.md</code> (or a root <code>MEMORY.md</code> on older Hermes)</td><td><code>memory/MEMORY.md</code></td><td>Importer: automatic, each file once</td></tr><tr><td><code>memories/USER.md</code> (or a root <code>USER.md</code>)</td><td><code>memory/notes/USER.md</code> for that Bot; facts every Bot needs go in <code>~/.threebot/bots/.botapp/shared-memory.md</code></td><td>Importer copies it per Bot; move shared facts by hand</td></tr><tr><td><code>memories/*.md</code>, <code>memory/*.md</code></td><td><code>memory/notes/&lt;name&gt;.md</code></td><td>Importer: automatic</td></tr><tr><td><code>skills/&lt;name&gt;/SKILL.md</code>, <code>skills/&lt;category&gt;/&lt;name&gt;/SKILL.md</code> (agentskills.io format) and the files beside them (<code>references/</code>, <code>scripts/</code>, <code>templates/</code>, …)</td><td><code>.bot/skills/&lt;name&gt;/</code> whole — <code>SKILL.md</code> and its files — projected to Claude, Codex, Antigravity and Pi</td><td>Importer copies the folder: text, code and config files only, with secrets, links, <code>__pycache__</code>, <code>node_modules</code> and binaries left out; a name used in two categories gets the category as a prefix</td></tr><tr><td><code>cron/jobs.json</code></td><td>Routines (<code>schedule_task</code>), in <strong>Bot Details → Routines</strong></td><td>Agent-driven (Path B, step 6)</td></tr><tr><td><code>config.yaml</code> → <code>mcp_servers</code></td><td><strong>Settings → Apps</strong> (Browse, or <strong>Add custom MCP…</strong>)</td><td>Agent-driven (Path B, step 7)</td></tr><tr><td><code>.env</code>, <code>auth.json</code>, tokens in <code>config.yaml</code></td><td><strong>Threebot Vault</strong> (<strong>Settings → Vault</strong>), or the MCP server&#39;s own sign-in</td><td>Never copied. The user re-enters what is still needed</td></tr><tr><td>Telegram, Discord, Slack and other gateways</td><td>The Threebot phone and desktop app (installable PWA) with push notifications</td><td>Install the PWA; keep the Hermes gateway running while you switch</td></tr><tr><td>Hermes as a runtime</td><td>Optional: Hermes still runs under T3 Code as an ACP agent (<code>hermes acp</code>)</td><td>Nothing to migrate; see <a href="/docs/harnesses/">Harnesses</a></td></tr></tbody></table></div>
 <p>What the importer never reads: <code>.env</code>, <code>auth.json</code>, <code>config.yaml</code>, <code>state.db</code> and other databases, <code>cron/</code>, <code>sessions/</code>, <code>logs/</code>, <code>cache/</code>, and any file whose name looks like it holds a secret. Linked files and folders are skipped, never followed.</p>
 <h2 id="path-a-one-click-import-in-the-app">Path A: one-click import in the app</h2>
 <p>Use this when Threebot runs on the same machine (and user account) as Hermes.</p>
-<ol><li>Open Threebot, then <strong>Settings → Apps → More (⋯) → Import from agents</strong>. On first run, the setup wizard offers the same dialog as <strong>Import from existing agents</strong>.</li><li>Pick the <strong>Hermes</strong> tab. It looks in <code>~/.hermes</code> by default; type another folder (for example <code>~/.hermes/profiles/coder</code>, or a copy of a Hermes home) and press <strong>Look</strong>.</li><li>Check the preview: one row per Bot (the default agent and each profile) with its instructions, memory file count and skill count, and a <strong>Skipped</strong> list that names anything left out and why (a secret, a link, too large, over the import limit).</li><li>Untick anything you don&#39;t want and press <strong>Import</strong>. Each Bot opens as its own T3 Code thread.</li><li>Do steps 6–9 of Path B for routines, MCP servers, secrets and checks. The importer does not touch those.</li></ol>
-<p>Limits: up to 50 Bots, 400 files and 4 MB per preview or import, 256 KB per file. The folder must be inside the home folder of the user running Threebot. When you import, the limit applies only to the Bots you select — so if the preview says it reached the import limit, untick the Bots you don&#39;t need right now and import in batches (or point the importer at a single profile folder, <code>~/.hermes/profiles/&lt;name&gt;</code>). On completion, the dialog reports what was imported and anything skipped per Bot. Importing never overwrites a Bot; it makes new ones.</p>
+<ol><li>Open Threebot, then <strong>Settings → Bots → Import from agents</strong>, or <strong>New Bot → Import from agents</strong> (it is also in <strong>Settings → Apps → More (⋯) → Import from agents</strong>, and on first run in the setup wizard as <strong>Import from existing agents</strong>).</li><li>From <strong>Settings → Bots</strong> or <strong>New Bot</strong>, the dialog opens straight on the <strong>Hermes</strong> tab. It looks in <code>~/.hermes</code> by default; type another folder (for example <code>~/.hermes/profiles/coder</code>, or a copy of a Hermes home) and press <strong>Look</strong>.</li><li>Check the preview: one row per Bot (the default agent and each profile) with its instructions, memory file count and skill count, and a <strong>Skipped</strong> list that names anything left out and why (a secret, a link, too large, over the import limit). <strong>Choose content</strong> unfolds a Bot to show every skill with its description and how many files come beside it (<code>+5 files</code>), and every memory file with a plain-text <strong>Preview</strong> of its first lines. A search box appears for a Bot with ten skills or more; it only filters what you see and never changes what is selected.</li><li>When more than one Bot is found, every Bot starts unticked so you pick the ones you want (use <strong>Select all</strong> to bring them all over, or unfold a Bot and tailor its skills and memory — customizing a Bot selects it automatically). When only one Bot is found, it starts ticked. <strong>Clear all</strong> keeps nothing from a section until you tick what you want, <strong>Select all</strong> takes everything again, and <strong>Restore all content</strong> puts a Bot back to importing all of it. A Bot left with only its instructions still imports as <strong>Instructions only</strong>; one with no instructions and nothing selected is held back with <strong>Nothing selected to import for this Bot</strong> until you choose something or untick the Bot. Press <strong>Import</strong>. Each Bot opens as its own T3 Code thread.</li><li>On the completion screen, press <strong>Open Bot</strong> to jump straight into a newly imported Bot, and follow the <strong>What&#39;s next</strong> checklist (model and routines in Bot Details, <strong>Open Apps</strong> for MCP servers, <strong>Open Vault</strong> for secrets, and steps 6–9 of Path B below). The importer does not touch those.</li></ol>
+<p>Limits: up to 50 Bots, 400 files and 4 MB per preview or import, 256 KB per file, and 1,024 characters of preview text per memory file. The folder must be inside the home folder of the user running Threebot. When you import, the limit applies only to the Bots you select — so if the preview says it reached the import limit, untick the Bots you don&#39;t need right now and import in batches (or point the importer at a single profile folder, <code>~/.hermes/profiles/&lt;name&gt;</code>). What you leave out on purpose is never charged to the budget nor reported as skipped: the importer discovers every entry again, checks its key, and only reads the ones you kept. When the shared preview itself was cut short, the row says <strong>This preview is incomplete</strong> and <strong>Load this Bot&#39;s content</strong> re-reads just that Bot with the whole budget, keeping the choices you already made for the others. On completion, the dialog reports what was imported, what was skipped and how many entries you left out, per Bot. Importing never overwrites a Bot; it makes new ones.</p>
 <h2 id="path-b-agent-driven-migration-local-nas-or-docker">Path B: agent-driven migration (local, NAS or Docker)</h2>
 <p>A checklist any agent can run, in order. <code>HERMES</code> below is the Hermes home: <code>~/.hermes</code>, or <code>$HERMES_HOME</code> if set. In Docker it is the volume mounted as the Hermes home.</p>
 <h3 id="1-inspect-without-reading-secrets">1. Inspect, without reading secrets</h3>
@@ -236,11 +326,18 @@ cut -d= -f1 &quot;$HERMES/.env&quot; 2&gt;/dev/null | grep -v &#39;^#&#39;</code
 <p>Preferred: ask the user to run <strong>Path A</strong> on <code>~/.hermes</code> (or <code>~/hermes-import</code>). The importer previews first, deduplicates memory and never reads secrets.</p>
 <p>Without the app (for example from a script), use the gateway API on the Threebot machine. It needs a signed-in session, so the app is usually easier:</p>
 <pre><code class="language-http">POST /api/import/workspace/preview   {&quot;source&quot;: &quot;hermes&quot;, &quot;root&quot;: &quot;~/.hermes&quot;}
+POST /api/import/workspace/preview   {&quot;source&quot;: &quot;hermes&quot;, &quot;root&quot;: &quot;~/.hermes&quot;, &quot;keys&quot;: [&quot;profiles/coder&quot;]}
 POST /api/import/workspace           {&quot;source&quot;: &quot;hermes&quot;, &quot;root&quot;: &quot;~/.hermes&quot;, &quot;keys&quot;: [&quot;.&quot;, &quot;profiles/coder&quot;]}</code></pre>
-<p><code>keys</code> are the <code>key</code> values from the preview: <code>.</code> is the default agent, <code>profiles/&lt;name&gt;</code> each profile.</p>
+<p><code>keys</code> are the <code>key</code> values from the preview: <code>.</code> is the default agent, <code>profiles/&lt;name&gt;</code> each profile. Passing <code>keys</code> to the preview re-reads only those Bots with the whole budget (what <strong>Load this Bot&#39;s content</strong> uses).</p>
+<p>To import only part of a Bot, add <code>selections</code>. Each entry names a Bot and, per category, the opaque <code>key</code> values the preview returned for its skills and memory files: <code>{&quot;mode&quot;: &quot;all&quot;, &quot;exclude&quot;: [...]}</code> keeps everything except those keys, and <code>{&quot;mode&quot;: &quot;only&quot;, &quot;include&quot;: [...]}</code> keeps just those (an empty <code>include</code> keeps nothing). Omitting <code>selections</code> imports every Bot whole, as before.</p>
+<pre><code class="language-json">{&quot;source&quot;: &quot;hermes&quot;, &quot;root&quot;: &quot;~/.hermes&quot;, &quot;keys&quot;: [&quot;profiles/coder&quot;],
+ &quot;selections&quot;: [{&quot;botKey&quot;: &quot;profiles/coder&quot;,
+                 &quot;skills&quot;: {&quot;mode&quot;: &quot;all&quot;, &quot;exclude&quot;: [&quot;s_…&quot;]},
+                 &quot;memory&quot;: {&quot;mode&quot;: &quot;only&quot;, &quot;include&quot;: [&quot;m_…&quot;]}}]}</code></pre>
+<p>The importer never turns a key into a path: it reads the folder again, computes each entry&#39;s key and compares. A key that is no longer there answers <code>409 Conflict</code> before any Bot is created, so refresh the preview and choose again.</p>
 <h3 id="4-port-anything-the-importer-left-out">4. Port anything the importer left out</h3>
 <p>For each Bot, compare against its Hermes home and fix by hand only what is missing:</p>
-<ul><li><strong>Instructions:</strong> <code>SOUL.md</code> text belongs in the Bot&#39;s <code>AGENTS.md</code> <strong>after</strong> <code>&lt;!-- bot:managed:end --&gt;</code>. Very long souls land in <code>memory/notes/imported-instructions.md</code>; keep them there or trim them into <code>AGENTS.md</code>.</li><li><strong>Memory:</strong> Hermes separates entries with <code>§</code>. That&#39;s fine to keep. Put facts every Bot needs (the user&#39;s name, timezone, key people) in <code>~/.threebot/bots/.botapp/shared-memory.md</code> once, instead of in every Bot.</li><li><strong>Skills:</strong> a whole skill folder comes over — <code>SKILL.md</code> plus the text, code and configuration files beside it (<code>references/</code>, <code>scripts/</code>, <code>templates/</code>, <code>assets/*.svg</code>, …) — and Threebot projects that folder to every harness. These are left behind on purpose: secrets and anything whose name looks like one, links, binaries and images, <code>__pycache__</code>, <code>node_modules</code>, dotfiles and temporary files, and paths deeper than 8 folders. Copy those by hand into <code>.bot/skills/&lt;name&gt;/</code> if a skill needs one. The caps are the same the projection enforces: 50 files and 2 MB per skill, and the import as a whole stops at 400 files and 4 MB, so a big Hermes home may need importing a profile at a time. When a skill holds more files than the cap allows, the files its <code>SKILL.md</code> mentions (by path or by file name) are the ones that come over first.</li></ul>
+<ul><li><strong>Instructions:</strong> <code>SOUL.md</code> text belongs in the Bot&#39;s <code>AGENTS.md</code> <strong>above</strong> <code>&lt;!-- bot:managed:start --&gt;</code> (the Instructions tab writes it there). Very long souls land in <code>memory/notes/imported-instructions.md</code>; keep them there or trim them into <code>AGENTS.md</code>.</li><li><strong>Memory:</strong> Hermes separates entries with <code>§</code>. That&#39;s fine to keep. Put facts every Bot needs (the user&#39;s name, timezone, key people) in <code>~/.threebot/bots/.botapp/shared-memory.md</code> once, instead of in every Bot.</li><li><strong>Skills:</strong> a whole skill folder comes over — <code>SKILL.md</code> plus the text, code and configuration files beside it (<code>references/</code>, <code>scripts/</code>, <code>templates/</code>, <code>assets/*.svg</code>, …) — and Threebot projects that folder to every harness. These are left behind on purpose: secrets and anything whose name looks like one, links, binaries and images, <code>__pycache__</code>, <code>node_modules</code>, dotfiles and temporary files, and paths deeper than 8 folders. Copy those by hand into <code>.bot/skills/&lt;name&gt;/</code> if a skill needs one. The caps are the same the projection enforces: 50 files and 2 MB per skill, and the import as a whole stops at 400 files and 4 MB, so a big Hermes home may need importing a profile at a time. When a skill holds more files than the cap allows, the files its <code>SKILL.md</code> mentions (by path or by file name) are the ones that come over first.</li></ul>
 <h3 id="5-ask-for-secrets-the-right-way">5. Ask for secrets the right way</h3>
 <p>For every key name from step 1 that a Bot still needs (model keys are usually <strong>not</strong> needed: Threebot runs on the subscriptions T3 Code is signed into):</p>
 <ul><li>Call <code>request_secret</code> with <code>delivery: &quot;file&quot;</code> and a clear label (<code>&quot;GitHub token for the coder Bot&quot;</code>), then save it with <code>vault_save_login</code> (set it as an API token if a Bot must read it later with <code>vault_secret_file</code>).</li><li>Or ask the user to add it in <strong>Settings → Vault</strong>.</li><li>Never ask for the value in chat, and never read it from <code>.env</code>.</li></ul>
@@ -268,15 +365,16 @@ Start with step 1 (inspect ~/.hermes and ~/.hermes/profiles without reading .env
 and wait for my OK before importing, creating routines, or adding MCP servers. Ask me for any secret with
 request_secret so it goes to the Vault, never in chat.</code></pre>
 <h2 id="troubleshooting">Troubleshooting</h2>
-<ul><li><strong>&quot;Import only from folders in your home folder.&quot;</strong> The importer reads only under the home folder of the user running Threebot. Copy the Hermes home there first (Path B, step 2).</li><li><strong>A profile is missing from the preview.</strong> It had no <code>SOUL.md</code>, memory or skills, or it is a link (links are never followed). Check the <strong>Skipped</strong> list.</li><li><strong>&quot;over the import limit&quot;.</strong> A preview reads every profile in the folder, so large setups can hit the limit during preview. When you click <strong>Import</strong>, the limit applies only to the Bots you checked: untick the rest and import in smaller batches (or point the importer directly at <code>~/.hermes/profiles/&lt;name&gt;</code>).</li><li><strong>The importer isn&#39;t in the menu.</strong> It is hidden when you use Threebot from another machine; run it on the machine where <code>~/.hermes</code> lives.</li></ul>
+<ul><li><strong>&quot;Import only from folders in your home folder.&quot;</strong> The importer reads only under the home folder of the user running Threebot. Copy the Hermes home there first (Path B, step 2).</li><li><strong>A profile is missing from the preview.</strong> It had no <code>SOUL.md</code>, memory or skills, or it is a link (links are never followed). Check the <strong>Skipped</strong> list.</li><li><strong>&quot;over the import limit&quot;.</strong> A preview reads every profile in the folder, so large setups can hit the limit during preview. When you click <strong>Import</strong>, the limit applies only to the Bots you checked: untick the rest and import in smaller batches (or point the importer directly at <code>~/.hermes/profiles/&lt;name&gt;</code>).</li><li><strong>The importer isn&#39;t in the menu.</strong> In <strong>Settings → Apps</strong> and <strong>New Bot</strong>, it is hidden when a paired remote machine is selected — switch back to this machine (where <code>~/.hermes</code> lives) or open <strong>Settings → Bots → Import from agents</strong>.</li></ul>
     </div>
   </article>
 </main>
 
 <footer class="wrap">
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
-  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
+  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/install-box.js" defer></script>
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

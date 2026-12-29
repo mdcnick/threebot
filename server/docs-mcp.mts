@@ -24,15 +24,14 @@ const MAX_LIST_HEADINGS = 16;
 
 /** Short MCP server instructions appended to `initialize` alongside Vault/Memory/Routine instructions. */
 export const DOCS_MCP_INSTRUCTIONS =
-  "Also read-only bundled Threebot documentation (threebot_docs): list, search, or read offline guides for iOS/Android PWA setup, Tailscale/Cloudflare remote access, routines, gate scripts, themes, MCP servers, and troubleshooting matching this running Threebot version.";
+  "Also read-only offline Threebot documentation (threebot_docs), matching this running version: list, search, or read its guides.";
 
 /**
  * Ready-to-wire Markdown snippet for Bot system instructions (`server/bot-template.mts` / `AGENTS.md`).
  * Keeps Bots grounded in the exact docs bundled with the running Threebot installation.
  */
 export const BOT_DOCS_INSTRUCTIONS_SNIPPET = `## Threebot documentation
-- Whenever asked how to set up, configure, customize, or troubleshoot Threebot (iOS/Android PWA install, Web Push, Tailscale or Cloudflare Access, MCP OAuth sign-in, routines, Fallback Model Chains, Zero-Token Gate Scripts, themes, templates, or updates/rollbacks), check \`threebot_docs\` on the \`bot\` MCP server instead of guessing.
-- Start with \`threebot_docs\` \`{"action": "search", "query": "..."}\` (or \`{"action": "list"}\`), then call \`{"action": "read", "slug": "..."}\` for the exact guide bundled with this running version.`;
+- Don't guess how to set up or fix Threebot (phone app, remote access, node sync, MCP, OAuth, routines, Fallback Model Chains, Zero-Token Gate Scripts, themes, updates): \`threebot_docs\` on the \`bot\` MCP server, \`{"action": "search", "query": "..."}\` or \`{"action": "list"}\`, then \`{"action": "read", "slug": "..."}\`.`;
 
 /** Helper returning the Bot system instructions snippet for `threebot_docs`. */
 export function docsBotInstructionsSection(): string {
@@ -45,34 +44,34 @@ export const DOCS_MCP_TOOLS = [
     name: "threebot_docs",
     title: "Read Threebot documentation",
     description:
-      "List, search, or read the always-current offline documentation bundled with this running Threebot version (iOS/Android PWA setup, Web Push, Tailscale & Cloudflare Access, MCP servers & OAuth, routines, Fallback Model Chains, Zero-Token Gate Scripts, themes, Bot templates, and troubleshooting). Read-only.",
+      "List, search, or read the offline documentation bundled with this running Threebot version (iOS/Android PWA setup, Web Push, Tailscale & Cloudflare Access, machine linking & node sync, MCP servers & OAuth, connected apps, the Vault, Bot avatars, routines, Fallback Model Chains, Zero-Token Gate Scripts, themes, Bot templates, troubleshooting). Read-only.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
           enum: ["list", "search", "read"],
-          description: "\"list\" returns every bundled guide with its slug, title, summary and headings; \"search\" finds matching guides by query; \"read\" returns one guide's Markdown by slug.",
+          description: "\"list\": every guide's slug, title, summary and headings; \"search\": guides matching query; \"read\": one guide's Markdown by slug.",
         },
         query: {
           type: "string",
-          description: "Required when action is \"search\": keywords or question (e.g. \"iOS web push\", \"gate script\", \"Tailscale\", \"zstd\").",
+          description: "For \"search\" (required): keywords or a question.",
         },
         slug: {
           type: "string",
-          description: "Required when action is \"read\": lowercase alphanumeric/hyphen guide slug from list or search (e.g. \"mobile-ios\", \"mobile-android\", \"troubleshooting\", \"routines\").",
+          description: "For \"read\" (required): a slug from list or search (e.g. \"mobile-ios\", \"routines\").",
         },
         limit: {
           type: "integer",
           minimum: 1,
           maximum: DOCS_MAX_SEARCH_LIMIT,
-          description: `Optional max results for action "search" (1 to ${DOCS_MAX_SEARCH_LIMIT}, defaults to ${DOCS_MCP_DEFAULT_SEARCH_LIMIT}).`,
+          description: `For "search": max results (default ${DOCS_MCP_DEFAULT_SEARCH_LIMIT}).`,
         },
         maxChars: {
           type: "integer",
           minimum: DOCS_MCP_MIN_READ_CHARS,
           maximum: DOCS_MCP_MAX_READ_CHARS,
-          description: `Optional character cap for action "read" (${DOCS_MCP_MIN_READ_CHARS} to ${DOCS_MCP_MAX_READ_CHARS}, defaults to ${DOCS_MCP_DEFAULT_READ_CHARS}).`,
+          description: `For "read": character cap (default ${DOCS_MCP_DEFAULT_READ_CHARS}).`,
         },
       },
       required: ["action"],

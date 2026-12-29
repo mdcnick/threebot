@@ -3,11 +3,19 @@ on:
   pull_request:
   push:
     branches: [main]
+permissions:
+  contents: read
+# A new push to a pull request stops the run it replaces. Every commit on main still gets its own.
+concurrency:
+  group: windows-launcher-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 jobs:
   launcher:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: windows/launcher/go.mod
@@ -24,6 +32,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           # This node.exe ships inside the bundle and the installer: pin it.
@@ -46,3 +56,40 @@ jobs:
           npm run build --prefix web
       - name: Build the Windows bundle and installer
         run: powershell -ExecutionPolicy Bypass -File windows/build-installer.ps1
+      # Rollback for desktop updates (windows/launcher/rollback.go and installer.iss), end to end: a
+      # first install, an upgrade over it that Threebot.exe's trial must keep, then an update whose
+      # gateway can't start, which Threebot.exe must roll back. The space in THREEBOT_HOME is on purpose.
+      - name: Upgrade over an install, then roll back an update that can't start
+        env:
+          THREEBOT_HOME: ${{ runner.temp }}\threebot home
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $setup = (Resolve-Path "dist\windows\Threebot-Setup-$version.exe").Path
+          $install = Join-Path $env:LOCALAPPDATA "Programs\Threebot"
+          function Install-Threebot {
+            $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$env:RUNNER_TEMP\setup-$(Get-Random).log" -PassThru
+            $null = $p.Handle # keeps ExitCode reliable after WaitForExit
+            if (-not $p.WaitForExit(600000)) { throw "Setup didn't finish" }
+            if ($p.ExitCode -ne 0) { throw "Setup failed ($($p.ExitCode))" }
+          }
+          function Wait-Healthy {
+            for ($i = 0; $i -lt 240; $i++) {
+              try { if ((Invoke-RestMethod http://127.0.0.1:3780/api/health -TimeoutSec 2).version -eq $version) { return } } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            Get-Content (Join-Path $env:THREEBOT_HOME "logs\gateway.log") -Tail 40 -ErrorAction SilentlyContinue
+            throw "The gateway never answered as $version"
+          }
+          Install-Threebot
+          if (Test-Path (Join-Path $install "rollback")) { throw "A first install has nothing to roll back to" }
+          Wait-Healthy
+          Install-Threebot
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\test-rollback.ps1 -InstallDir $install -Mode trial
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\test-rollback.ps1 -InstallDir $install -Mode rollback
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content (Join-Path $env:THREEBOT_HOME "logs\update.log")
+      - name: Show the setup logs
+        if: failure()
+        run: Get-ChildItem "$env:RUNNER_TEMP\setup-*.log" | ForEach-Object { Write-Host "----- $($_.Name)"; Get-Content $_ -Tail 80 }

@@ -188,3 +188,50 @@ test("the same attachment id on two machines keeps separate offline pictures", (
   assert.notEqual(assetKey(attachment, "environment:a:main"), assetKey(attachment, "main"));
   assert.notEqual(assetKey(attachment, "environment:a:main"), assetKey(attachment, "environment:b:main"));
 });
+
+test("a signed URL is neither fetched nor handed out once it is no longer allowed, and a kept copy still is", async () => {
+  await clearCache();
+  const original = globalThis.fetch;
+  try {
+    // Signed, but no longer allowed by then: not fetched, whatever its size or key.
+    for (const [key, knownBytes] of [["attachment:late", undefined], ["attachment:late-large", 9_000_000], [null, undefined]] as const) {
+      let allowed = true;
+      requests = [];
+      await assert.rejects(assetSource(async () => { allowed = false; return "/t3/assets/late"; }, key, { knownBytes, allowed: () => allowed }), /Couldn't load/);
+      assert.deepEqual(requests, []);
+    }
+    // Fetched, but not one to keep: the signed URL is the fallback only while it is allowed, for each placement by itself.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    globalThis.fetch = async (url: unknown) => { requests.push(String(url)); await held; return picture(512, "image/apng"); };
+    requests = [];
+    let allowed = true;
+    const gone = assert.rejects(assetSource(async () => "/t3/assets/moving", "media:thread:/srv/moving.png", { allowed: () => allowed }), /Couldn't load/);
+    const here = assetSource(async () => "/t3/assets/moving?2", "media:thread:/srv/moving.png");
+    await settle();
+    allowed = false;
+    release();
+    await gone;
+    assert.equal(await here, "/t3/assets/moving?2");
+    assert.deepEqual(requests, ["/t3/assets/moving"], "one request for both");
+    // An older copy of a file that can change is better than nothing.
+    globalThis.fetch = async (url: unknown) => { requests.push(String(url)); return picture(512); };
+    const key = "workspace:thread:charts/kept.png";
+    const copy = await assetSource(async () => "/t3/assets/kept", key);
+    app.resetAssetCopies();
+    const again = await assetSource(async () => "/t3/assets/kept", key, { allowed: () => false });
+    assert.match(again, /^blob:/);
+    assert.notEqual(again, copy);
+  } finally { globalThis.fetch = original; }
+});
+
+test("the kept assets are told from the index: not the missing, the expired or, after a sign-out, any", async () => {
+  await clearCache();
+  const real = Date.now;
+  Date.now = () => real() - 40 * 24 * 60 * 60 * 1000;
+  try { await writeAsset("media:t:/old.png", { v: 1, bytes: 1 }); } finally { Date.now = real; }
+  await assetSource(async () => "/t3/assets/new", "media:t:/new.png");
+  assert.deepEqual([...await app.keptAssets(["media:t:/new.png", "media:t:/old.png", "media:t:/never.png", ""])], ["media:t:/new.png"]);
+  await clearCache();
+  assert.equal((await app.keptAssets(["media:t:/new.png"])).size, 0);
+});

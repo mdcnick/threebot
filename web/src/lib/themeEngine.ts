@@ -16,7 +16,7 @@ import {
 } from "../../../shared/theme-preferences.mts";
 import { sanitizeCustomCss, type SanitizedCssResult } from "./themeCssSanitizer";
 import { DEFAULT_PALETTE, isDarkMode, PALETTES } from "./themes";
-import { toShikiThemeRegistration, type ShikiThemeRegistration } from "./vscodeThemeImport";
+import { toShikiThemeRegistration, type ShikiThemeRegistration } from "./shikiThemeRegistration";
 
 export const THEME_PACKAGE_STYLE_ID = "threebot-theme-package-css";
 export const CUSTOM_THEME_STYLE_ID = "threebot-custom-theme";

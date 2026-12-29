@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { Check, ChevronDown, Copy, Ellipsis, Folder, FolderInput, FolderPlus, MessageSquare, Pencil, Pin, PinOff, Trash2, Users } from "lucide-react";
 import { GroupAvatar } from "./Avatar";
+import { EmptyState } from "./EmptyState";
 import { HoldButton, Menu, Modal, Pill, Spinner, type MenuItem, type MenuPoint } from "./ui";
 import { loadRooms, openDialog, removeRoom, saveRoom, saveSettings, selectRoom, toast, useApp } from "../store";
 import { type RoomSummary } from "../lib/rooms";
@@ -179,7 +180,7 @@ export function RoomsSection({ large = false }: { large?: boolean }) {
               </div>
             );
           })}
-          {empty && <p className="section-empty px-2.5 py-2 text-[13px] text-muted">{t("rooms.empty")}</p>}
+          {empty && <EmptyState compact icon={Users} className="section-empty">{t("rooms.empty")}</EmptyState>}
         </>
       )}
       {roomMenu}
@@ -198,7 +199,7 @@ function RoomRow({ room, selected, unread, large, onMenu }: { room: RoomSummary;
         mode: t(room.mode === "roundtable" ? "nav.roomModeRoundtable" : "nav.roomModePanel"),
       });
   return (
-    <div className="relative">
+    <div className="relative" data-drop-room={room.id}>
       <HoldButton
         onMenu={(point) => onMenu(point, room)}
         onClick={() => selectRoom(room.id)}
@@ -244,6 +245,7 @@ export function RoomsCompact() {
       {list.map((room) => (
         <HoldButton
           key={room.id}
+          data-drop-room={room.id}
           type="button"
           onMenu={(point) => openRoomMenu(point, room)}
           onClick={() => selectRoom(room.id)}

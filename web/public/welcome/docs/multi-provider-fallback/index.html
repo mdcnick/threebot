@@ -1,0 +1,376 @@
+<!doctype html>
+<!-- generated-by: scripts/sync-docs.mts -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Route Bots Across Claude, Codex &amp; Gemini With Fallback Chains</title>
+<meta name="description" content="Give each self-hosted Bot the Claude, Codex, Gemini or local model that suits it, add fallback chains for rate limits, and keep prompts cache-friendly." />
+<meta name="theme-color" content="#0b0a12" />
+<meta name="color-scheme" content="dark" />
+<link rel="canonical" href="https://threebot.dev/docs/multi-provider-fallback/" />
+<link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
+<link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
+<meta property="og:title" content="Route Bots Across Claude, Codex &amp; Gemini With Fallback Chains" />
+<meta property="og:description" content="Give each self-hosted Bot the Claude, Codex, Gemini or local model that suits it, add fallback chains for rate limits, and keep prompts cache-friendly." />
+<meta property="og:type" content="article" />
+<meta property="og:url" content="https://threebot.dev/docs/multi-provider-fallback/" />
+<meta property="og:image" content="https://threebot.dev/welcome/img/og.png?v=2" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" href="/welcome/img/favicon-32.png" type="image/png" sizes="32x32" />
+<link rel="apple-touch-icon" href="/welcome/img/apple-touch-icon.png" />
+<link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://threebot.dev/docs/multi-provider-fallback/#article",
+      "headline": "Route self-hosted AI Bots across Claude, Codex, Gemini and local models",
+      "description": "Give each self-hosted Bot the Claude, Codex, Gemini or local model that suits it, add fallback chains for rate limits, and keep prompts cache-friendly.",
+      "url": "https://threebot.dev/docs/multi-provider-fallback/",
+      "mainEntityOfPage": "https://threebot.dev/docs/multi-provider-fallback/",
+      "inLanguage": "en",
+      "articleSection": "Getting Started",
+      "isAccessibleForFree": true,
+      "image": "https://threebot.dev/welcome/img/og.png?v=2",
+      "author": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Threebot",
+        "url": "https://threebot.dev/"
+      },
+      "about": {
+        "@id": "https://threebot.dev/#app"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Threebot",
+          "item": "https://threebot.dev/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://threebot.dev/docs/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Route self-hosted AI Bots across Claude, Codex, Gemini and local models",
+          "item": "https://threebot.dev/docs/multi-provider-fallback/"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://threebot.dev/docs/multi-provider-fallback/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Can different Bots use different AI subscriptions?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Each Bot has its own model, so one Bot can run on Claude, another on Codex and a third on Gemini or a local model, all in one Threebot. Each routine can also have a model of its own."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What happens when one subscription hits its rate limit?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "A chat turn continues once on your backup model, and a routine moves along its Fallback Model Chain to the next provider. Threebot never retries a model or account it already tried, and it shows which model took over and why."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How many models can a fallback chain have?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Up to 6 models from up to 3 providers. Two accounts on the same provider count as one, and a routine with no chain falls back once to your backup model."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can a local model be part of the chain?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. A local model through Ollama is a model like any other, and putting it last means a run can still finish when every plan is used up, with nothing leaving your machine."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Why do short memory files and fresh sessions keep costs down?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Each model call resends the conversation so far, and providers serve a repeated start of a prompt from their cache. A short, stable MEMORY.md and routines that start from a short progress note keep that repeated part small and unchanged, so most input is a cheap cache read."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+<style>
+@font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
+:root {
+  --bg: #0b0a12; --side: #0e0c17; --chat: #131122; --raise: #1a1729; --elev: #211d33;
+  --fg: #f2f0fb; --muted: #f2f0fbb8; --faint: #f2f0fb6e; --line: #f2f0fb14; --line-strong: #f2f0fb26;
+  --pill: #f2f0fb; --pill-fg: #121020; --pill-soft: #f2f0fb1f; --card: #f2f0fb0a;
+  --violet: #A97EFE; --done: #00C972; --wrap: 1120px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 76px; background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 400 16.5px/1.65 "Rubik", -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; text-decoration: none; }
+h1, h2, h3, h4, p, ul, ol, pre, table { margin: 0; }
+img { display: block; max-width: 100%; height: auto; }
+.wrap { width: min(var(--wrap), 100% - 32px); margin-inline: auto; }
+
+/* Nav */
+.nav { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); border-bottom: 1px solid var(--line); }
+.nav .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+.brand { display: inline-flex; align-items: center; gap: 9px; margin-right: auto; font-size: 18px; font-weight: 500; letter-spacing: -.01em; }
+.brand img { width: 26px; height: 26px; }
+.nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
+.nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
+.nav .links { display: flex; align-items: center; gap: 24px; }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
+.btn.soft { background: var(--pill-soft); color: var(--fg); }
+.btn.sm { height: 34px; padding-inline: 14px; }
+
+/* Layout */
+.layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 56px; padding: 48px 0 80px; align-items: start; }
+.toc { position: sticky; top: 84px; display: grid; gap: 6px; padding-right: 12px; max-height: calc(100vh - 104px); overflow-y: auto; }
+.toc-title { margin-bottom: 6px; font-size: 12px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.toc a { font-size: 14px; color: var(--muted); padding: 4px 0; transition: color .15s; }
+.toc a.sub { padding-left: 12px; font-size: 13px; color: var(--faint); }
+.toc a:hover, .toc a[aria-current="page"] { color: var(--fg); }
+.toc-sep { height: 1px; background: var(--line); margin: 10px 0; }
+
+/* Article */
+article { min-width: 0; max-width: 780px; }
+.eyebrow { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+h1 { font-size: clamp(34px, 4.4vw, 48px); line-height: 1.08; font-weight: 500; letter-spacing: -.03em; }
+.lede { margin-top: 16px; font-size: 19px; line-height: 1.55; color: var(--muted); }
+.meta-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+
+section { margin-top: 52px; padding-top: 32px; border-top: 1px solid var(--line); }
+.guide-body { margin-top: 36px; padding-top: 28px; border-top: 1px solid var(--line); }
+h2 { font-size: clamp(24px, 2.8vw, 30px); line-height: 1.18; font-weight: 500; letter-spacing: -.022em; margin-top: 36px; margin-bottom: 14px; }
+section h2:first-child, .guide-body h2:first-child { margin-top: 0; }
+h3 { font-size: 18px; line-height: 1.35; font-weight: 500; margin-top: 24px; margin-bottom: 8px; }
+h4 { font-size: 16px; line-height: 1.35; font-weight: 500; margin-top: 18px; margin-bottom: 6px; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 32px 0; }
+article p { color: var(--muted); }
+article p + p, article ul + p, article ol + p, article pre + p, article .table-wrap + p, article .callout + p { margin-top: 14px; }
+article strong, article b { color: var(--fg); font-weight: 500; }
+article a:not(.btn):not(.guide-card) { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+article a:not(.btn):not(.guide-card):hover { text-decoration-color: var(--violet); }
+article ul, article ol { margin-top: 14px; padding-left: 20px; display: grid; gap: 10px; color: var(--muted); }
+article li::marker { color: var(--violet); }
+.sub-item { margin-top: 6px; padding-left: 12px; color: var(--muted); }
+
+/* Code & callout */
+code { font: 400 13.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 2px 6px; border-radius: 6px; background: var(--raise); color: var(--fg); }
+pre { margin-top: 14px; padding: 16px 18px; border-radius: 14px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); overflow-x: auto; }
+pre code { padding: 0; background: none; font-size: 13.5px; line-height: 1.55; color: var(--fg); }
+.callout { margin-top: 18px; padding: 16px 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+.callout p { font-size: 15px; }
+
+/* Tables */
+.table-wrap { margin-top: 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14.5px; text-align: left; }
+th, td { padding: 12px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font-weight: 500; color: var(--fg); background: var(--card); white-space: nowrap; }
+td { color: var(--muted); }
+td:first-child { color: var(--fg); font-weight: 500; }
+
+/* Guide cards */
+.guide-group { margin-top: 24px; }
+.guide-group-title { font-size: 12px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); margin-bottom: 10px; }
+.guide-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.guide-card { display: grid; gap: 6px; padding: 18px 20px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .15s, background .15s; }
+.guide-card:hover { background: var(--raise); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.guide-card-title { font-size: 16px; font-weight: 500; color: var(--fg); }
+.guide-card-summary { font-size: 14px; line-height: 1.5; color: var(--muted); }
+.guide-card-slug { font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--violet); }
+
+/* FAQ cards */
+.faq-list { display: grid; gap: 18px; margin-top: 18px; }
+.faq-item { padding: 20px 22px; border-radius: 18px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+.faq-item h3 { margin-top: 0; margin-bottom: 8px; font-size: 17px; }
+.faq-item p { font-size: 15.5px; }
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; padding: 28px 0 44px; border-top: 1px solid var(--line); font-size: 13px; color: var(--faint); }
+footer a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 880px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 28px; padding-top: 32px; }
+  .toc { position: static; max-height: none; padding: 16px 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+}
+@media (max-width: 760px) {
+  html { scroll-padding-top: 112px; }
+  .nav .wrap { flex-wrap: wrap; height: auto; column-gap: 12px; row-gap: 0; }
+  .nav .brand { height: 56px; }
+  .nav .links { order: 9; flex: 1 0 100%; gap: 4px; margin: 0 -4px; padding: 0 0 9px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .nav .links::-webkit-scrollbar { display: none; }
+  .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
+}
+</style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/welcome/img/mark.webp" width="26" height="26" alt="" />Threebot</a>
+    <div class="links">
+      <a href="/#how">How it works</a>
+      <a href="/catalog/">Catalog</a>
+      <a href="/stats/">Stats</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/vs/grok-bot/" class="opt">vs Grok Bot</a>
+      <a href="/vs/openclaw/" class="opt">vs OpenClaw</a>
+      <a href="/hermes/" class="opt">For Hermes</a>
+      <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
+    </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
+    <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
+  </div>
+</nav>
+
+<main class="wrap layout">
+  <aside class="toc" aria-label="On this page">
+    <div class="toc-title">On this page</div>
+    <a href="#short-answer">Short answer</a>
+    <a href="#split-the-work-across-your-plans">Split the work across your plans</a>
+    <a href="#when-a-plan-hits-its-limit">When a plan hits its limit</a>
+    <a href="#keep-prompts-small-and-cache-friendly">Keep prompts small and cache-friendly</a>
+    <a href="#faq">FAQ</a>
+    <a class="sub" href="#can-different-bots-use-different-ai-subscriptions">Can different Bots use different AI subscriptions?</a>
+    <a class="sub" href="#what-happens-when-one-subscription-hits-its-rate-limit">What happens when one subscription hits its rate limit?</a>
+    <a class="sub" href="#how-many-models-can-a-fallback-chain-have">How many models can a fallback chain have?</a>
+    <a class="sub" href="#can-a-local-model-be-part-of-the-chain">Can a local model be part of the chain?</a>
+    <a class="sub" href="#why-do-short-memory-files-and-fresh-sessions-keep-costs-down">Why do short memory files and fresh sessions keep costs down?</a>
+    <div class="toc-sep"></div>
+    <div class="toc-title">All guides</div>
+    <a href="/docs/">Documentation Hub</a>
+    <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/" aria-current="page">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
+    <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
+    <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
+    <a href="/docs/mobile-android/">Mobile Setup — Android</a>
+    <a href="/docs/remote-connections/">Remote connections: phone access, linked machines and node sync</a>
+    <a href="/docs/routines/">Routines</a>
+    <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
+    <a href="/docs/themes/">Themes &amp; Customizability</a>
+    <a href="/docs/bot-avatars/">Bot avatars: shapes, colours and drawn avatars</a>
+    <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
+    <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
+    <a href="/docs/harnesses/">Harnesses</a>
+    <a href="/docs/connected-apps/">Connected apps: Executor and Google OAuth setup</a>
+    <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</a>
+    <a href="/docs/self-hosting/">Self-hosting</a>
+    <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>
+    <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing Guide</a>
+    <a href="/docs/vault/">Vault: how Bots sign in and use API tokens</a>
+    <a href="/docs/troubleshooting/">Troubleshooting</a>
+    <a href="/docs/architecture/">Architecture</a>
+    <a href="/docs/packaging-decision/">Packaging decision: standalone companion app</a>
+    <a href="/docs/external-memory/">External memory: opt-in retain</a>
+  </aside>
+
+  <article id="top">
+    <div class="eyebrow">Getting Started · Threebot Docs</div>
+    <h1>Route self-hosted AI Bots across Claude, Codex, Gemini and local models</h1>
+    <p class="lede">Give each self-hosted Bot the subscription that suits its work, move routines to another provider when a plan runs out, and keep every run&#39;s prompt short and cache-friendly.</p>
+    <div class="meta-links">
+      <a class="btn" href="/#install">Install Threebot</a>
+      <a class="btn soft" href="/docs/">All docs</a>
+      <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/multi-provider-fallback.md" rel="noopener">View Markdown</a>
+      <a class="btn soft" href="/llms.txt">llms.txt</a>
+    </div>
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
+
+    <div class="guide-body">
+<p>Threebot has no model of its own. Each Bot is a <a href="https://t3.codes/" rel="noopener">T3 Code</a> thread with its own model, each routine can run on a different model with its own fallback chain, and every model comes from a plan you already signed in to (<a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions</a>).</p>
+<h2 id="short-answer">Short answer</h2>
+<ol><li><a href="https://threebot.dev/#install" rel="noopener">Install Threebot</a> and sign in to two or more providers: in first-run setup, or later with <strong>+ Add provider</strong> in the model picker.</li><li>Pick each Bot&#39;s model in the model picker, and each routine&#39;s model in <strong>Bot Details → Routines</strong>.</li><li>Set <strong>Settings → Models → Backup model</strong> for chats, and give every unattended routine a <strong>Fallback Model Chain</strong> under <strong>Bot Details → Routines → Advanced</strong>.</li><li>Run routines in their own conversation (<code>freshSession</code>) and keep <code>MEMORY.md</code> short, so each run starts from a small, stable prompt.</li></ol>
+<h2 id="split-the-work-across-your-plans">Split the work across your plans</h2>
+<p>A model belongs to a Bot or a routine, not to Threebot, so you can spread work across every plan you have. One possible split:</p>
+<div class="table-wrap"><table><thead><tr><th>Work</th><th>Example model</th><th>Why it fits</th></tr></thead><tbody><tr><td>Many small scheduled checks: inbox, feeds, digests</td><td>Gemini through Antigravity, or a local model</td><td>Lots of short runs; a gate script skips quiet ones at zero tokens</td></tr><tr><td>Long coding sessions and refactors</td><td>Claude through Claude Code</td><td>Keeps your largest plan for the work that needs it</td></tr><tr><td>Reviews and second opinions</td><td>Codex</td><td>A model from another lab reads the work with fresh eyes</td></tr><tr><td>Private notes and offline work</td><td>A local model through Ollama</td><td>Nothing leaves your machine</td></tr></tbody></table></div>
+<p>Pick by your own plans and results: this table is an example, not a ranking. The model picker lists every signed-in provider and its accounts, so two Bots on the same provider can also use two different accounts.</p>
+<ul><li><strong>A Bot&#39;s model</strong> is set in the model picker and kept for its whole conversation until you change it.</li><li><strong>A routine&#39;s model</strong> is set when you edit the routine in <strong>Bot Details → Routines</strong>. It can differ from the Bot&#39;s chat model, so a Bot can chat on Claude while its hourly check runs on Gemini.</li><li><strong>Skills and tools follow the Bot.</strong> Its skills in <code>.bot/skills/</code> and its <code>bot</code> tools (memory, Vault, routine progress, local docs) reach Claude Code, Codex, Antigravity and Pi alike, so switching models doesn&#39;t lose them (<a href="/docs/harnesses/">Harnesses</a>).</li></ul>
+<h2 id="when-a-plan-hits-its-limit">When a plan hits its limit</h2>
+<p>Subscriptions have usage windows, and a busy day or an overnight batch can use one up. Threebot handles that in two places.</p>
+<p><strong>Chats: the backup model.</strong> In <strong>Settings → Models → Backup model</strong>, choose a model from another provider. When a Bot&#39;s turn fails because its plan is out of usage, rate limited, overloaded or down, the turn continues once on the backup, and the chat says which model took over and offers <strong>Switch back</strong>. Before sending, Threebot also checks T3 Code&#39;s usage windows and goes straight to the backup when the Bot&#39;s account is used up.</p>
+<p><strong>Routines: the Fallback Model Chain.</strong> In <strong>Bot Details → Routines → Advanced</strong>, list up to <strong>6 models</strong> from up to <strong>3 providers</strong>, for example Claude → Codex → Gemini through Antigravity → a local Ollama model. Two accounts on one provider count as one provider.</p>
+<ul><li>On a capacity failure (out of usage, rate limited, overloaded, provider down), the run moves to the next model: never a model or account already tried, and never one whose usage window is used up.</li><li>A run that hit its usage limit continues where it stopped, without repeating its work. Other capacity failures retry only if the run hadn&#39;t used any tools yet.</li><li>A stop you asked for, a refused permission, a bad request or an unknown error never retries.</li><li>Every decision is recorded and shown under <strong>Advanced → Last failover</strong>. A routine with no chain falls back once to the backup model.</li></ul>
+<p>Put a local model last in the chain if you want a run to finish even when every plan is used up. The <strong>Usage Dashboard</strong> shows which plan is running low, combining T3 Code&#39;s usage limits with Threebot&#39;s ledger of Bot and routine turns. Full rules: <a href="/docs/routines/#fallback-model-chains">Routines → Fallback Model Chains</a>.</p>
+<h2 id="keep-prompts-small-and-cache-friendly">Keep prompts small and cache-friendly</h2>
+<p>On every model call, an agent harness sends the conversation so far: the instructions, then each message and tool result. Providers keep a prompt cache, so a call that starts with the same text as a recent one rereads that part from cache instead of processing it again. Claude, OpenAI and Gemini all cache a repeated start of a prompt, and their API pricing charges cached input at a fraction of fresh input.</p>
+<p>Within one run, each tool step repeats everything before it, so most of a long run&#39;s input is the same text sent again. Three habits keep that repeated part small and identical:</p>
+<ul><li><strong>Keep memory short and stable.</strong> A Bot&#39;s memory reaches every session as a snapshot at the end of its <code>AGENTS.md</code> instructions, capped at 200 lines or 8,000 characters. A short <code>MEMORY.md</code> makes a short start, and one that doesn&#39;t change between runs keeps that start identical. Put long material in <code>memory/notes/</code>, which the Bot reads only when it needs it through <code>memory_search</code>.</li><li><strong>Run routines in their own conversation.</strong> With <code>freshSession</code>, each run starts from the instructions and a short progress note (<code>routine_progress_read</code>, 8 KB at most) instead of weeks of chat. Every run then sends little, and repeats the same few kilobytes.</li><li><strong>Skip the runs that would find nothing.</strong> A <strong>Zero-Token Gate Script</strong> runs before each timed run and skips it without starting a model when nothing changed. A quiet run that does start can end with <code>(pass)</code> so it never notifies you (<a href="/docs/routines/#zero-token-gate-scripts">Routines</a>).</li></ul>
+<p>The <a href="https://threebot.dev/stats/" rel="noopener">public stats</a> show daily tokens per AI lab across opted-in installs. Those totals count cached input as well, which is why they run far above output.</p>
+<h2 id="faq">FAQ</h2>
+<h3 id="can-different-bots-use-different-ai-subscriptions">Can different Bots use different AI subscriptions?</h3>
+<p>Yes. Each Bot has its own model, so one Bot can run on Claude, another on Codex and a third on Gemini or a local model, all in one Threebot. Each routine can also have a model of its own.</p>
+<h3 id="what-happens-when-one-subscription-hits-its-rate-limit">What happens when one subscription hits its rate limit?</h3>
+<p>A chat turn continues once on your backup model, and a routine moves along its Fallback Model Chain to the next provider. Threebot never retries a model or account it already tried, and it shows which model took over and why.</p>
+<h3 id="how-many-models-can-a-fallback-chain-have">How many models can a fallback chain have?</h3>
+<p>Up to 6 models from up to 3 providers. Two accounts on the same provider count as one, and a routine with no chain falls back once to your backup model.</p>
+<h3 id="can-a-local-model-be-part-of-the-chain">Can a local model be part of the chain?</h3>
+<p>Yes. A local model through Ollama is a model like any other, and putting it last means a run can still finish when every plan is used up, with nothing leaving your machine.</p>
+<h3 id="why-do-short-memory-files-and-fresh-sessions-keep-costs-down">Why do short memory files and fresh sessions keep costs down?</h3>
+<p>Each model call resends the conversation so far, and providers serve a repeated start of a prompt from their cache. A short, stable <code>MEMORY.md</code> and routines that start from a short progress note keep that repeated part small and unchanged, so most input is a cheap cache read.</p>
+    </div>
+  </article>
+</main>
+
+<footer class="wrap">
+  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
+  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
+</footer>
+<script src="/welcome/img/install-box.js" defer></script>
+<script src="/welcome/img/count.js" defer></script>
+</body>
+</html>

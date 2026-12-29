@@ -6,10 +6,11 @@ import path from "node:path";
 import { flushStoreSnapshot } from "./store-snapshot.mts";
 import type { ThreebotDb } from "./db.mts";
 import { randomBytes } from "node:crypto";
+import { singleFlight } from "./single-flight.mts";
 
 export const MIN_MEMBERS = 2;
 export const MAX_MEMBERS = 8;
-/** The turn index keeps this many user messages per room; the newest win. */
+/** The turn index is bounded. Running and queued turns stay until they settle. */
 export const MAX_TURNS = 200;
 export const MAX_NAME = 60;
 export const MAX_DESCRIPTION = 200;
@@ -63,6 +64,10 @@ export type RoomMember = {
   slug: string;
   /** The Bot's display name when the member was added; the roster wins while it exists. */
   name?: string;
+  /** Reserved before launch so a lost reply can be retried, even after a restart. */
+  pendingLaunch?: { goneSince?: number; projectId: string; threadId: string; commandId: string; title: string; runtimeMode: string; modelSelection: unknown };
+  /** A competing success can still confirm this command after a refusal released its reservation. */
+  refusedLaunchId?: string;
   /** Null until its room thread is launched. */
   threadId: string | null;
   status: RoomMemberStatus;
@@ -298,7 +303,8 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
     return normalized(rooms);
   }
 
-  async function load(): Promise<RoomsFile> {
+  const load = singleFlight(readState);
+  async function readState(): Promise<RoomsFile> {
     if (cache) return cache;
     if (db) {
       cache = fromDatabase(db);
@@ -345,6 +351,15 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
     });
     queue = run.catch(() => {});
     return run;
+  }
+
+  // Keep the committed cache visible to readers until save succeeds. Only the edited
+  // room needs a deep copy, even when other rooms have long turn histories.
+  function editRoom<T>(id: string, work: (next: RoomsFile) => Promise<T>): Promise<T> {
+    return serialize((state) => work({
+      ...state,
+      rooms: state.rooms.map((room) => room.id === id ? clone(room) : room),
+    }));
   }
 
   async function flushSnapshot() {
@@ -406,8 +421,7 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
         if (state.rooms.some((candidate) => candidate.name.toLowerCase() === room.name.toLowerCase())) {
           throw new RoomsError("a room with that name already exists", 409);
         }
-        state.rooms.push(room);
-        return save(state).then(() => clone(room));
+        return save({ ...state, rooms: [...state.rooms, room] }).then(() => clone(room));
       });
     },
     /** Applies a partial update; `members` replaces the member list (threads are kept). */
@@ -473,37 +487,45 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
       return serialize(async (state) => {
         const index = state.rooms.findIndex((room) => room.id === id);
         if (index < 0) throw new RoomsError("no such room", 404);
-        state.rooms.splice(index, 1);
-        await save(state);
+        await save({ ...state, rooms: state.rooms.toSpliced(index, 1) });
       });
     },
     /** Stores one member's resolved launch (thread id, mode, model) and status. */
-    async setMember(id: string, slug: string, patch: Partial<RoomMember>): Promise<Room> {
-      return serialize(async (state) => {
+    async setMember(id: string, slug: string, patch: Partial<RoomMember> | ((current: Readonly<RoomMember>) => Partial<RoomMember> | null)): Promise<Room> {
+      return editRoom(id, async (state) => {
         const room = state.rooms.find((candidate) => candidate.id === id);
         if (!room) throw new RoomsError("no such room", 404);
         const member = room.members.find((candidate) => candidate.slug === slug);
         if (!member) throw new RoomsError("no such member", 404);
-        Object.assign(member, patch);
+        // Decide against the committed member inside the write queue. Two launchers can
+        // observe the same pending member before either one reserves its command.
+        const changes = typeof patch === "function" ? patch(member) : patch;
+        if (!changes) return room;
+        Object.assign(member, changes);
         await save(state);
         return clone(room);
       });
     },
-    /** Appends a user message to the turn index, pruning the oldest. */
+    /** Make room for a new message by pruning only finished turns. */
     async appendTurn(id: string, turn: RoomTurn): Promise<Room> {
-      return serialize(async (state) => {
+      return editRoom(id, async (state) => {
         const room = state.rooms.find((candidate) => candidate.id === id);
         if (!room) throw new RoomsError("no such room", 404);
+        // The engine looks up queued turns by ID when it dispatches them.
+        while (room.turns.length >= MAX_TURNS) {
+          const oldest = room.turns.findIndex((item) => item.status !== "running" && item.status !== "queued");
+          if (oldest < 0) throw new RoomsError("The room queue is full. Try again after a message finishes.", 409);
+          room.turns.splice(oldest, 1);
+        }
         // Stored as a copy: the caller keeps its own snapshot of the turn it just started.
         room.turns.push(JSON.parse(JSON.stringify(turn)) as RoomTurn);
-        if (room.turns.length > MAX_TURNS) room.turns.splice(0, room.turns.length - MAX_TURNS);
         await save(state);
         return clone(room);
       });
     },
     /** A fresh start: the room keeps its settings and members but forgets every message it showed. */
     async clearTurns(id: string): Promise<Room> {
-      return serialize(async (state) => {
+      return editRoom(id, async (state) => {
         const room = state.rooms.find((candidate) => candidate.id === id);
         if (!room) throw new RoomsError("no such room", 404);
         room.turns = [];
@@ -515,7 +537,7 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
     },
     /** Record the dispatch run as it starts, then persist its outcome as soon as it settles. */
     async setTurnRun(id: string, turnId: string, part: RoomRun): Promise<void> {
-      return serialize(async (state) => {
+      return editRoom(id, async (state) => {
         const room = state.rooms.find((candidate) => candidate.id === id);
         const turn = room?.turns.find((candidate) => candidate.id === turnId);
         if (!turn) return;
@@ -527,7 +549,7 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
       });
     },
     async patchTurn(id: string, turnId: string, patch: Partial<RoomTurn>): Promise<Room | null> {
-      return serialize(async (state) => {
+      return editRoom(id, async (state) => {
         const room = state.rooms.find((candidate) => candidate.id === id);
         if (!room) return null;
         const turn = room.turns.find((candidate) => candidate.id === turnId);
@@ -539,7 +561,7 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
     },
     /** Queued messages that never started when the room was stopped. */
     async stopQueued(id: string): Promise<Room | null> {
-      return serialize(async (state) => {
+      return editRoom(id, async (state) => {
         const room = state.rooms.find((candidate) => candidate.id === id);
         if (!room) return null;
         let changed = false;
@@ -556,15 +578,15 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
     async interruptRunning(): Promise<string[]> {
       return serialize(async (state) => {
         const interrupted: string[] = [];
-        for (const room of state.rooms) {
-          for (const turn of room.turns) {
-            if (turn.status === "running" || turn.status === "queued") {
-              turn.status = "interrupted";
-              interrupted.push(`${room.id}/${turn.id}`);
-            }
-          }
-        }
-        if (interrupted.length > 0) await save(state);
+        const rooms = state.rooms.map((room) => {
+          const turns = room.turns.map((turn) => {
+            if (turn.status !== "running" && turn.status !== "queued") return turn;
+            interrupted.push(`${room.id}/${turn.id}`);
+            return { ...turn, status: "interrupted" as const };
+          });
+          return { ...room, turns };
+        });
+        if (interrupted.length > 0) await save({ ...state, rooms });
         return interrupted;
       });
     },

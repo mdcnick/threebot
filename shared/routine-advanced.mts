@@ -6,7 +6,8 @@
 //   on Windows) in the routine's thread worktree (falling back to project root), with a fixed 60-second
 //   timeout. Exit 0 starts the run; any non-zero exit skips it at 0 tokens; timeout or spawn errors fail
 //   closed (recording an error and rescheduling without waking the model). Manual Run now and webhooks
-//   bypass the gate script.
+//   bypass the gate script. The editor's Test gate button runs a draft once through the gateway, for this
+//   machine's routines only (server/routine-gate-test.mts).
 
 export const MAX_FALLBACK_MODELS = 6;
 export const MAX_FALLBACK_FAMILIES = 3;
@@ -89,6 +90,44 @@ export function normalizeRoutineAdvanced(
     value: { fallbackModels: fallback.value, gateScript: gate.gateScript },
     errors: [...fallback.errors, ...gate.errors],
   };
+}
+
+/** A test run of a gate script from the editor stops after this, well inside a scheduled run's limit. */
+export const GATE_TEST_TIMEOUT_SECONDS = 30;
+/** Each of a test run's stdout and stderr keeps at most this many bytes. */
+export const GATE_TEST_OUTPUT_BYTES = 8 * 1024;
+
+/**
+ * What `POST /api/bots/<slug>/routines/<id>/test-gate` answers. `wouldRun` is the gate's verdict: exit 0
+ * in time wakes the Bot, anything else skips the run at 0 tokens. `error` is set only when the shell
+ * could not start.
+ */
+export type GateTestResult = {
+  exitCode: number | null;
+  signal: string | null;
+  timedOut: boolean;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  wouldRun: boolean;
+  error?: string;
+};
+
+export type GateScriptWrapping = "fence" | "inline";
+
+/**
+ * Whether a gate script still carries Markdown around it, pasted from a chat or a README: a ``` fence
+ * line anywhere, or the whole command inside one or two backticks (`` `test -f x` ``). The shell runs
+ * the script exactly as written, so the editor only warns; nothing is ever stripped. Backticks around
+ * part of a command (``echo `date` ``) are shell command substitution and are left alone.
+ */
+export function gateScriptWrapping(script: string | null | undefined): GateScriptWrapping | null {
+  const trimmed = (script ?? "").trim();
+  if (!trimmed) return null;
+  if (/^[ \t]*```/mu.test(trimmed)) return "fence";
+  if (/^(`{1,2})[^`]+\1$/u.test(trimmed)) return "inline";
+  return null;
 }
 
 /** A ready-to-edit example: run only when the worktree/project has uncommitted git changes. */

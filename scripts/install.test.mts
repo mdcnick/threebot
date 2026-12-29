@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -136,6 +136,8 @@ function install({ env = {}, args = [], path: pathDirs = [], again }: { env?: Re
   for (const key of ["SystemRoot", "SystemDrive", "TEMP", "TMP", "PATHEXT", "ComSpec", "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "windir"]) {
     if (process.env[key]) base[key] = process.env[key];
   }
+  // install.ps1 names its temp folder at random, and installs can start at the same moment.
+  if (windows) mkdirSync(base.TEMP = base.TMP = path.join(work, `tmp-${runs}`), { recursive: true });
   const systemPath = windows
     ? [path.join(process.env.SystemRoot!, "System32"), process.env.SystemRoot!, path.join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0")]
     : ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
@@ -156,7 +158,7 @@ const rcFile = (run: Run) => path.join(run.userHome, process.platform === "darwi
 const nodeRequests = () => requests.filter((p) => p.startsWith("/node/") && !p.endsWith("SHASUMS256.txt"));
 const quiet = { CI: "", THREEBOT_NO_PATH: windows ? "1" : "" };
 
-test("an old Node gets a private, checksummed Node; threebot lands on PATH; `up` runs without eating the piped script", { timeout: 120_000 }, async () => {
+test("an old Node gets a private, checksummed Node; threebot lands on PATH; `up` runs without eating the piped script", { timeout: 240_000 }, async () => {
   requests.length = 0;
   const run = await install({ path: [oldNodeDir()], env: { ...quiet, THREEBOT_UP: "1" } });
   assert.equal(run.code, 0, run.out);
@@ -176,10 +178,28 @@ test("an old Node gets a private, checksummed Node; threebot lands on PATH; `up`
     assert.equal(again.code, 0, again.out);
     assert.equal(nodeRequests().length, 0, "no second Node download");
     assert.equal(readFileSync(rcFile(run), "utf8"), rc, "the startup file is unchanged");
+  } else {
+    // Again on Windows: the runtime\current junction is replaced without a prompt and without
+    // deleting the version folder it points at; a stale `previous` junction is replaced too.
+    const versionDir = path.join(run.home, "runtime", "versions", VERSION);
+    const stale = path.join(run.home, "runtime", "versions", "0.0.1");
+    mkdirSync(path.join(stale, "server"), { recursive: true });
+    writeFileSync(path.join(stale, "server", "cli.mjs"), "// stale");
+    rmSync(path.join(run.home, "runtime", "current"), { force: true });
+    symlinkSync(stale, path.join(run.home, "runtime", "current"), "junction");
+    symlinkSync(stale, path.join(run.home, "runtime", "previous"), "junction");
+    requests.length = 0;
+    const again = await install({ again: run, path: [oldNodeDir()], env: quiet, args: ["-NoUp"] });
+    assert.equal(again.code, 0, again.out);
+    assert.equal(nodeRequests().length, 0, "no second Node download");
+    assert.equal(realpathSync(path.join(run.home, "runtime", "current")), realpathSync(versionDir));
+    assert.equal(realpathSync(path.join(run.home, "runtime", "previous")), realpathSync(stale));
+    assert.ok(existsSync(path.join(versionDir, ".install-complete")), "the version folder survived");
+    assert.equal(readFileSync(path.join(stale, "server", "cli.mjs"), "utf8"), "// stale", "the old version folder survived");
   }
 });
 
-test("a wrong Node checksum stops the install before anything is unpacked", { timeout: 60_000 }, async () => {
+test("a wrong Node checksum stops the install before anything is unpacked", { timeout: 120_000 }, async () => {
   const run = await install({ path: [oldNodeDir()], env: { ...quiet, THREEBOT_NODE_BASE_URL: `${origin}/badnode` } });
   assert.notEqual(run.code, 0);
   assert.match(run.out, /checksum mismatch for node-v24\.22\.3-/);
@@ -187,22 +207,25 @@ test("a wrong Node checksum stops the install before anything is unpacked", { ti
   assert.ok(!existsSync(path.join(run.home, "runtime", "versions", VERSION)));
 });
 
-test("a new enough Node is used as is, and CI, --no-up or no terminal skip `up`", { timeout: 120_000 }, async () => {
+test("a new enough Node is used as is, and CI, --no-up or no terminal skip `up`", { timeout: 240_000 }, async () => {
   const systemNode = path.dirname(process.execPath);
   requests.length = 0;
-  const ci = await install({ path: [systemNode], env: { ...quiet, CI: "true", THREEBOT_UP: "1" } });
+  // Each install has its own home, so they run side by side (one takes 20 s on a Windows runner).
+  const [ci, flag, scripted] = await Promise.all([
+    install({ path: [systemNode], env: { ...quiet, CI: "true", THREEBOT_UP: "1" } }),
+    install({ path: [systemNode], env: { ...quiet, THREEBOT_UP: "1" }, args: [windows ? "-NoUp" : "--no-up"] }),
+    // The tests have no terminal: like a Dockerfile's `RUN curl … | sh`, that installs only.
+    install({ path: [systemNode], env: quiet }),
+  ]);
   assert.equal(ci.code, 0, ci.out);
   assert.equal(nodeRequests().length, 0, "no Node download");
   assert.ok(!launcher(ci).includes(path.join("runtime", "node")), "the system Node runs threebot");
   assert.deepEqual(upLog(ci), [], "CI skips up");
   assert.match(ci.out, /Next: run `threebot up`/);
 
-  const flag = await install({ path: [systemNode], env: { ...quiet, THREEBOT_UP: "1" }, args: [windows ? "-NoUp" : "--no-up"] });
   assert.equal(flag.code, 0, flag.out);
   assert.deepEqual(upLog(flag), []);
 
-  // The tests have no terminal: like a Dockerfile's `RUN curl … | sh`, that installs only.
-  const scripted = await install({ path: [systemNode], env: quiet });
   assert.equal(scripted.code, 0, scripted.out);
   assert.deepEqual(upLog(scripted), []);
   if (!windows) assert.match(readFileSync(rcFile(scripted), "utf8"), /# Added by the Threebot installer\nexport PATH="[^"]+\/\.local\/bin:\$PATH"/);

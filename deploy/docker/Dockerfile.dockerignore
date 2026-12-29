@@ -1,0 +1,31 @@
+# Build context hygiene for deploy/docker/Dockerfile (BuildKit reads <Dockerfile>.dockerignore).
+# Never send local installs, builds, secrets or Git history into the image.
+**/node_modules
+web/dist
+release
+.git
+.github
+mobile
+windows
+macos
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/.t3-token*
+**/*.token
+.npmrc
+# Threebot's own data and other tools' sign-ins, in case someone keeps them inside the checkout.
+**/.threebot
+**/.botapp
+**/.vault-key*
+**/vault*.enc
+**/.bot-mcp-token*
+**/.netrc
+**/.git-credentials
+**/.ssh
+**/.aws
+**/*.p12
+**/*.pfx
+**/*.sqlite*

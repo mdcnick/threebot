@@ -1,10 +1,28 @@
 import assert from 'node:assert/strict';
 import { promises as fsp } from 'node:fs';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, writeFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { createMainBotRegistry } from './main-bot.mts';
+import { createMainBotRegistry, RACY_STAMP_MS } from './main-bot.mts';
+
+/**
+ * Date every file and folder under these roots a minute back, as if nothing had touched them lately.
+ * The registry does not trust a stamp taken right after a change (it may not tell a second change in
+ * the same timestamp tick apart), so a test that expects a cache hit starts from files at rest.
+ */
+async function atRest(...roots: string[]) {
+  const then = new Date(Date.now() - 60_000);
+  const visit = async (target: string): Promise<void> => {
+    for (const entry of await readdir(target, { withFileTypes: true })) {
+      const child = path.join(target, entry.name);
+      if (entry.isDirectory()) await visit(child);
+      await utimes(child, then, then);
+    }
+    await utimes(target, then, then);
+  };
+  for (const root of roots) await visit(root);
+}
 
 async function fixture(t: TestContext, slugs: string[]) {
   const botsRoot = await mkdtemp(path.join(tmpdir(), 'main-bot-cache-'));
@@ -25,6 +43,7 @@ async function fixture(t: TestContext, slugs: string[]) {
   const registry = createMainBotRegistry({ botsRoot });
   // The first list settles the main Bot's flag on disk; start each test from that settled state.
   await registry.list();
+  await atRest(botsRoot);
   reads.length = 0;
   return { botsRoot, file, write, registry, reads };
 }
@@ -106,6 +125,26 @@ test('a Bot renaming itself or changing its avatar on disk shows on the very nex
   assert.equal((await registry.list()).find((bot) => bot.slug === 'bravo')!.name, 'Bravo Renamed');
 });
 
+test('a file changed moments ago is read again on every list until it has been still for a while', async (t) => {
+  const { registry, write, reads, botsRoot } = await fixture(t, ['alpha']);
+  assert.ok(RACY_STAMP_MS >= 20, 'longer than a Windows timestamp tick');
+  await registry.list();
+  const settled = reads.length;
+  await registry.list();
+  assert.equal(reads.length, settled, 'a file at rest is served from memory');
+  // A second same-size edit in the same tick would keep this stamp, so it is not trusted yet.
+  await write('alpha', { name: 'alphb' });
+  assert.equal((await registry.list())[0].name, 'alphb');
+  const changed = reads.length;
+  await registry.list();
+  assert.ok(reads.length > changed, 'read again while the change is that recent');
+  await atRest(botsRoot);
+  await registry.list();
+  const rested = reads.length;
+  await registry.list();
+  assert.equal(reads.length, rested, 'served from memory again once the file is at rest');
+});
+
 test('malformed metadata drops the Bot until it is fixed, and folders added or removed on disk are seen', async (t) => {
   const { registry, file, write, botsRoot } = await fixture(t, ['alpha', 'bravo']);
   const errors: string[] = [];
@@ -139,6 +178,8 @@ test('an adopted Bot registered on disk is seen, and invalidate forces a reload'
   const adopted = (await registry.list()).find((bot) => bot.slug === 'project');
   assert.ok(adopted, 'the adopted Bot is listed');
   assert.equal(adopted.adopted, true);
+  await atRest(botsRoot, project);
+  await registry.list();
 
   const loaded = reads.length;
   await registry.list();

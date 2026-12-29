@@ -3,6 +3,7 @@ import { Pause, Play } from "lucide-react";
 import { FileCard as DocumentCard, FileGlyph, useWorkspaceAsset } from "./FileCard";
 import { useOpenImage, type ViewerImage } from "./ImageViewer";
 import { WorkspaceFileContext } from "./WorkspaceResource";
+import { useT } from "../i18n";
 import { workspaceLinkPath } from "../lib/workspaceLinks";
 import "./AudioFileCard.css";
 import { workspaceFileSnapshot } from "../lib/fileSnapshots";
@@ -130,7 +131,7 @@ export function AudioFileCard({ link }: { link: MessageFileLink }) {
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           onEnded={() => { setPlaying(false); setElapsed(seconds ?? 0); }}
-          onError={() => { setPlaying(false); setPhase("error"); }} />
+          onError={() => { setPlaying(false); setPhase("error"); asset.onError(); }} />
       )}
     </div>
   );
@@ -138,35 +139,40 @@ export function AudioFileCard({ link }: { link: MessageFileLink }) {
 
 /** `onExpand` turns the last tile, under its "+N", into the way to the rest of the row. */
 function MediaTile({ file, overlay, onExpand }: { file: MessageFileLink; overlay: number | null; onExpand?: () => void }) {
+  const t = useT();
   const workspace = useContext(WorkspaceFileContext);
   const name = linkName(file);
   const image = mediaFileKind(file.path) === "image";
   const asset = useWorkspaceAsset(file.path);
   const url = asset.url;
   const unavailable = asset.kind === "unavailable";
+  const tileUnavailable = !onExpand && unavailable;
+  const unavailableLabel = t("cards.status.unavailable");
   const [duration, setDuration] = useState<number | null>(null);
   const snapshot = workspace?.threadId && workspace.itemId && !workspace.threadId.startsWith("environment:")
     ? { workspaceRoot: workspace.workspaceRoot, threadId: workspace.threadId, itemId: workspace.itemId }
     : undefined;
-  const viewerImage: ViewerImage | null = image && workspace?.threadId
+  const viewerImage: ViewerImage | null = image && workspace?.threadId && !unavailable
     ? { key: `workspace:${workspace.itemId ?? "live"}:${file.path}`, alt: name, name, snapshot, resource: { _tag: "workspace-file", threadId: workspace.threadId, path: file.path } }
     : null;
   const { ref, open, viewer } = useOpenImage(viewerImage);
   return (
     <>
-      <button type="button" ref={ref} onClick={() => (onExpand ? onExpand() : image ? open() : workspace?.openFile(file.path, { itemId: workspace.itemId }))} aria-label={onExpand ? `Show ${overlay} more files` : `Open ${name}`} title={onExpand ? undefined : name}
-        className={`relative h-[102px] overflow-hidden rounded-[12px] bg-card ${image ? "w-[204px]" : "w-[136px]"}`}>
+      <button type="button" ref={ref} disabled={tileUnavailable} onClick={() => (onExpand ? onExpand() : image ? open() : workspace?.openFile(file.path, { itemId: workspace.itemId }))}
+        aria-label={onExpand ? `Show ${overlay} more files` : tileUnavailable ? `${name}, ${unavailableLabel}` : `Open ${name}`}
+        title={onExpand ? undefined : name}
+        className={`relative h-[102px] overflow-hidden rounded-[12px] bg-card ${image ? "w-[204px]" : "w-[136px]"} ${tileUnavailable ? "cursor-default border border-dashed border-fg/30 disabled:pointer-events-none" : ""}`}>
         {image
-          ? url && <img src={url} alt={name} draggable={false} className="h-full w-full object-cover" />
+          ? url && <img src={url} alt={name} draggable={false} className="h-full w-full object-cover" onError={asset.onError} />
           : url ? <>
-            <video src={url} preload="metadata" muted playsInline className="h-full w-full object-cover"
+            <video src={url} preload="metadata" muted playsInline className="h-full w-full object-cover" onError={asset.onError}
               onLoadedMetadata={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : null)} />
             <span className="absolute inset-0 grid place-items-center">
               <span className="grid size-12 place-items-center rounded-full bg-black/55 text-white"><Play size={20} fill="currentColor" className="ml-0.5" /></span>
             </span>
             {duration !== null && <span className="absolute right-2 bottom-2 rounded-full bg-black/60 px-1.5 py-0.5 text-[12px] text-white tabular-nums">{mediaDuration(duration)}</span>}
           </> : null}
-        {unavailable && <span className="absolute inset-0 grid place-items-center bg-black/45 px-2 text-center text-[12px] text-white">Unavailable</span>}
+        {tileUnavailable && <span className="absolute inset-0 grid place-items-center bg-black/45 px-2 text-center text-[12px] text-white">{unavailableLabel}</span>}
         {overlay !== null && <span className="absolute inset-0 grid place-items-center bg-black/45 text-[32px] font-semibold text-white">+{overlay}</span>}
       </button>
       {viewer}
@@ -193,11 +199,11 @@ function StackCard({ link }: { link: MessageFileLink }) {
 }
 
 /** The file cards of one bot message: every workspace-file link it contains, in order, under the text. */
-export const MessageFileStack = memo(function MessageFileStack({ text }: { text: string }) {
+export const MessageFileStack = memo(function MessageFileStack({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const workspace = useContext(WorkspaceFileContext);
   const [expanded, setExpanded] = useState(false);
   const resolve = useCallback((href: string) => (workspace ? workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath) : null), [workspace]);
-  const links = useMemo(() => messageFileLinks(text, resolve), [text, resolve]);
+  const links = useMemo(() => messageFileLinks(text, resolve, streaming), [text, resolve, streaming]);
   const files = links;
   // A finished message keeps every file it linked, including ones folded under "more" or not yet scrolled
   // to: capture them all now, or opening one later would capture whatever the file has become.

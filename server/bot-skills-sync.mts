@@ -36,10 +36,8 @@ export const SYNC_MAX_FILES = 500;
 export const SYNC_MAX_FILE_BYTES = 512 * 1024;
 export const SYNC_MAX_SKILL_BYTES = 2 * 1024 * 1024;
 export const SKILL_MANIFEST_VERSION = 1;
-export const SKILL_MANIFEST_V2 = 2;
 /** Where the shared library lives inside the app dir (`.botapp/skills/<slug>/`). */
 export const SHARED_SKILL_FOLDER = "skills";
-export const sharedSkillsRoot = (appDir: string) => path.join(appDir, SHARED_SKILL_FOLDER);
 /** Lock for the shared library: acquired before any Bot's `skillsLock` whenever `.botapp/skills/` is read. */
 export const sharedSkillsLock = (appDir: string) => path.join(appDir, SHARED_SKILL_FOLDER);
 /** A manifest holds one line per projected copy: far below this, so a bigger one is not a manifest at all. */

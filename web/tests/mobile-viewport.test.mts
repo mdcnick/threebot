@@ -19,6 +19,7 @@ const bundle = await buildOnce({
       export { appViewport, trackAppViewport, KEYBOARD_MIN_HEIGHT } from ${JSON.stringify(`${src}lib/appViewport.ts`)};
       export { bottomAnchoredTop, NEAR_LATEST } from ${JSON.stringify(`${src}lib/chatScroll.ts`)};
       export { requestEntryId } from ${JSON.stringify(`${src}lib/runtimeRequests.ts`)};
+      export { composerStacked } from ${JSON.stringify(`${src}lib/composerStack.ts`)};
       export { pushNavigation, replaceNavigation, viewBelow } from ${JSON.stringify(`${src}lib/navigation.ts`)};
       export { appRouteUrl, parseAppRoute } from ${JSON.stringify(`${src}../../shared/deep-link.mts`)};` : undefined,
   }],
@@ -68,6 +69,8 @@ test('pinch zoom leaves the shell alone, and a rotation starts its own baseline'
   const tallest = new Map();
   lib.appViewport(phone, tallest);
   assert.equal(lib.appViewport({ ...phone, height: 400, scale: 2 }, tallest), null);
+  assert.equal(lib.appViewport({ ...phone, height: 0 }, tallest), null, 'transient zero height on resume is ignored');
+  assert.equal(lib.appViewport({ ...phone, height: Number.NaN }, tallest), null);
   const landscape = { innerWidth: 844, innerHeight: 390, height: 390, offsetTop: 0, scale: 1, editing: true };
   assert.equal(lib.appViewport(landscape, tallest).keyboard, false, 'landscape is shorter, not a keyboard');
   assert.equal(lib.appViewport({ ...landscape, height: 200 }, tallest).keyboard, true);
@@ -183,4 +186,199 @@ test('each history entry records the screen beneath it, for the back swipe to sh
   assert.equal(lib.viewBelow({ under: 'nowhere' }), null);
   assert.equal(lib.viewBelow(null), null);
   await window.happyDOM.close();
+});
+
+test('dismissing the keyboard resets stuck scroll and settles delayed viewport changes', async () => {
+  const window = domWindow(new Window({ url: 'http://viewport-settle.test', width: 430, height: 932 }));
+  for (const key of ['HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement']) Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
+  const visual = Object.assign(new window.EventTarget(), { height: 932, offsetTop: 0, scale: 1 });
+  Object.defineProperty(window, 'visualViewport', { configurable: true, value: visual });
+  let scrollY = 0;
+  const scrollCalls: Array<[number, number]> = [];
+  Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scrollY });
+  window.scrollTo = ((x: number, y: number) => {
+    scrollCalls.push([x, y]);
+    scrollY = y;
+  }) as typeof window.scrollTo;
+  const query = Object.defineProperty(new window.EventTarget(), 'matches', { get: () => true });
+  window.matchMedia = (() => query) as unknown as typeof window.matchMedia;
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
+  window.setTimeout = ((fn: () => void) => { const id = nextTimer++; timers.set(id, fn); return id; }) as unknown as typeof window.setTimeout;
+  window.clearTimeout = ((id: number) => { timers.delete(id); }) as unknown as typeof window.clearTimeout;
+  const root = window.document.documentElement;
+  const frame = () => new Promise((resolve) => window.requestAnimationFrame(resolve));
+  const stop = lib.trackAppViewport(window);
+
+  const input = window.document.createElement('textarea');
+  window.document.body.append(input);
+  input.focus();
+  scrollY = 110;
+  Object.assign(visual, { height: 560, offsetTop: 110 });
+  visual.dispatchEvent(new window.Event('resize'));
+  await frame();
+  assert.equal(root.dataset.keyboard, 'open');
+  assert.equal(scrollCalls.length, 0, 'does not reset scroll while editing with keyboard open');
+
+  // Simulate iOS ignoring the first scrollTo mid-animation: the 300ms settle check retries once.
+  let ignoreFirstScroll = true;
+  window.scrollTo = ((x: number, y: number) => {
+    scrollCalls.push([x, y]);
+    if (ignoreFirstScroll) {
+      ignoreFirstScroll = false;
+      return;
+    }
+    scrollY = y;
+  }) as typeof window.scrollTo;
+
+  // Keyboard blurs while iOS is still mid-animation; a trailing settle re-reads final geometry.
+  input.blur();
+  window.dispatchEvent(new window.Event('focusout'));
+  await frame();
+  assert.deepEqual(scrollCalls, [[0, 0]], 'attempts scroll reset after keyboard dismiss');
+  assert.equal(scrollY, 110, 'simulated mid-animation scrollTo was ignored by iOS');
+  assert.equal(timers.size, 1, 'schedules one settle re-check after focusout');
+
+  // Simulate iOS finishing keyboard animation after focusout without emitting visualViewport resize.
+  Object.assign(visual, { height: 932, offsetTop: 0 });
+  for (const run of [...timers.values()]) run();
+  timers.clear();
+  await frame();
+  assert.deepEqual(scrollCalls, [[0, 0], [0, 0]], 'settle check retries scroll reset when first attempt was ignored');
+  assert.equal(scrollY, 0);
+  assert.equal(root.style.getPropertyValue('--app-top'), '0px');
+  assert.equal(root.style.getPropertyValue('--app-height'), '932px');
+  assert.equal(root.dataset.keyboard, undefined);
+
+  // Focusing an iframe or <select> must never scroll the document back to 0 while its picker/keyboard is up.
+  const select = window.document.createElement('select');
+  const iframe = window.document.createElement('iframe');
+  iframe.tabIndex = 0;
+  window.document.body.append(select, iframe);
+  for (const el of [select, iframe]) {
+    scrollCalls.length = 0;
+    scrollY = 95;
+    el.focus();
+    assert.equal(window.document.activeElement, el, `${el.tagName} receives focus`);
+    window.dispatchEvent(new window.Event('pageshow'));
+    await frame();
+    assert.equal(scrollCalls.length, 0, `does not reset scroll while ${el.tagName} has focus`);
+    el.blur();
+  }
+
+  // Resuming from Home Screen with stuck scroll (no active control) resets scrollY to 0.
+  scrollCalls.length = 0;
+  scrollY = 48;
+  window.dispatchEvent(new window.Event('pageshow'));
+  await frame();
+  assert.deepEqual(scrollCalls, [[0, 0]], 'resets stuck scroll on Home Screen resume');
+  assert.equal(scrollY, 0);
+
+  // Orientation change also schedules a settle check, and stopping cancels pending timers.
+  window.dispatchEvent(new window.Event('orientationchange'));
+  assert.equal(timers.size, 1);
+  stop();
+  assert.equal(timers.size, 0, 'stop cancels pending settle timer');
+  await window.happyDOM.close();
+});
+
+test('mobile overlays, sheets, and popovers respect visible viewport and safe-area insets without double-counting', async () => {
+  const readSrc = (rel: string) => readFile(new URL(`../src/${rel}`, import.meta.url), 'utf8');
+  const [mobileSettings, mobileCss, sideChatCss, imageViewerCss, computerCss, computerTsx, messageActionsCss, remoteAccessTsx, appTsx, pageCardCss, quoteCss, shareCss, cardsCss] = await Promise.all([
+    readSrc('mobile-settings.css'),
+    readSrc('styles/mobile.css'),
+    readSrc('components/SideChat.css'),
+    readSrc('components/ImageViewer.css'),
+    readSrc('components/Computer.css'),
+    readSrc('components/ComputerOverlay.tsx'),
+    readSrc('components/ChatMessageActions.css'),
+    readSrc('components/RemoteAccess.tsx'),
+    readSrc('App.tsx'),
+    readSrc('components/PageCard.css'),
+    readSrc('components/QuoteSelectionSheet.css'),
+    readSrc('components/share-sheet.css'),
+    readSrc('styles/cards.css'),
+  ]);
+
+  // Portaled modals follow --app-top/--app-height, preserve top safe area on workspace-page-backdrop,
+  // and inset horizontal safe areas inside the sheet itself (avoiding translucent landscape side strips).
+  assert.match(mobileSettings, /\.bot-modal-backdrop\s*\{[^}]*top:\s*var\(--app-top,\s*0px\)/);
+  assert.match(mobileSettings, /\.bot-modal-backdrop\s*\{[^}]*height:\s*var\(--app-height,\s*100dvh\)/);
+  assert.match(mobileSettings, /\.bot-modal-backdrop\.workspace-page-backdrop\s*\{[^}]*padding:\s*var\(--dialog-top\)/);
+  assert.match(mobileSettings, /\.bot-modal-backdrop\s*>\s*\[data-bot-modal\][^}]*padding-left:\s*env\(safe-area-inset-left,\s*0px\)/);
+  assert.match(mobileCss, /\.workspace-page-backdrop\s+\.workspace-page-sheet\s*>\s*\.bot-modal-header\s*\{[^}]*min-height:\s*60px;/);
+
+  // Search results do not double-count env(safe-area-inset-top) inside .bot-modal-backdrop, and keyboard trims bottom padding.
+  assert.match(mobileCss, /\.search-results\s*\{[^}]*padding:\s*16px 8px 8px;/);
+  assert.match(mobileCss, /html\[data-keyboard\]\s+\.search-field\s*\{[^}]*padding-bottom:\s*14px;/);
+  assert.match(mobileCss, /html\[data-keyboard\]\s+\.vault-toolbar\s*\{[^}]*var\(--app-height,\s*100dvh\)/);
+  assert.match(pageCardCss, /html\[data-keyboard\]\s+\.resource-composer\s*\{\s*padding-bottom:\s*12px;\s*\}/);
+  assert.match(quoteCss, /html\[data-keyboard\]\s+\.quote-selection-footer\s*\{\s*padding-bottom:\s*12px;\s*\}/);
+  assert.match(shareCss, /html\[data-keyboard\]\s+\.share-sheet\s+\.share-footer\s*\{\s*padding-bottom:\s*12px;\s*\}/);
+  assert.match(cardsCss, /html\[data-keyboard\]\s+\.import-workspace-footer\s*\{\s*padding-bottom:\s*12px;\s*\}/);
+
+  // SideChat sits inside #root (already top-safe-area padded) and uses the shared mobile breakpoint.
+  assert.match(sideChatCss, /@media\s*\(max-width:\s*760px\),\s*\(pointer:\s*coarse\)\s*and\s*\(max-width:\s*1024px\)/);
+  assert.match(sideChatCss, /\.side-chat-sheet\s*\{\s*inset:\s*44px 0 0 0;/);
+  assert.doesNotMatch(sideChatCss.replace(/\/\*[\s\S]*?\*\//g, ''), /safe-area-inset-top/);
+
+  // ImageViewer applies all 4 safe-area insets once on its outer shell without repeating horizontal insets on children.
+  assert.match(imageViewerCss, /\.image-viewer\s*\{[^}]*env\(safe-area-inset-top,\s*0px\)\s+env\(safe-area-inset-right,\s*0px\)\s+env\(safe-area-inset-bottom,\s*0px\)\s+env\(safe-area-inset-left,\s*0px\)/);
+  assert.match(imageViewerCss, /\.image-viewer-bar\s*\{[^}]*padding:\s*8px 8px 8px 16px;/);
+  assert.match(imageViewerCss, /\.image-viewer-nav\[data-side="prev"\]\s*\{\s*left:\s*12px;\s*\}/);
+
+  // ComputerOverlay fullscreen views reserve all 4 safe areas and follow --app-top/--app-height on mobile.
+  assert.match(computerTsx, /paddingLeft:\s*"env\(safe-area-inset-left\)"/);
+  assert.match(computerTsx, /paddingRight:\s*"env\(safe-area-inset-right\)"/);
+  assert.match(computerCss, /\.computer-fullscreen\s*\{[^}]*height:\s*var\(--app-height,\s*100dvh\)/);
+  assert.match(computerCss, /html\[data-keyboard\]\s+\.computer-fullscreen\s*\{[^}]*padding-bottom:\s*0/);
+
+  // Mobile message action sheet tracks visible viewport and lifts above an open keyboard.
+  assert.match(messageActionsCss, /max-height:\s*calc\(var\(--app-height,\s*100dvh\)\s*-\s*max\(32px,\s*env\(safe-area-inset-top,\s*0px\)\)\)/);
+  assert.match(messageActionsCss, /html\[data-keyboard\]\s+\.chat-message-action-menu\[data-mobile="true"\]/);
+
+  // UpdatePopover avoids 100vh/80vh and clears mobile safe-area insets.
+  assert.doesNotMatch(remoteAccessTsx, /100vh|80vh/);
+  assert.match(remoteAccessTsx, /env\(safe-area-inset-bottom,\s*0px\)/);
+  assert.match(remoteAccessTsx, /var\(--app-height,\s*100dvh\)/);
+
+  // Global toast clears the bottom home indicator.
+  assert.match(appTsx, /bottom-\[calc\(1\.5rem\+env\(safe-area-inset-bottom,0px\)\)\]/);
+});
+
+test('the composer reserves real touch targets and caps drafts against the visible keyboard viewport', async () => {
+  const css = await readFile(new URL('../src/styles/chat.css', import.meta.url), 'utf8');
+  assert.match(css, /@media \(pointer: coarse\)[^{]*\{\s*\.composer-shell\s*\{\s*--composer-target: 44px/);
+  const targets = css.match(/\.composer-shell :is\(([^{}]+)\)\s*\{([^}]+)\}/);
+  assert.ok(targets);
+  for (const selector of ['.composer-controls > button', '.composer-stop > button', '.composer-pending button']) {
+    assert.ok(targets[1].includes(selector), selector);
+  }
+  assert.match(targets[2], /min-width: var\(--composer-target\)/);
+  assert.match(targets[2], /min-height: var\(--composer-target\)/);
+  // The composer is focused most of the time: a soft hairline, never a heavy outline; buttons keep the ring.
+  assert.doesNotMatch(css, /\.composer-shell:focus-within[^{]*\{[^}]*outline/);
+  assert.match(css, /\.composer-shell button:focus-visible\s*\{[^}]*outline: 2px solid/);
+  assert.match(css, /\.composer-shell \.composer-pending button\.composer-remove-attachment\s*\{[^}]*width: 24px/);
+  assert.match(css, /html\[data-keyboard\] \.composer-shell textarea\s*\{[^}]*max-height: min\(120px, var\(--app-height/);
+});
+
+test('on a phone a wrapped draft takes its own row above the actions, and stays there until cleared', async () => {
+  const { composerStacked } = lib;
+  assert.equal(composerStacked(false, '', 1), false);
+  assert.equal(composerStacked(false, 'one line', 1), false);
+  assert.equal(composerStacked(false, 'wraps at the narrow width', 2), true);
+  assert.equal(composerStacked(false, 'a\nb', 1), true);
+  // Hysteresis: the wider stacked column may unwrap the line, but the layout must not flip back.
+  assert.equal(composerStacked(true, 'wraps at the narrow width', 1), true);
+  assert.equal(composerStacked(true, '', 1), false);
+  const css = await readFile(new URL('../src/styles/chat.css', import.meta.url), 'utf8');
+  const narrow = css.match(/@media \(max-width: 760px\), \(pointer: coarse\) and \(max-width: 1024px\) \{\s*\.composer-controls\[data-stacked([\s\S]*?)\n\}/);
+  assert.ok(narrow, 'stacked layout is limited to the mobile layout');
+  assert.match(narrow[0], /\[data-stacked="true"\] \{ flex-wrap: wrap; \}/);
+  assert.match(narrow[1], /\[data-stacked="true"\] textarea \{ order: -1; flex: 1 0 100%;/);
+  assert.match(narrow[1], /\[data-stacked="true"\] > textarea \+ \* \{ margin-left: auto; \}/);
+  assert.doesNotMatch(css.replace(narrow[0], ''), /data-stacked/);
+  // The remove badge sits inside its chip, not floating above it.
+  assert.match(css, /\.chat-pending-attachment > \.composer-remove-attachment \{ top: 50%; right: calc\(\(var\(--composer-target\) - 24px\) \/ 2\);/);
 });

@@ -142,6 +142,46 @@ test("DELETE refuses while a run is in progress", async (t) => {
   assert.equal(await readFile(file, "utf8"), "Handled up to #40.");
 });
 
+test("DELETE refuses when lastRunStatus is succeeded with lastRunInProgress=true, but allows queued or non-succeeded statuses", async (t) => {
+  const directory = await folder(t);
+  const file = routineProgressFile(directory, "task-1");
+  await saveRoutineProgress({ botDir: directory, routineId: "task-1", content: "Handled up to #40." });
+
+  // Succeeded dispatch with triggered turn still in progress -> 409 running.
+  const inProgress = routesFor({
+    bots: [botOf("lab", directory)],
+    tasks: [{ id: "task-1", projectId: "project", threadId: null, lastRunStatus: "succeeded", lastRunInProgress: true }],
+  });
+  const blocked = response();
+  await inProgress.routes.handle(request("DELETE"), blocked, url("lab", "task-1"));
+  assert.equal(blocked.status, 409);
+  assert.deepEqual(JSON.parse(blocked.body), { code: "running", message: RUNNING_PROGRESS });
+  assert.equal(await readFile(file, "utf8"), "Handled up to #40.");
+
+  // Queued takes precedence over lastRunInProgress (reported status is "queued", not "running").
+  const queued = routesFor({
+    bots: [botOf("lab", directory)],
+    tasks: [{ id: "task-1", projectId: "project", threadId: null, lastRunStatus: "succeeded", lastRunQueued: true, lastRunInProgress: true }],
+  });
+  const allowedQueued = response();
+  await queued.routes.handle(request("DELETE"), allowedQueued, url("lab", "task-1"));
+  assert.equal(allowedQueued.status, 200);
+  assert.equal(await readFile(file, "utf8").catch(() => null), null);
+
+  // Non-succeeded statuses ignore lastRunInProgress.
+  for (const lastRunStatus of ["failed", "never", null] as const) {
+    await saveRoutineProgress({ botDir: directory, routineId: "task-1", content: "Handled up to #50." });
+    const nonSucceeded = routesFor({
+      bots: [botOf("lab", directory)],
+      tasks: [{ id: "task-1", projectId: "project", threadId: null, lastRunStatus, lastRunInProgress: true }],
+    });
+    const res = response();
+    await nonSucceeded.routes.handle(request("DELETE"), res, url("lab", "task-1"));
+    assert.equal(res.status, 200, `status ${String(lastRunStatus)} must not be blocked`);
+    assert.equal(await readFile(file, "utf8").catch(() => null), null);
+  }
+});
+
 test("an ambiguous routine is refused on both reads and never touches the note", async (t) => {
   const directory = await folder(t);
   const file = routineProgressFile(directory, "task-1");

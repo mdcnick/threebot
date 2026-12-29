@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { findT3, installT3, isHeadless, isLoopbackT3Url, issueT3Token, pickReadyModel, serveArgsFor, setupT3, type T3SetupDeps } from "./t3-setup.mts";
+import { checkT3Token, findT3, installT3, isHeadless, isLoopbackT3Url, issueT3Token, parseT3CliVersion, pickReadyModel, readT3CliVersion, serveArgsFor, setupT3, t3HealthOf, type T3SetupDeps } from "./t3-setup.mts";
 import { createSetupRoutes } from "./routes/setup.mts";
 
 test("findT3 checks PATH, ~/.t3/bin, and ~/.local/bin on Unix and Windows", () => {
@@ -344,4 +344,125 @@ test("install.ps1 is pure ASCII with no UTF-8 BOM and escapes backticks inside s
   for (const line of bytes.toString("utf8").split(/\r?\n/)) {
     if (/^\s*Say\s+"/.test(line)) assert.doesNotMatch(line.replace(/``/g, ""), /`[0abefnrtuv]/, line);
   }
+});
+
+test("findT3 honors THREEBOT_T3_BIN and finds npm/Homebrew global installs a service PATH may miss", () => {
+  const has = (...files: string[]) => (file: string) => files.includes(file);
+  // An absolute override wins over everything else.
+  assert.equal(findT3({ platform: "linux", env: { PATH: "/usr/bin", THREEBOT_T3_BIN: "/opt/t3/t3" }, home: "/home/u", exists: has("/opt/t3/t3", "/home/u/.local/bin/t3") }), "/opt/t3/t3");
+  // A missing or script override falls through to the usual places.
+  assert.equal(findT3({ platform: "linux", env: { PATH: "", THREEBOT_T3_BIN: "/gone/t3" }, home: "/home/u", exists: has("/home/u/.local/bin/t3") }), "/home/u/.local/bin/t3");
+  assert.equal(findT3({ platform: "linux", env: { PATH: "", THREEBOT_T3_BIN: "/src/t3/bin.mjs" }, home: "/home/u", exists: has("/src/t3/bin.mjs", "/home/u/.local/bin/t3") }), "/home/u/.local/bin/t3");
+  // Homebrew's prefix on Apple silicon, and /usr/local/bin, are searched even when a launchd/systemd PATH leaves them out.
+  assert.equal(findT3({ platform: "darwin", env: { PATH: "/usr/bin:/bin" }, home: "/Users/u", exists: has("/opt/homebrew/bin/t3") }), "/opt/homebrew/bin/t3");
+  assert.equal(findT3({ platform: "linux", env: { PATH: "/usr/bin" }, home: "/home/u", exists: has("/usr/local/bin/t3") }), "/usr/local/bin/t3");
+  assert.equal(findT3({ platform: "linux", env: { PATH: "/usr/bin" }, home: "/home/u", exists: has("/opt/homebrew/bin/t3") }), null);
+  // npm's global folder on Windows.
+  assert.equal(
+    findT3({ platform: "win32", env: { Path: "C:\\Windows", APPDATA: "C:\\Users\\u\\AppData\\Roaming" }, home: "C:\\Users\\u", exists: has("C:\\Users\\u\\AppData\\Roaming\\npm\\t3.cmd") }),
+    "C:\\Users\\u\\AppData\\Roaming\\npm\\t3.cmd",
+  );
+});
+
+test("readT3CliVersion reads `t3 --version` and gives null when the CLI can't answer", async () => {
+  assert.equal(parseT3CliVersion("t3 v0.1.17-nightly.20261216.6339\n"), "0.1.17-nightly.20261216.6339");
+  assert.equal(parseT3CliVersion("0.1.16"), "0.1.16");
+  assert.equal(parseT3CliVersion("command not found"), null);
+  const calls: string[][] = [];
+  assert.equal(await readT3CliVersion("/home/u/.local/bin/t3", { runImpl: async (_command, args) => { calls.push(args); return "t3 v0.1.17\n"; } }), "0.1.17");
+  assert.deepEqual(calls, [["--version"]]);
+  assert.equal(await readT3CliVersion("/home/u/.local/bin/t3", { runImpl: async () => { throw new Error("EACCES"); } }), null);
+});
+
+test("checkT3Token tells a turned-away token from a server that doesn't answer", async () => {
+  const seen: Array<{ url: string; auth: string | null; method?: string }> = [];
+  const answer = (status: number) => (async (url: string | URL | Request, init?: RequestInit) => {
+    seen.push({ url: String(url), auth: new Headers(init?.headers).get("authorization"), method: init?.method });
+    return new Response(status === 200 ? '{"ticket":"t"}' : "no", { status });
+  }) as typeof fetch;
+  assert.equal(await checkT3Token("http://127.0.0.1:3773/", "tok", { fetchImpl: answer(200) }), "accepted");
+  assert.deepEqual(seen[0], { url: "http://127.0.0.1:3773/api/auth/websocket-ticket/rpc", auth: "Bearer tok", method: "POST" });
+  assert.equal(await checkT3Token("http://127.0.0.1:3773", "tok", { fetchImpl: answer(401) }), "rejected");
+  assert.equal(await checkT3Token("http://127.0.0.1:3773", "tok", { fetchImpl: answer(403) }), "rejected");
+  assert.equal(await checkT3Token("http://127.0.0.1:3773", "tok", { fetchImpl: answer(502) }), "unreachable");
+  assert.equal(await checkT3Token("http://127.0.0.1:3773", "tok", { fetchImpl: (async () => { throw new Error("ECONNREFUSED"); }) as typeof fetch }), "unreachable");
+  assert.equal(await checkT3Token("http://127.0.0.1:3773", "  ", { fetchImpl: answer(200) }), "rejected");
+});
+
+test("t3HealthOf names the one fix that applies", () => {
+  const base = { remoteOnly: false, hasToken: true, installed: true, reachable: true, token: "accepted" as const };
+  assert.equal(t3HealthOf(base), "ready");
+  assert.equal(t3HealthOf({ ...base, token: null }), "ready");
+  assert.equal(t3HealthOf({ ...base, remoteOnly: true, hasToken: false }), "remote-only");
+  assert.equal(t3HealthOf({ ...base, hasToken: false }), "needs-setup");
+  assert.equal(t3HealthOf({ ...base, reachable: false }), "not-running");
+  assert.equal(t3HealthOf({ ...base, reachable: false, installed: false }), "not-installed");
+  assert.equal(t3HealthOf({ ...base, token: "rejected" }), "token-rejected");
+  // T3 Desktop without the CLI on PATH still counts as running.
+  assert.equal(t3HealthOf({ ...base, installed: false }), "ready");
+});
+
+test("setup route reports a stopped T3 Code and a turned-away token, and reconnects instead of claiming success", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "threebot-setup-health-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let token = "stale-token";
+  let running = false;
+  let body: unknown;
+  let code = 0;
+  const issued: string[] = [];
+  const routes = createSetupRoutes({
+    t3Url: "http://127.0.0.1:3773",
+    tokenFile: path.join(dir, "t3-token"),
+    hasLocalToken: () => Boolean(token),
+    localToken: () => token,
+    remoteOnly: false,
+    secondaryProfile: false,
+    isLocalRequest: () => true,
+    activateToken: (next) => { token = next; },
+    send: (_res, status, payload) => { code = status; body = payload; },
+    platform: "linux",
+    deps: {
+      env: { PATH: "/usr/bin" },
+      home: "/home/u",
+      exists: (file) => file === "/home/u/.local/bin/t3",
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        if (!running) throw new Error("ECONNREFUSED");
+        if (String(url).endsWith("/.well-known/t3/environment")) return Response.json({ environmentId: "env-1", label: "Local", serverVersion: "0.1.17" });
+        // Only the freshly issued token is accepted.
+        return new Response("", { status: new Headers(init?.headers).get("authorization") === "Bearer fresh-token" ? 200 : 401 });
+      }) as typeof fetch,
+      runImpl: async (_command, args) => {
+        if (args[0] === "service") { running = true; return "ok"; }
+        issued.push(args.join(" "));
+        return "fresh-token\n";
+      },
+      sleep: async () => {},
+    },
+  });
+  const status = async () => {
+    await routes.handle({ method: "GET" } as IncomingMessage, {} as ServerResponse, new URL("http://x/api/setup"));
+    return body as { t3Health: string; needsT3: boolean; t3Reachable: boolean };
+  };
+
+  // A token exists, but T3 Code is stopped: the app offers to start it.
+  assert.equal((await status()).t3Health, "not-running");
+
+  // T3 Code is back, but it no longer knows Threebot's token.
+  running = true;
+  const rejected = await status();
+  assert.equal(rejected.t3Health, "token-rejected");
+  assert.equal(rejected.needsT3, false);
+
+  // "Connect" doesn't report success for a token T3 turns away: it issues a new one.
+  await routes.handle({ method: "POST" } as IncomingMessage, {} as ServerResponse, new URL("http://x/api/setup/t3"));
+  assert.equal(code, 202);
+  await routes.wait();
+  assert.equal(token, "fresh-token");
+  assert.equal(issued.length, 1);
+  assert.equal((await status()).t3Health, "ready");
+
+  // Connected now: another click changes nothing.
+  await routes.handle({ method: "POST" } as IncomingMessage, {} as ServerResponse, new URL("http://x/api/setup/t3"));
+  assert.equal(code, 200);
+  assert.equal(issued.length, 1);
 });

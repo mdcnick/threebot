@@ -11,20 +11,24 @@ export function createReviewRoutes({ actions, send, readBody, requireJson }: {
   requireJson: (req: IncomingMessage) => void;
 }) {
   const router = createRouter();
-  const route = (handler: (source: Conversation, context: RouteContext) => unknown) => async (ctx: RouteContext) => {
-    const { url, res } = ctx;
-    const threadId = url.searchParams.get("threadId"), environmentId = url.searchParams.get("environmentId") || "local";
-    const headers = { "cache-control": "no-store" };
-    if (!threadId?.trim() || threadId.length > 512 || environmentId.length > 512) return send(res, 400, { error: "Missing conversation." }, headers);
+  const headers = { "cache-control": "no-store" };
+  const answer = async ({ res }: RouteContext, read: () => unknown) => {
     try {
-      return send(res, 200, await handler({ threadId, environmentId }, ctx), headers);
+      return send(res, 200, await read(), headers);
     } catch (error) {
       const status = (error as { status?: number }).status;
       const code = status && [400, 404, 409, 413, 415, 429].includes(status) ? status : 500;
       return send(res, code, { error: code === 409 ? "This draft changed." : "Could not update this draft." }, headers);
     }
   };
+  const route = (handler: (source: Conversation, context: RouteContext) => unknown) => async (ctx: RouteContext) => {
+    const { url, res } = ctx;
+    const threadId = url.searchParams.get("threadId"), environmentId = url.searchParams.get("environmentId") || "local";
+    if (!threadId?.trim() || threadId.length > 512 || environmentId.length > 512) return send(res, 400, { error: "Missing conversation." }, headers);
+    return answer(ctx, () => handler({ threadId, environmentId }, ctx));
+  };
   router.get("/api/reviewed-actions", route(source => actions.list(source)));
+  router.get("/api/reviewed-actions/pending", ctx => answer(ctx, () => ({ drafts: actions.proposals() })));
   router.post("/api/reviewed-actions", route(async (source, { req }) => {
     requireJson(req);
     const value = await readBody(req, 128 * 1024);
@@ -69,6 +73,8 @@ export function reviewTools(actions: ReviewedActions): ExtraTools {
         if (args.to === owner.slug) throw new Error("A draft can't go to your own chat. Choose another Bot's slug.");
         const to = await actions.target(String(args.to ?? "")).catch(() => null);
         if (!to) throw new Error("No visible Bot has that slug, or it has no main chat yet. Check the Bots' .bot/bot.json files.");
+        // Another Bot record can still hold this conversation: that is still your own chat (#555).
+        if (to.threadId === source.threadId && to.environmentId === source.environmentId) throw new Error("A draft can't go to your own chat. Choose another Bot's slug.");
         input = { ...args, to };
       }
       const action = await actions.create({ threadId: source.threadId, environmentId: source.environmentId }, null, input).catch((error: { status?: number }) => {

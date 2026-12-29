@@ -11,8 +11,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "0.1.55"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.1.68"
+    CURRENT_PROJECT_VERSION: "2"
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     DEAD_CODE_STRIPPING: YES
@@ -29,11 +29,19 @@ targets:
       - path: Threebot
     dependencies:
       - package: ThreebotCore
+      - target: ThreebotNotificationService
+    # Bundle ID and team come from Config/Threebot.xcconfig, which a git-ignored Local.xcconfig can
+    # override (see README.md › Push notifications), so personal signing never lands in this file.
+    configFiles:
+      Debug: Config/Threebot.xcconfig
+      Release: Config/Threebot.xcconfig
     settings:
       base:
         PRODUCT_NAME: Threebot
-        PRODUCT_BUNDLE_IDENTIFIER: dev.threebot.mobile
+        PRODUCT_BUNDLE_IDENTIFIER: $(THREEBOT_BUNDLE_ID)
+        DEVELOPMENT_TEAM: $(THREEBOT_DEVELOPMENT_TEAM)
         INFOPLIST_FILE: Threebot/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Threebot/Threebot.entitlements
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: NO
@@ -41,6 +49,34 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         ENABLE_USER_SCRIPT_SANDBOXING: YES
+      # APNs: development-signed builds get sandbox tokens, distribution builds production ones. At
+      # run time the app trusts its embedded provisioning profile first (PushController.environment).
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production
+
+  ThreebotNotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ThreebotNotificationService
+    configFiles:
+      Debug: Config/Threebot.xcconfig
+      Release: Config/Threebot.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: ThreebotNotificationService
+        PRODUCT_BUNDLE_IDENTIFIER: $(THREEBOT_BUNDLE_ID).NotificationService
+        DEVELOPMENT_TEAM: $(THREEBOT_DEVELOPMENT_TEAM)
+        INFOPLIST_FILE: ThreebotNotificationService/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ThreebotNotificationService/ThreebotNotificationService.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        SKIP_INSTALL: YES
 
 schemes:
   Threebot:

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { stageAppSources } from "./release-files.mts";
+import { stageAppSources, stageShippedIssues } from "./release-files.mts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const arg = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -28,6 +28,7 @@ mkdirSync(stage, { recursive: true });
 for (const file of ["LICENSE", "NOTICE", "README.md", ".env.example", "install.sh", "install.ps1"]) cpSync(path.join(root, file), path.join(stage, file));
 writeFileSync(path.join(stage, "package.json"), JSON.stringify({ ...pkg, version }, null, 2) + "\n");
 stageAppSources(root, stage);
+console.log(`shipped-issues: ${await stageShippedIssues(root, stage, version)} fixed issues recorded for v${version}`);
 const serverPkg = JSON.parse(readFileSync(path.join(stage, "server", "package.json"), "utf8"));
 writeFileSync(path.join(stage, "server", "package.json"), JSON.stringify({ ...serverPkg, version }, null, 2) + "\n");
 

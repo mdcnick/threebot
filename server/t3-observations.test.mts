@@ -275,20 +275,23 @@ test("late joiner gets the latest folded state (never obsolete snapshot) and buf
   const taskSubA = shared.subscribeTasks(() => {});
   await new Promise((resolve) => setImmediate(resolve));
   const taskUpstream = fake.byTag("scheduledTasks.subscribe")[0]!;
-  taskUpstream.emit({ tasks: [{ id: "r1", lastRunStatus: "succeeded", customFlag: 1 }], extraTasksMeta: true });
-  taskUpstream.emit({ tasks: [{ id: "r1", lastRunStatus: "running", customFlag: 2 }], extraTasksMeta: true });
+  taskUpstream.emit({ tasks: [{ id: "r1", lastRunStatus: "succeeded", lastRunInProgress: true, customFlag: 1 }], extraTasksMeta: true });
+  taskUpstream.emit({ tasks: [{ id: "r1", lastRunStatus: "succeeded", lastRunQueued: true, lastRunInProgress: true, customFlag: 2 }], extraTasksMeta: true });
 
   const taskSeenB: any[] = [];
   const taskSubB = shared.subscribeTasks((event) => taskSeenB.push(event));
-  taskUpstream.emit({ tasks: [{ id: "r1", lastRunStatus: "failed", customFlag: 3 }], extraTasksMeta: true });
+  taskUpstream.emit({ tasks: [{ id: "r1", lastRunStatus: "succeeded", lastRunInProgress: false, customFlag: 3 }], extraTasksMeta: true });
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(fake.byTag("scheduledTasks.subscribe").length, 1);
   assert.equal(taskSeenB.length, 2);
-  assert.equal(taskSeenB[0].tasks[0].lastRunStatus, "running");
+  assert.equal(taskSeenB[0].tasks[0].lastRunStatus, "succeeded");
+  assert.equal(taskSeenB[0].tasks[0].lastRunQueued, true);
+  assert.equal(taskSeenB[0].tasks[0].lastRunInProgress, true);
   assert.equal(taskSeenB[0].tasks[0].customFlag, 2);
   assert.equal(taskSeenB[0].extraTasksMeta, true);
-  assert.equal(taskSeenB[1].tasks[0].lastRunStatus, "failed");
+  assert.equal(taskSeenB[1].tasks[0].lastRunStatus, "succeeded");
+  assert.equal(taskSeenB[1].tasks[0].lastRunInProgress, false);
 
   subA.cancel();
   subB.cancel();

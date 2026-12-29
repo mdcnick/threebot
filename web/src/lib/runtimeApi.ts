@@ -106,7 +106,7 @@ export type WorkState = {
   /** The latest rollback that failed, matched to the command that asked for it. */
   rollbackFailure: { requestId: string; message: string } | null;
   background: boolean;
-  children: { id: string; status: string }[];
+  children: { id: string; status: string; parked?: boolean }[];
   planTurnVersion: number;
 };
 export const emptyWorkState = (): WorkState => ({
@@ -375,7 +375,7 @@ const childActive = (status: string) =>
 function decodeChild(value: unknown) {
   const r = record(value);
   return typeof r.id === "string" && typeof r.status === "string"
-    ? { id: r.id, status: r.status }
+    ? { id: r.id, status: r.status, ...(r.parked === true ? { parked: true } : {}) }
     : null;
 }
 function replace<T extends { id: string }>(values: T[], next: T | null): T[] {
@@ -562,6 +562,8 @@ export type QueuedSender = { kind: "routine" | "agent" | "server"; label: string
 export function queuedSender(
   message: WorkMessage | null,
   names: { routine: (id: string) => string | undefined; thread: (id: string) => string | undefined },
+  /** The thread this queue belongs to (no machine prefix): a message it sent itself names this chat (#555). */
+  selfThreadId?: string | null,
 ): QueuedSender | null {
   if (!message) return null;
   if (message.scheduledTaskId)
@@ -570,6 +572,7 @@ export function queuedSender(
   if (automated) return { kind: "agent", label: automated.from, text: automated.text };
   if (message.senderThreadId || (message.createdBy === "agent" && message.creationSource !== "server")) {
     const prefix = /^From ([^:\n]{1,60}):\s*/.exec(message.text);
+    if (selfThreadId && message.senderThreadId === selfThreadId) return { kind: "agent", label: "This chat", text: prefix ? message.text.slice(prefix[0].length) : message.text };
     const named = message.senderThreadId ? names.thread(message.senderThreadId) : undefined;
     return { kind: "agent", label: named ?? prefix?.[1] ?? "Another thread", text: prefix ? message.text.slice(prefix[0].length) : message.text };
   }

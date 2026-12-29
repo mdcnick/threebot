@@ -4,8 +4,17 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { FeedbackProposalRow, ThreebotDb } from "./db.mts";
-import { run } from "./release.mts";
+import {
+  appendFeedbackFooter,
+  parseIssueReference,
+  sanitizeClientContext,
+  sanitizeRuntimeContext,
+  type FeedbackChannel,
+  type FeedbackRuntimeContext,
+} from "../shared/feedback-context.mts";
+import type { FeedbackDuplicate, FeedbackProposalRow, FeedbackShippedAck, ThreebotDb } from "./db.mts";
+import { channelFor, run } from "./release.mts";
+import { SHIPPED_ISSUES_REPO, safeCompareVersions, shippedVersionFor, type ShippedManifest } from "./shipped-issues.mts";
 import type { BotRef, ExtraTools, McpAuth, ToolResult } from "./vault-mcp.mts";
 
 export type GithubFeedbackMode = "ask" | "background" | "off";
@@ -20,6 +29,32 @@ export type GhAuthStatus = {
 export type FeedbackProposal = FeedbackProposalRow & {
   prefilledUrl: string;
 };
+
+/** A filed report whose fix is in the version this copy runs, waiting for the user's "Looks fixed". */
+export type ShippedReport = {
+  id: string;
+  threadId: string;
+  botSlug: string | null;
+  botName: string | null;
+  kind: FeedbackProposalRow["kind"];
+  title: string;
+  repo: string;
+  issueNumber: number;
+  issueUrl: string;
+  shippedInVersion: string;
+  shippedNotifiedAt: string | null;
+};
+
+/** What a pending update would bring for the user's own open reports. */
+export type PendingUpdateMatch = {
+  version: string;
+  matchingIssues: Array<{ id: string; issueNumber: number; title: string; issueUrl: string }>;
+};
+
+export type UpdateStatusLike = {
+  updateAvailable?: boolean;
+  latest?: { version?: string; notes?: string } | null;
+} | null;
 
 export const DEFAULT_FEEDBACK_REPO = "swk-tools/threebot";
 export const MAX_PREFILLED_URL_LENGTH = 7_000;
@@ -84,19 +119,13 @@ export function validateProposalInput(input: { kind?: unknown; title?: unknown; 
   return { kind: kindRaw as FeedbackKind, title, body };
 }
 
-const KIND_HEADER: Record<FeedbackKind, string> = {
-  bug: "Bug report",
-  feature: "Feature request",
-  feedback: "Feedback",
-};
-
-export function formatIssueBody(kind: FeedbackKind, body: string, version?: string): string {
-  const footer = `_Filed from Threebot${version ? ` v${version}` : ""} (${KIND_HEADER[kind]})_`;
-  return body.includes("_Filed from Threebot") ? body : `${body.trim()}\n\n---\n${footer}`;
+/** The issue body with its environment footer (version, channel, OS; never paths, names or user content). */
+export function formatIssueBody(kind: FeedbackKind, body: string, version?: string, context: FeedbackRuntimeContext = {}): string {
+  return appendFeedbackFooter(kind, body, { ...context, version: version ?? context.version });
 }
 
-export function prefilledIssueUrl({ repo, kind, title, body, version, maxUrlLength = MAX_PREFILLED_URL_LENGTH }: {
-  repo: string; kind: FeedbackKind; title: string; body: string; version?: string; maxUrlLength?: number;
+export function prefilledIssueUrl({ repo, kind, title, body, version, context, maxUrlLength = MAX_PREFILLED_URL_LENGTH }: {
+  repo: string; kind: FeedbackKind; title: string; body: string; version?: string; context?: FeedbackRuntimeContext; maxUrlLength?: number;
 }): string {
   const build = (candidateBody: string) => {
     const url = new URL(`https://github.com/${repo}/issues/new`);
@@ -105,7 +134,7 @@ export function prefilledIssueUrl({ repo, kind, title, body, version, maxUrlLeng
     url.searchParams.set("labels", kind);
     return url.toString();
   };
-  const fullBody = formatIssueBody(kind, body, version);
+  const fullBody = formatIssueBody(kind, body, version, context);
   const fullUrl = build(fullBody);
   if (fullUrl.length <= maxUrlLength) return fullUrl;
   // Binary-search the longest prefix whose percent-encoded URL still fits within browser limits.
@@ -129,13 +158,164 @@ export function parseIssueUrl(output: string): { url: string; number: number | n
   return { url: match[0], number: Number.isInteger(num) ? num : null };
 }
 
+// ---------- Duplicate check ----------
+
+const STOPWORDS = new Set([
+  "the", "and", "for", "with", "when", "from", "that", "this", "into", "onto", "not", "does", "doesn", "dont", "don",
+  "can", "cant", "isn", "are", "was", "were", "has", "have", "had", "but", "too", "via", "its", "after", "before",
+  "while", "should", "would", "could", "about", "add", "allow", "support", "make", "threebot", "bot", "bots", "app",
+  "issue", "bug", "feature", "request", "feedback", "please", "new", "still", "some", "any", "all", "out", "off",
+]);
+
+/** Lowercase alphanumeric words worth searching for: never quotes, flags or qualifiers. */
+export function titleTerms(title: string, max = 6): string[] {
+  const words = String(title).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, " ").split(" ");
+  const seen = new Set<string>();
+  for (const word of words) {
+    if (word.length < 3 || word.length > 30 || STOPWORDS.has(word) || /^\d+$/.test(word)) continue;
+    seen.add(word);
+    if (seen.size >= max) break;
+  }
+  return [...seen];
+}
+
+/** How alike two titles are: shared search terms over the smaller set (0..1). */
+export function titleSimilarity(a: string, b: string): { score: number; shared: number } {
+  const x = new Set(titleTerms(a, 12));
+  const y = new Set(titleTerms(b, 12));
+  if (x.size === 0 || y.size === 0) return { score: 0, shared: 0 };
+  let shared = 0;
+  for (const word of x) if (y.has(word)) shared += 1;
+  return { score: shared / Math.min(x.size, y.size), shared };
+}
+
+const DUPLICATE_TIMEOUT_MS = 3_000;
+const DUPLICATE_CACHE_MS = 10 * 60 * 1000;
+const DUPLICATE_MAX_PER_MINUTE = 6;
+
+type FetchLike = (url: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+
+function cleanCandidate(repo: string, item: unknown): FeedbackDuplicate | null {
+  if (!item || typeof item !== "object") return null;
+  const raw = item as { number?: unknown; title?: unknown; pull_request?: unknown };
+  if (raw.pull_request) return null;
+  const number = Number(raw.number);
+  if (!Number.isInteger(number) || number < 1 || number > 10_000_000 || typeof raw.title !== "string") return null;
+  // eslint-disable-next-line no-control-regex
+  const title = raw.title.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
+  if (!title) return null;
+  return { number, title, url: `https://github.com/${repo}/issues/${number}` };
+}
+
+/**
+ * Open issues in `repo` whose titles look like `title`. Bounded to ~3s and fail-open: offline, rate
+ * limited, signed out or slow all answer [] so a proposal is never blocked. Uses the signed-in `gh` when
+ * known to be signed in, else GitHub's public search API (fixed host, URL-encoded query of plain words).
+ */
+export function createDuplicateFinder({
+  runImpl = run,
+  fetchImpl = fetch as unknown as FetchLike,
+  timeoutMs = DUPLICATE_TIMEOUT_MS,
+  now = Date.now,
+}: {
+  runImpl?: typeof run;
+  fetchImpl?: FetchLike;
+  timeoutMs?: number;
+  now?: () => number;
+} = {}) {
+  const cache = new Map<string, { at: number; value: FeedbackDuplicate[] }>();
+  let rate: { at: number; count: number } = { at: 0, count: 0 };
+
+  async function search(repo: string, terms: string[], useGh: boolean, signal: AbortSignal): Promise<unknown[]> {
+    const query = terms.join(" ");
+    if (useGh) {
+      const out = await runImpl("gh", ["issue", "list", "--repo", repo, "--state", "open", "--search", `${query} in:title`, "--limit", "8", "--json", "number,title"], {
+        env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+        signal,
+      });
+      const parsed = JSON.parse(out) as unknown;
+      return Array.isArray(parsed) ? parsed : [];
+    }
+    const url = new URL("https://api.github.com/search/issues");
+    url.searchParams.set("q", `${query} repo:${repo} is:issue is:open in:title`);
+    url.searchParams.set("per_page", "8");
+    const res = await fetchImpl(url.toString(), {
+      headers: { accept: "application/vnd.github+json", "user-agent": "threebot-feedback", "x-github-api-version": "2022-11-28" },
+      signal,
+      redirect: "error",
+    });
+    if (!res.ok) return [];
+    const body = await res.json() as { items?: unknown };
+    return Array.isArray(body?.items) ? body.items : [];
+  }
+
+  return async function findDuplicates(repo: string, title: string, { useGh = false }: { useGh?: boolean } = {}): Promise<FeedbackDuplicate[]> {
+    if (!REPO_RE.test(repo)) return [];
+    const terms = titleTerms(title);
+    if (terms.length < 2) return [];
+    const key = `${repo.toLowerCase()} ${terms.join(" ")}`;
+    const at = now();
+    const hit = cache.get(key);
+    if (hit && at - hit.at < DUPLICATE_CACHE_MS) return hit.value;
+    if (at - rate.at >= 60_000) rate = { at, count: 0 };
+    if (rate.count >= DUPLICATE_MAX_PER_MINUTE) return [];
+    rate.count += 1;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const items = await Promise.race([
+        search(repo, terms, useGh, controller.signal),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => { controller.abort(); reject(new Error("timeout")); }, timeoutMs);
+        }),
+      ]);
+      const value = items
+        .map((item) => cleanCandidate(repo, item))
+        .filter((item): item is FeedbackDuplicate => item !== null)
+        .map((item) => ({ item, ...titleSimilarity(title, item.title) }))
+        .filter(({ score, shared }) => shared >= 2 && score >= 0.5)
+        .sort((a, b) => b.score - a.score || b.item.number - a.item.number)
+        .slice(0, 3)
+        .map(({ item }) => item);
+      cache.set(key, { at, value });
+      if (cache.size > 200) cache.delete(cache.keys().next().value as string);
+      return value;
+    } catch {
+      return [];
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+}
+
+export type DuplicateFinder = ReturnType<typeof createDuplicateFinder>;
+
+/** Whether release notes mention issue `n` of `repo`: "#359" or its GitHub URL (not "#3590" or "&#359;"). */
+export function notesMentionIssue(notes: string, n: number, repo: string): boolean {
+  if (!Number.isInteger(n) || n < 1) return false;
+  const text = String(notes);
+  if (new RegExp(`(?<![\\w&#/])#${n}(?!\\d)`).test(text)) return true;
+  const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`github\\.com/${escaped}/(?:issues|pull)/${n}(?!\\d)`, "i").test(text);
+}
+
 export type FeedbackServiceDeps = {
   db: ThreebotDb;
   getMode: () => Promise<GithubFeedbackMode>;
   setMode: (mode: GithubFeedbackMode) => Promise<void>;
   repo?: string;
   version?: string;
+  /** Fallback channel for the issue footer when the running version is unknown. */
+  getChannel?: () => FeedbackChannel;
+  platform?: string;
+  arch?: string;
   runImpl?: typeof run;
+  /** The bundled (or development) shipped-issues manifest. */
+  shippedIssues?: () => Promise<ShippedManifest | null>;
+  /** The updater's answer, for "Includes your report #N". Never forced; waited on for at most `updateStatusTimeoutMs`. */
+  getUpdateStatus?: () => Promise<UpdateStatusLike>;
+  updateStatusTimeoutMs?: number;
+  findDuplicates?: DuplicateFinder;
   onChange?: (event: { action: string; id?: string; threadId?: string; mode?: GithubFeedbackMode }) => void;
   recordAudit?: (entry: { botSlug?: string | null; action: string; target?: string | null; status?: "ok" | "error" | "denied"; threadId?: string | null; details?: Record<string, unknown> | null }) => void;
   now?: () => number;
@@ -147,18 +327,56 @@ export function createFeedbackService({
   setMode,
   repo = feedbackRepo(),
   version,
+  getChannel,
+  platform = process.platform,
+  arch = process.arch,
   runImpl = run,
+  shippedIssues = async () => null,
+  getUpdateStatus = async () => null,
+  updateStatusTimeoutMs = 1_500,
+  findDuplicates,
   onChange = () => {},
   recordAudit = () => {},
   now = Date.now,
 }: FeedbackServiceDeps) {
   let ghCache: { at: number; value: GhAuthStatus } | null = null;
   const inflightSends = new Map<string, Promise<{ proposal: FeedbackProposal; mode: GithubFeedbackMode; gh: GhAuthStatus }>>();
+  const duplicates = findDuplicates ?? createDuplicateFinder({ runImpl, now });
+
+  /** What this machine adds to an issue footer: version, channel, OS and CPU, nothing else. */
+  const environment = (): FeedbackRuntimeContext => sanitizeRuntimeContext({
+    version,
+    // The build that is running, not the channel it will update from next.
+    channel: version ? channelFor(version) : getChannel?.(),
+    platform,
+    arch,
+  });
 
   const enrich = (row: FeedbackProposalRow): FeedbackProposal => ({
     ...row,
-    prefilledUrl: prefilledIssueUrl({ repo: row.repo, kind: row.kind, title: row.title, body: row.body, version }),
+    prefilledUrl: prefilledIssueUrl({ repo: row.repo, kind: row.kind, title: row.title, body: row.body, version, context: environment() }),
   });
+
+  /** After a downgrade, a channel switch or a rolled-back update this build may not have the recorded fix. */
+  const fixIsRunning = (row: FeedbackProposalRow) =>
+    Boolean(row.shippedInVersion) && (!version || shippedVersionFor({ version: row.shippedInVersion as string }, version) !== null);
+
+  const toShipped = (row: FeedbackProposalRow): ShippedReport | null => {
+    if (!row.issueNumber || !row.shippedInVersion || !fixIsRunning(row)) return null;
+    return {
+      id: row.id,
+      threadId: row.threadId,
+      botSlug: row.botSlug,
+      botName: row.botName,
+      kind: row.kind,
+      title: row.title,
+      repo: row.repo,
+      issueNumber: row.issueNumber,
+      issueUrl: `https://github.com/${row.repo}/issues/${row.issueNumber}`,
+      shippedInVersion: row.shippedInVersion,
+      shippedNotifiedAt: row.shippedNotifiedAt ?? null,
+    };
+  };
 
   async function checkGhAuth(force = false): Promise<GhAuthStatus> {
     if (!force && ghCache && now() - ghCache.at < GH_STATUS_TTL_MS) return ghCache.value;
@@ -182,11 +400,11 @@ export function createFeedbackService({
     return status;
   }
 
-  async function createGithubIssue(targetRepo: string, kind: FeedbackKind, title: string, body: string): Promise<{ url: string; number: number | null }> {
+  async function createGithubIssue(targetRepo: string, kind: FeedbackKind, title: string, body: string, context: FeedbackRuntimeContext): Promise<{ url: string; number: number | null }> {
     const dir = await fs.mkdtemp(path.join(tmpdir(), "threebot-issue-"));
     const bodyFile = path.join(dir, "body.md");
     try {
-      await fs.writeFile(bodyFile, formatIssueBody(kind, body, version) + "\n", { mode: 0o600 });
+      await fs.writeFile(bodyFile, formatIssueBody(kind, body, version, context) + "\n", { mode: 0o600 });
       const out = await runImpl("gh", ["issue", "create", "--repo", targetRepo, "--title", title, "--body-file", bodyFile], {
         env: { ...process.env, GH_PROMPT_DISABLED: "1" },
         signal: AbortSignal.timeout(30_000),
@@ -213,10 +431,10 @@ export function createFeedbackService({
     kind?: unknown;
     title?: unknown;
     body?: unknown;
-  }): Promise<{ proposal: FeedbackProposal; mode: GithubFeedbackMode; deduplicated: boolean }> {
+  }): Promise<{ proposal: FeedbackProposal; mode: GithubFeedbackMode; deduplicated: boolean; duplicates: FeedbackDuplicate[] }> {
     const mode = await getMode();
     if (mode === "off") {
-      throw Object.assign(new Error("GitHub issue feedback is turned off in Settings → Labs."), { status: 403 });
+      throw Object.assign(new Error("GitHub issue feedback is turned off in Settings → General."), { status: 403 });
     }
     const clean = validateProposalInput({ kind, title, body });
     const normalizedTitle = clean.title.toLowerCase();
@@ -225,8 +443,11 @@ export function createFeedbackService({
       (item) => item.title.toLowerCase() === normalizedTitle && Date.parse(item.createdAt) >= cutoff,
     );
     if (recent) {
-      return { proposal: enrich(recent), mode, deduplicated: true };
+      return { proposal: enrich(recent), mode, deduplicated: true, duplicates: recent.duplicates ?? [] };
     }
+
+    // Fail-open and bounded: an offline or rate-limited lookup returns [] and filing goes on.
+    const found = await duplicates(repo, clean.title, { useGh: ghCache?.value.authenticated === true }).catch(() => []);
 
     const stamp = new Date(now()).toISOString();
     const row: FeedbackProposalRow = {
@@ -244,18 +465,20 @@ export function createFeedbackService({
       error: null,
       createdAt: stamp,
       updatedAt: stamp,
+      duplicates: found.length ? found : null,
     };
 
-    if (mode === "background") {
+    // Background mode never files what looks like an existing open issue: the user decides on the card.
+    if (mode === "background" && found.length === 0) {
       try {
-        const filed = await createGithubIssue(repo, clean.kind, clean.title, clean.body);
+        const filed = await createGithubIssue(repo, clean.kind, clean.title, clean.body, environment());
         row.status = "sent";
         row.issueUrl = filed.url;
         row.issueNumber = filed.number;
         db.saveFeedbackProposal(row);
         recordAudit({ botSlug: row.botSlug, action: "feedback.issue.create", target: filed.url, status: "ok", threadId, details: { kind: clean.kind, mode: "background", title: clean.title } });
         onChange({ action: "sent", id: row.id, threadId, mode });
-        return { proposal: enrich(row), mode, deduplicated: false };
+        return { proposal: enrich(row), mode, deduplicated: false, duplicates: [] };
       } catch (error) {
         // Fall back to a pending review card when `gh` isn't signed in or offline.
         row.error = error instanceof Error ? error.message : String(error);
@@ -264,12 +487,12 @@ export function createFeedbackService({
     }
 
     db.saveFeedbackProposal(row);
-    recordAudit({ botSlug: row.botSlug, action: "feedback.issue.propose", target: repo, status: "ok", threadId, details: { kind: clean.kind, title: clean.title } });
+    recordAudit({ botSlug: row.botSlug, action: "feedback.issue.propose", target: repo, status: "ok", threadId, details: { kind: clean.kind, title: clean.title, ...(found.length ? { possibleDuplicates: found.map((d) => d.number) } : {}) } });
     onChange({ action: "proposed", id: row.id, threadId, mode });
-    return { proposal: enrich(row), mode, deduplicated: false };
+    return { proposal: enrich(row), mode, deduplicated: false, duplicates: found };
   }
 
-  async function sendProposal(id: string, patch: { title?: unknown; body?: unknown; enableBackground?: unknown } = {}): Promise<{ proposal: FeedbackProposal; mode: GithubFeedbackMode; gh: GhAuthStatus }> {
+  async function sendProposal(id: string, patch: { title?: unknown; body?: unknown; enableBackground?: unknown; client?: unknown } = {}): Promise<{ proposal: FeedbackProposal; mode: GithubFeedbackMode; gh: GhAuthStatus }> {
     const active = inflightSends.get(id);
     if (active) return active;
     const job = (async () => {
@@ -286,7 +509,7 @@ export function createFeedbackService({
         title: patch.title !== undefined ? patch.title : existing.title,
         body: patch.body !== undefined ? patch.body : existing.body,
       });
-      const filed = await createGithubIssue(existing.repo, clean.kind, clean.title, clean.body);
+      const filed = await createGithubIssue(existing.repo, clean.kind, clean.title, clean.body, { ...environment(), ...sanitizeClientContext(patch.client) });
       const updated: FeedbackProposalRow = {
         ...existing,
         title: clean.title,
@@ -315,6 +538,41 @@ export function createFeedbackService({
     }
   }
 
+  /**
+   * The user filed the issue in their browser (no `gh`) and tells us its number or URL. Only an issue in
+   * the proposal's own repository is accepted; the stored URL is rebuilt from the number.
+   */
+  async function linkProposal(id: string, reference: unknown): Promise<{ proposal: FeedbackProposal; mode: GithubFeedbackMode }> {
+    const existing = db.getFeedbackProposal(id);
+    if (!existing) throw Object.assign(new Error("Feedback suggestion not found."), { status: 404 });
+    if (existing.status === "dismissed") {
+      throw Object.assign(new Error("This feedback suggestion was already dismissed."), { status: 409 });
+    }
+    const parsed = parseIssueReference(reference, existing.repo);
+    if (!parsed) {
+      throw Object.assign(new Error(`Enter an issue number like 359 or #359, or a link to an issue in ${existing.repo}.`), { status: 400 });
+    }
+    if (existing.status === "sent") {
+      if (existing.issueNumber === parsed.number) return { proposal: enrich(existing), mode: await getMode() };
+      throw Object.assign(new Error(`This suggestion is already linked to #${existing.issueNumber ?? "?"}.`), { status: 409 });
+    }
+    const updated: FeedbackProposalRow = {
+      ...existing,
+      status: "sent",
+      issueUrl: parsed.url,
+      issueNumber: parsed.number,
+      error: null,
+      updatedAt: new Date(now()).toISOString(),
+    };
+    db.saveFeedbackProposal(updated);
+    const mode = await getMode();
+    recordAudit({ botSlug: updated.botSlug, action: "feedback.issue.link", target: parsed.url, status: "ok", threadId: updated.threadId, details: { kind: updated.kind, title: updated.title } });
+    onChange({ action: "sent", id: updated.id, threadId: updated.threadId, mode });
+    // A link to an issue that's already fixed in this build shows as shipped right away.
+    await reconcileShipped();
+    return { proposal: enrich(db.getFeedbackProposal(id) ?? updated), mode };
+  }
+
   async function dismissProposal(id: string, { disableForever = false }: { disableForever?: boolean } = {}): Promise<{ proposal: FeedbackProposal; mode: GithubFeedbackMode }> {
     const existing = db.getFeedbackProposal(id);
     if (!existing) throw Object.assign(new Error("Feedback suggestion not found."), { status: 404 });
@@ -335,24 +593,130 @@ export function createFeedbackService({
     return { proposal: enrich(updated), mode };
   }
 
+  let reconciling: Promise<number> | null = null;
+  /**
+   * Mark every filed report whose fix this build contains (offline: the bundled manifest and this
+   * version, no GitHub call). A fix that is only in a newer version is never reported. Returns how many
+   * reports became shipped; never throws.
+   */
+  function reconcileShipped(): Promise<number> {
+    reconciling ??= (async () => {
+      try {
+        if (!version) return 0;
+        const manifest = await shippedIssues().catch(() => null);
+        if (!manifest) return 0;
+        const manifestRepo = (manifest.repo || SHIPPED_ISSUES_REPO).toLowerCase();
+        const stamp = new Date(now()).toISOString();
+        let changed = 0;
+        const threads = new Set<string>();
+        for (const row of db.listFiledFeedback()) {
+          if (!row.issueNumber || row.repo.toLowerCase() !== manifestRepo) continue;
+          if (row.shippedInVersion && row.shippedAck !== "still_broken") continue;
+          const entry = manifest.issues[String(row.issueNumber)];
+          const shipped = shippedVersionFor(entry, version);
+          if (!shipped) continue;
+          // "Still seeing it" is asked again only for a new fix commit, not the same fix under a new version.
+          // An older fix (seen after a downgrade) isn't news either.
+          if (row.shippedInVersion && (!entry?.sha || entry.sha === row.shippedSha || (safeCompareVersions(shipped, row.shippedInVersion) ?? 0) <= 0)) continue;
+          if (db.markFeedbackShipped(row.id, shipped, entry?.sha ?? null, stamp)) {
+            changed += 1;
+            threads.add(row.threadId);
+            recordAudit({ botSlug: row.botSlug, action: "feedback.issue.shipped", target: `https://github.com/${row.repo}/issues/${row.issueNumber}`, status: "ok", threadId: row.threadId, details: { version: shipped } });
+          }
+        }
+        for (const threadId of threads) onChange({ action: "shipped", threadId });
+        return changed;
+      } catch {
+        return 0;
+      } finally {
+        reconciling = null;
+      }
+    })();
+    return reconciling;
+  }
+
+  async function ackShipped(id: string, ack: unknown): Promise<{ id: string; shippedAck: FeedbackShippedAck }> {
+    if (ack !== "fixed" && ack !== "still_broken" && ack !== "dismissed") {
+      throw Object.assign(new Error("ack must be fixed, still_broken, or dismissed."), { status: 400 });
+    }
+    const existing = db.getFeedbackProposal(id);
+    if (!existing) throw Object.assign(new Error("Feedback suggestion not found."), { status: 404 });
+    if (!existing.shippedInVersion) throw Object.assign(new Error("This report hasn't shipped yet."), { status: 409 });
+    db.ackFeedbackShipped(id, ack, new Date(now()).toISOString());
+    recordAudit({ botSlug: existing.botSlug, action: "feedback.issue.ack", target: existing.issueUrl, status: "ok", threadId: existing.threadId, details: { ack, version: existing.shippedInVersion } });
+    onChange({ action: "shipped-ack", id, threadId: existing.threadId });
+    return { id, shippedAck: ack };
+  }
+
+  /** Unanswered shipped reports this build has; hidden ones (after a downgrade) don't use up the limit. */
+  const visibleShipped = (threadId: string | null | undefined, limit: number): ShippedReport[] =>
+    db.listShippedFeedback({ threadId: threadId || undefined, limit: 200 })
+      .map(toShipped)
+      .filter((item): item is ShippedReport => item !== null)
+      .slice(0, limit);
+
+  /** The user's open reports that a pending update's release notes mention. */
+  async function pendingUpdateMatches(): Promise<PendingUpdateMatch | null> {
+    // A due update check may go to GitHub; the hint isn't worth holding What's New or Settings for.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const status = await Promise.race([
+      getUpdateStatus().catch(() => null),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), updateStatusTimeoutMs); timer.unref?.(); }),
+    ]).finally(() => clearTimeout(timer));
+    const latest = status?.latest;
+    if (!status?.updateAvailable || !latest?.version || typeof latest.notes !== "string" || !latest.notes) return null;
+    const matchingIssues: PendingUpdateMatch["matchingIssues"] = [];
+    const seen = new Set<number>();
+    for (const row of db.listFiledFeedback()) {
+      // A report shipped in a build this one doesn't have (channel switch) can still be "included" next.
+      if (!row.issueNumber || seen.has(row.issueNumber) || fixIsRunning(row)) continue;
+      if (!notesMentionIssue(latest.notes, row.issueNumber, row.repo)) continue;
+      seen.add(row.issueNumber);
+      matchingIssues.push({ id: row.id, issueNumber: row.issueNumber, title: row.title, issueUrl: `https://github.com/${row.repo}/issues/${row.issueNumber}` });
+      if (matchingIssues.length >= 5) break;
+    }
+    return matchingIssues.length ? { version: latest.version, matchingIssues } : null;
+  }
+
+  /** Shipped reports (one thread's, or every thread's) and what a pending update would bring. */
+  async function shippedSummary({ threadId }: { threadId?: string } = {}): Promise<{
+    version: string | null;
+    environment: FeedbackRuntimeContext;
+    shipped: ShippedReport[];
+    pendingUpdate: PendingUpdateMatch | null;
+  }> {
+    const mode = await getMode();
+    if (mode === "off") return { version: version ?? null, environment: environment(), shipped: [], pendingUpdate: null };
+    await reconcileShipped();
+    const shipped = visibleShipped(threadId, 50);
+    return { version: version ?? null, environment: environment(), shipped, pendingUpdate: await pendingUpdateMatches() };
+  }
+
   async function listForThread(threadId?: string, { freshGh = false }: { freshGh?: boolean } = {}): Promise<{
     mode: GithubFeedbackMode;
     repo: string;
     gh: GhAuthStatus;
+    environment: FeedbackRuntimeContext;
     proposals: FeedbackProposal[];
+    shipped: ShippedReport[];
   }> {
     const [mode, gh] = await Promise.all([getMode(), checkGhAuth(freshGh)]);
-    const proposals = mode === "off"
-      ? []
-      : db.listFeedbackProposals({ threadId: threadId || undefined, includeDismissed: false, limit: 30 }).map(enrich);
-    return { mode, repo, gh, proposals };
+    if (mode === "off") return { mode, repo, gh, environment: environment(), proposals: [], shipped: [] };
+    await reconcileShipped();
+    const proposals = db.listFeedbackProposals({ threadId: threadId || undefined, includeDismissed: false, limit: 30 }).map(enrich);
+    const shipped = visibleShipped(threadId, 20);
+    return { mode, repo, gh, environment: environment(), proposals, shipped };
   }
 
   return {
     checkGhAuth,
     propose,
     sendProposal,
+    linkProposal,
     dismissProposal,
+    reconcileShipped,
+    ackShipped,
+    shippedSummary,
     listForThread,
   };
 }
@@ -364,7 +728,7 @@ export const FEEDBACK_TOOLS = [
     name: "threebot_suggest_issue",
     title: "Suggest a Threebot GitHub issue",
     description:
-      "Suggest filing a bug report, feature request, or feedback issue for Threebot itself (on GitHub). In Ask mode, this shows a reviewable card in the chat where the user can edit, send with their gh account or open pre-filled on GitHub in their browser, enable background sending, or dismiss forever. In Background mode, it files directly via their gh account. Only call this when you hit a real Threebot bug, missing capability, or clear user feedback about Threebot — never for unrelated user repos or work, and never include secrets, tokens, or private data.",
+      "Suggest filing a bug report, feature request, or feedback issue for Threebot itself (on GitHub). In Ask mode, this shows a reviewable card in the chat where the user can edit, send with their gh account or open pre-filled on GitHub in their browser, enable background sending, or dismiss forever. In Background mode, it files directly via their gh account (unless it looks like an existing open issue). The result lists possibleDuplicates when open issues look alike. Only call this when you hit a real Threebot bug, missing capability, or clear user feedback about Threebot — never for unrelated user repos or work, and never include secrets, tokens, or private data.",
     inputSchema: {
       type: "object",
       properties: {
@@ -412,6 +776,12 @@ export function createFeedbackTools({ service, log = () => {} }: {
               issueUrl: result.proposal.issueUrl,
               issueNumber: result.proposal.issueNumber,
               ...(result.proposal.error ? { note: `Background filing fell back to a review card: ${result.proposal.error}` } : {}),
+              ...(result.duplicates.length
+                ? {
+                  possibleDuplicates: result.duplicates,
+                  duplicateNote: "These open issues look like the same report. If one matches, tell the user and suggest commenting there instead of filing a new issue (the card shows them too).",
+                }
+                : {}),
             }),
           }],
         };

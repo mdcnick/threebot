@@ -19,6 +19,9 @@ import {
   terminateProvisioningChildren,
 } from "./profile-t3-manager.mts";
 
+// This file's own range of managed T3 ports: other files and checkouts run at the same time and scan too.
+process.env.THREEBOT_MANAGED_T3_FIRST_PORT ??= String(10_000 + (process.pid % 2_000) * 10);
+
 async function writeFakeT3Script(dir: string, {
   environmentId = "managed-test-env",
   token = "managed-token-123",
@@ -248,9 +251,12 @@ test("pickManagedT3Port skips reserved and occupied ports", async (t) => {
   t.after(() => new Promise<void>((resolve) => blocker.close(() => resolve())));
   const occupied = (blocker.address() as { port: number }).port;
 
-  const picked = await pickManagedT3Port(new Set([occupied, 4774, 4775]));
-  assert.notEqual(picked, occupied);
-  assert.ok(![4774, 4775].includes(picked), `expected a port outside the reserved set, got ${picked}`);
+  // Start the scan on the occupied port, with the two after it reserved.
+  const firstPort = process.env.THREEBOT_MANAGED_T3_FIRST_PORT;
+  t.after(() => { process.env.THREEBOT_MANAGED_T3_FIRST_PORT = firstPort; });
+  process.env.THREEBOT_MANAGED_T3_FIRST_PORT = String(occupied);
+  const picked = await pickManagedT3Port(new Set([occupied + 1, occupied + 2]));
+  assert.ok(![occupied, occupied + 1, occupied + 2].includes(picked), `expected a free port outside the reserved set, got ${picked}`);
 });
 
 test("provisionManagedT3 rolls back t3-data when token issuance fails", async (t) => {

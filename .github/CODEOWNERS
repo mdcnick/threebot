@@ -1,0 +1,101 @@
+# Each path is owned by the last pattern that matches it. Any one listed owner can approve, but never
+# their own latest push. Paths not listed here can be approved by any Write collaborator.
+
+# Sensitive code and dependencies: any trusted reviewer.
+/.gitignore                         @n1stal @warhammered @cristianbdev
+/package.json                       @n1stal @warhammered @cristianbdev
+/web/*                              @n1stal @warhammered @cristianbdev
+**/npm-shrinkwrap.json              @n1stal @warhammered @cristianbdev
+/web/package.json                   @n1stal @warhammered @cristianbdev
+/web/package-lock.json              @n1stal @warhammered @cristianbdev
+/server/package.json                @n1stal @warhammered @cristianbdev
+/server/package-lock.json           @n1stal @warhammered @cristianbdev
+**/.npmrc                           @n1stal @warhammered @cristianbdev
+/web/vite.config.ts                 @n1stal @warhammered @cristianbdev
+/web/plugins/                       @n1stal @warhammered @cristianbdev
+/scripts/catalog-svg.mts            @n1stal @warhammered @cristianbdev
+/scripts/sync-docs.mts              @n1stal @warhammered @cristianbdev
+/server/gateway.mjs                 @n1stal @warhammered @cristianbdev
+/server/gateway.mts                 @n1stal @warhammered @cristianbdev
+/server/vault.mts                   @n1stal @warhammered @cristianbdev
+/server/vault-1password.mts         @n1stal @warhammered @cristianbdev
+/server/vault-mcp.mts               @n1stal @warhammered @cristianbdev
+/server/routes/vault.mts            @n1stal @warhammered @cristianbdev
+/server/secret-mask.mts             @n1stal @warhammered @cristianbdev
+/shared/secret-mask.mts             @n1stal @warhammered @cristianbdev
+/shared/secret-text.mts             @n1stal @warhammered @cristianbdev
+/server/routes/settings.mts         @n1stal @warhammered @cristianbdev
+/server/node-sync.mts               @n1stal @warhammered @cristianbdev
+/server/machines.mts                @n1stal @warhammered @cristianbdev
+/server/routes/machines.mts         @n1stal @warhammered @cristianbdev
+/server/environment-routes.mts      @n1stal @warhammered @cristianbdev
+/server/peer-network.mts            @n1stal @warhammered @cristianbdev
+/server/external-fetch.mts          @n1stal @warhammered @cristianbdev
+/server/mcp-servers.mts             @n1stal @warhammered @cristianbdev
+/server/fs-safe.mts                 @n1stal @warhammered @cristianbdev
+/server/bot-policy.mts              @n1stal @warhammered @cristianbdev
+/server/chat-permissions.mts        @n1stal @warhammered @cristianbdev
+/server/auto-approve.mts            @n1stal @warhammered @cristianbdev
+/shared/approval-rules.mts          @n1stal @warhammered @cristianbdev
+/server/reviewed-actions.mts        @n1stal @warhammered @cristianbdev
+/shared/reviewed-actions.mts        @n1stal @warhammered @cristianbdev
+/server/sandbox.mts                 @n1stal @warhammered @cristianbdev
+/server/exposure.mts                @n1stal @warhammered @cristianbdev
+/server/remote-access.mts           @n1stal @warhammered @cristianbdev
+/server/auth-limiter.mts            @n1stal @warhammered @cristianbdev
+/server/gateway-auth.mts            @n1stal @warhammered @cristianbdev
+/server/access.mts                  @n1stal @warhammered @cristianbdev
+/server/request-host.mts            @n1stal @warhammered @cristianbdev
+/server/request-origin.mts          @n1stal @warhammered @cristianbdev
+/server/tailnet-peer.mts            @n1stal @warhammered @cristianbdev
+/server/safe-equal.mts              @n1stal @warhammered @cristianbdev
+/server/bot-token.mts               @n1stal @warhammered @cristianbdev
+/server/mcp-token-broker.mts        @n1stal @warhammered @cristianbdev
+/server/routes/auth.mts             @n1stal @warhammered @cristianbdev
+/server/routes/oauth-proxy.mts      @n1stal @warhammered @cristianbdev
+/server/routes/executor-proxy.mts   @n1stal @warhammered @cristianbdev
+/server/routes/executor.mts         @n1stal @warhammered @cristianbdev
+/server/executor-client.mts         @n1stal @warhammered @cristianbdev
+/server/executor-config.mts         @n1stal @warhammered @cristianbdev
+/server/executor-probe.mts          @n1stal @warhammered @cristianbdev
+/server/browser-bridge.mts          @n1stal @warhammered @cristianbdev
+/server/routes/browser-bridge.mts   @n1stal @warhammered @cristianbdev
+/shared/browser-protocol.mts        @n1stal @warhammered @cristianbdev
+/extensions/browser/                @n1stal @warhammered @cristianbdev
+/server/t3-setup.mts                @n1stal @warhammered @cristianbdev
+/server/telemetry.mts               @n1stal @warhammered @cristianbdev
+/telemetry/                         @n1stal @warhammered @cristianbdev
+/web/src/landing/                   @n1stal @warhammered @cristianbdev
+/web/public/welcome/                @n1stal @warhammered @cristianbdev
+# Auto-generated docs synced from docs/ by scripts/sync-docs.mts (verified by CI) can be reviewed by Write collaborators.
+/web/public/welcome/docs/
+/web/public/welcome/llms.txt
+/web/public/welcome/llms-full.txt
+/web/public/welcome/sitemap.xml
+
+# What builds, installs and updates every copy of Threebot: repository owner only.
+/.github/                           @n1stal
+/install.sh                         @n1stal
+/install.ps1                        @n1stal
+/windows/                           @n1stal
+/scripts/check.mts                  @n1stal
+/scripts/pack-release.mts           @n1stal
+/scripts/release-files.mts          @n1stal
+/scripts/release-notes.mts          @n1stal
+/server/release.mts                 @n1stal
+/server/auto-update.mts             @n1stal
+/server/routes/updates.mts          @n1stal
+/server/service.mts                 @n1stal
+/server/cli.mjs                     @n1stal
+/server/cli.mts                     @n1stal
+/server/shipped-issues.mts          @n1stal
+/server/docs-registry.mts           @n1stal
+# Instructions and settings that coding agents load, including the daily releaser.
+AGENTS.md                           @n1stal
+AGENTS.override.md                  @n1stal
+CLAUDE.md                           @n1stal
+GEMINI.md                           @n1stal
+.mcp.json                           @n1stal
+.claude/                            @n1stal
+.codex/                             @n1stal
+.agents/                            @n1stal

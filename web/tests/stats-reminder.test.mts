@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MessageChannel } from "node:worker_threads";
@@ -50,15 +50,20 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { SidebarReminders } from ${JSON.stringify(join(src, "components/SidebarReminders.tsx"))};
+      export { UsageStatsPane, PUBLIC_STATS_URL } from ${JSON.stringify(join(src, "components/UsageStats.tsx"))};
       export { STATS_ASKED_KEY } from ${JSON.stringify(join(src, "lib/statsReminder.ts"))};
       export { useApp } from ${JSON.stringify(join(src, "store.ts"))};` : undefined,
   }],
-  ssr: { noExternal: true }, build: { ssr: "virtual:stats-reminder", write: false },
+  ssr: { noExternal: true }, build: { ssr: "virtual:stats-reminder", write: false, rollupOptions: { output: { entryFileNames: "stats-reminder.mjs", chunkFileNames: "[name]-[hash].mjs" } } },
 });
 const directory = await mkdtemp(join(tmpdir(), "stats-reminder-test-"));
+for (const output of bundle.output) {
+  const outPath = join(directory, output.fileName);
+  await mkdir(dirname(outPath), { recursive: true });
+  await writeFile(outPath, output.type === "chunk" ? output.code : output.source);
+}
 const file = join(directory, "stats-reminder.mjs");
-await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, SidebarReminders, STATS_ASKED_KEY, useApp } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, SidebarReminders, UsageStatsPane, PUBLIC_STATS_URL, STATS_ASKED_KEY, useApp } = await import(pathToFileURL(file).href);
 after(async () => {
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
   await window.happyDOM.close();
@@ -108,9 +113,33 @@ test("an unanswered install sees the stats card once a Bot has answered, and nev
     await act(async () => { useApp.setState(answered); await flush(); });
     assert.ok(view.stats(), "shown after a completed reply");
     assert.match(view.stats()!.textContent ?? "", /Usage stats\?/);
-    assert.match(view.stats()!.textContent ?? "", /Only Threebot version, OS, and token counts per model/);
+    assert.match(view.stats()!.textContent ?? "", /Once a day: a random install ID, versions, OS, rough Bot and routine counts, features on, and tokens per model/);
     assert.equal(view.star(), null, "one quiet card at a time");
   } finally { await view.unmount(); }
+});
+
+test("the sidebar stats question keeps all four targets usable on desktop and phone", async () => {
+  const view = await mount(answered);
+  const style = document.createElement("style");
+  const width = window.innerWidth;
+  try {
+    style.textContent = await readFile(new URL("../src/threebot.css", import.meta.url), "utf8");
+    const buttons = [...view.stats()!.querySelectorAll("button")];
+    assert.deepEqual(buttons.map(b => b.getAttribute("aria-label") || b.textContent), ["No thanks", "Share", "Preview payload", "Details"]);
+    for (const [viewport, minimum] of [[1440, 32], [390, 44]]) {
+      window.happyDOM.setViewport({ width: viewport });
+      // Reattach so happy-dom evaluates media queries at the new width.
+      document.head.append(style);
+      for (const button of buttons) {
+        const css = window.getComputedStyle(button);
+        assert.deepEqual([css.minWidth, css.minHeight], [`${minimum}px`, `${minimum}px`], `target at ${viewport}px: ${button.getAttribute("aria-label") || button.textContent}`);
+      }
+    }
+  } finally {
+    window.happyDOM.setViewport({ width });
+    style.remove();
+    await view.unmount();
+  }
 });
 
 test("inline Preview payload toggle shows sanitized JSON directly in the sidebar card", async () => {
@@ -160,7 +189,7 @@ test("Share saves yes, × saves no, and either puts the card away for good", asy
   }
 });
 
-test("installs that answered in the first-run wizard, or block stats, never see the stats card", async () => {
+test("installs that already answered, or block stats, never see the stats card", async () => {
   for (const status of [{ asked: true, blockedBy: null, enabled: false }, { asked: false, blockedBy: "DO_NOT_TRACK", enabled: false }]) {
     telemetry = status;
     const view = await mount(answered);
@@ -169,7 +198,7 @@ test("installs that answered in the first-run wizard, or block stats, never see 
       assert.ok(view.star(), "the star card has its turn");
     } finally { await view.unmount(); }
   }
-  // The wizard's answer saved only in this browser (the gateway save failed) still counts.
+  // An answer saved only in this browser (the gateway save failed) still counts.
   telemetry = { asked: false, blockedBy: null, enabled: false };
   localStorage.setItem(STATS_ASKED_KEY, "1");
   const local = await mount(answered);
@@ -185,6 +214,41 @@ test("after the stats answer, the star card still waits for real value", async (
     await act(async () => { localStorage.setItem("bot.valueSignals", VALUED); window.dispatchEvent(new Event("threebot:value-signals")); await flush(); });
     assert.ok(view.star(), "shown at three finished turns");
     assert.equal(view.stats(), null, "never two cards at once");
+  } finally { await view.unmount(); }
+});
+
+test("one card at a time: the checklist first, the stats card once a Bot answers, then the checklist again", async () => {
+  // A fresh install: one Bot made just now, no routine yet, so the Day-1 checklist is due.
+  const fresh = { ...bot, createdAt: new Date().toISOString(), hidden: false };
+  const view = await mount({ bots: { alpha: fresh }, tasks: [], tasksLoaded: true, needsT3Setup: false, providers: [] }, {}, { value: false });
+  const quickstart = () => document.querySelector(".quickstart-card");
+  const cards = () => document.querySelectorAll(".quickstart-card, .stats-reminder, .star-reminder").length;
+  try {
+    assert.ok(quickstart(), "before any reply: the checklist");
+    assert.equal(view.stats(), null, "and no stats question yet");
+    assert.equal(cards(), 1);
+    await act(async () => { useApp.setState(answered); await flush(); });
+    assert.ok(view.stats(), "a Bot answered and the question was never answered: the stats card takes the slot");
+    assert.equal(quickstart(), null, "the checklist pauses meanwhile");
+    assert.equal(cards(), 1);
+    const no = [...view.stats()!.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "No thanks")!;
+    await act(async () => { no.click(); await flush(); });
+    assert.deepEqual(telemetryPuts, [{ enabled: false }]);
+    assert.equal(view.stats(), null, "answered for good");
+    assert.ok(quickstart(), "the checklist comes back where it left off");
+    assert.equal(view.star(), null, "the star waits for the checklist to finish");
+    assert.equal(cards(), 1);
+  } finally { await view.unmount(); }
+});
+
+test("an install that already answered keeps the checklist after a reply, with no stats card", async () => {
+  telemetry = { asked: true, blockedBy: null, enabled: false };
+  const fresh = { ...bot, createdAt: new Date().toISOString(), hidden: false };
+  const view = await mount({ bots: { alpha: fresh }, tasks: [], tasksLoaded: true, needsT3Setup: false, providers: [], ...answered });
+  try {
+    assert.ok(document.querySelector(".quickstart-card"));
+    assert.equal(view.stats(), null);
+    assert.equal(view.star(), null, "one card at a time");
   } finally { await view.unmount(); }
 });
 
@@ -204,10 +268,27 @@ test("Details opens the privacy summary with Share and No thanks", async () => {
     const dialog = document.querySelector('[role="dialog"]')!;
     assert.match(dialog.textContent ?? "", /Never messages, names/);
     assert.ok(dialog.querySelector('a[href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md"]'));
+    const live = dialog.querySelector('a[href="https://threebot.dev/stats/"]');
+    assert.equal(live?.textContent, "Live stats", "the public charts sit next to Preview payload");
+    assert.equal(live?.getAttribute("rel"), "noopener noreferrer");
     const share = [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Share")!;
     await act(async () => { share.click(); await flush(); });
     assert.deepEqual(telemetryPuts, [{ enabled: true }]);
     assert.equal(document.querySelector('[role="dialog"]'), null);
     assert.equal(view.stats(), null);
   } finally { await view.unmount(); }
+});
+
+test("Settings → General → Privacy links what's collected and the live public stats it feeds", async () => {
+  assert.equal(PUBLIC_STATS_URL, "https://threebot.dev/stats/");
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => { root.render(h(UsageStatsPane, { title: "Privacy" })); await flush(); });
+    const links = [...document.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")]);
+    assert.deepEqual(links, [
+      ["What's collected", "https://github.com/swk-tools/threebot/blob/main/PRIVACY.md", "_blank", "noopener noreferrer"],
+      ["Live stats", "https://threebot.dev/stats/", "_blank", "noopener noreferrer"],
+    ]);
+    assert.match(document.body.textContent ?? "", /off unless you turn them on\. Shared totals also appear in the public charts, without install IDs or model names\./);
+  } finally { await act(async () => root.unmount()); }
 });

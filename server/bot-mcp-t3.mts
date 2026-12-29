@@ -8,7 +8,7 @@
 // Older T3 Code has no `mcpServers` setting: `syncBotMcpViaT3` then answers `{ managedByT3: false }` and the
 // caller keeps writing `.mcp.json` / `.codex/config.toml` as before.
 import { createHash } from "node:crypto";
-import { updateProjectSettingsEntry } from "./t3-project-settings.mts";
+import { readT3Settings, updateProjectSettingsEntry } from "./t3-project-settings.mts";
 
 /** The part of the environment pool this needs (EnvironmentPool satisfies it). */
 export type SettingsPool = {
@@ -21,6 +21,8 @@ export type HttpMcpDefinition = { type?: string; url: string; headers?: Record<s
 /** The names the Bot's own servers use; the user's other project servers are never touched. */
 export const BOT_SERVER = "bot";
 export const EXECUTOR_SERVER = "executor";
+export const BROWSER_SERVER = "my-browser";
+export const BROWSER_MCP_PATH = "/mcp/browser";
 
 /** Headers whose value is a credential and so goes to T3's secret store. */
 const SECRET_HEADER = /^(authorization|proxy-authorization|cookie|x-api-key|api-key)$|token|secret|key/i;
@@ -35,6 +37,37 @@ const isRecord = (value: unknown): value is Record<string, any> => Boolean(value
 /** Whether this T3 Code's settings carry MCP servers (T3 Code before late 2026 doesn't). */
 export function supportsMcpSettings(settings: unknown): boolean {
   return isRecord(settings) && isRecord(settings.mcpServers);
+}
+
+/**
+ * Probes whether T3 Code on `environmentId` supports per-project MCP server settings.
+ * Returns `true` when supported, `false` when T3 answered without `mcpServers`, or `null` when unreachable.
+ */
+export async function probeT3McpSupport({
+  pool,
+  environmentId,
+  timeoutMs = 5_000,
+}: {
+  pool: SettingsPool;
+  environmentId: string | null | undefined;
+  timeoutMs?: number;
+}): Promise<boolean | null> {
+  const settings = await readT3Settings(
+    (environment, tag, payload) => pool.call(environment, tag, payload, timeoutMs),
+    environmentId,
+  ).catch(() => null);
+  if (!settings) return null;
+  return supportsMcpSettings(settings);
+}
+
+/**
+ * Whether an entry is the My Browser server a gateway registered: loopback and our path, whatever the port, so
+ * one from before the port changed still counts. The name alone proves nothing: it may be the user's own server.
+ */
+export function isOurBrowserServer(entry: unknown): boolean {
+  const transport = isRecord(entry) && isRecord(entry.transport) ? entry.transport : null;
+  const url = transport?.type === "http" && typeof transport.url === "string" ? URL.parse(transport.url) : null;
+  return url?.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && url.pathname === BROWSER_MCP_PATH;
 }
 
 /** The T3 settings entry for one HTTP server, with every credential header marked sensitive. */
@@ -54,7 +87,8 @@ export function botMcpFingerprint(servers: Record<string, HttpMcpDefinition | nu
 
 export type SyncBotMcpResult =
   | { managedByT3: false }
-  | { managedByT3: true; changed: boolean; fingerprint: string };
+  /** `browserConflict`: the project already has a `my-browser` that isn't ours, so it was left alone. */
+  | { managedByT3: true; changed: boolean; fingerprint: string; browserConflict?: true };
 
 /**
  * Registers the Bot's `bot` server (and `executor`, or removes a stale one when it isn't configured) in its
@@ -71,6 +105,7 @@ export async function syncBotMcpViaT3({
   botMcpUrl,
   botToken,
   executor,
+  browser,
   previousFingerprint,
   timeoutMs = 15_000,
 }: {
@@ -81,6 +116,8 @@ export async function syncBotMcpViaT3({
   botToken: string;
   /** The Executor server definition, or null/undefined when Executor isn't configured (any old one is removed). */
   executor?: HttpMcpDefinition | null;
+  /** My Browser: a definition registers it, null removes ours, undefined leaves whatever is there. */
+  browser?: HttpMcpDefinition | null;
   previousFingerprint?: string | null;
   timeoutMs?: number;
 }): Promise<SyncBotMcpResult> {
@@ -91,7 +128,8 @@ export async function syncBotMcpViaT3({
     [BOT_SERVER]: { type: "http", url: botMcpUrl, headers: { Authorization: `Bearer ${botToken}` } },
     [EXECUTOR_SERVER]: executor ?? null,
   };
-  const fingerprint = botMcpFingerprint(desired);
+  // Only a Bot with My Browser has it in its digest: everyone else's stays as it was.
+  const fingerprint = botMcpFingerprint(browser ? { ...desired, [BROWSER_SERVER]: browser } : desired);
   // Read and write in one turn for this project, so a skill or MCP switch saved meanwhile isn't sent back stale.
   const result = await updateProjectSettingsEntry<SyncBotMcpResult>({
     call: (environment, tag, payload) => pool.call(environment, tag, payload, timeoutMs),
@@ -106,16 +144,23 @@ export async function syncBotMcpViaT3({
         const entry = servers[name];
         return Boolean(entry && entry.transport?.type === "http" && entry.transport.url === desired[name]?.url);
       };
-      const upToDate = previousFingerprint === fingerprint
+      const existing = servers[BROWSER_SERVER];
+      const ours = isOurBrowserServer(existing);
+      const conflict = Boolean(browser && existing && !ours);
+      const flag = conflict ? { browserConflict: true as const } : {};
+      const browserDone = conflict || (browser ? existing?.transport?.url === browser.url : browser === undefined || !ours);
+      const upToDate = previousFingerprint === fingerprint && browserDone
         && registered(BOT_SERVER)
         && (desired[EXECUTOR_SERVER] ? registered(EXECUTOR_SERVER) : !(EXECUTOR_SERVER in servers));
-      if (upToDate) return { write: false, value: { managedByT3: true, changed: false, fingerprint } };
+      if (upToDate) return { write: false, value: { managedByT3: true, changed: false, fingerprint, ...flag } };
       for (const [name, definition] of Object.entries(desired)) {
         if (definition) servers[name] = t3HttpEntry(definition);
         else delete servers[name];
       }
+      if (browser && !conflict) servers[BROWSER_SERVER] = t3HttpEntry(browser);
+      else if (browser === null && ours) delete servers[BROWSER_SERVER];
       // T3 replaces a project's whole entry, so the rest of it goes back as read (redacted secrets stay stored).
-      return { write: true, entry: { ...current, mcpServers: servers }, value: { managedByT3: true, changed: true, fingerprint } };
+      return { write: true, entry: { ...current, mcpServers: servers }, value: { managedByT3: true, changed: true, fingerprint, ...flag } };
     },
   });
   return result.value!;
@@ -124,11 +169,31 @@ export async function syncBotMcpViaT3({
 /**
  * Takes the Bot's own servers out of its T3 project's settings (when the Bot is deleted or turned back into a
  * plain project). Returns false when that T3 Code has no MCP settings, so there was nothing to remove there.
+ *
+ * When `servers` is provided, only those named Threebot servers are removed. When `matchBotUrl` is provided
+ * alongside an empty/omitted `servers` list, `bot` is still removed if its configured HTTP URL matches
+ * `matchBotUrl` (so a previously registered Threebot server is cleaned up without risking user-owned entries).
  */
-export async function clearBotMcpViaT3({ pool, environmentId, projectId, timeoutMs = 15_000 }: {
-  pool: SettingsPool; environmentId: string | null | undefined; projectId: string; timeoutMs?: number;
+export async function clearBotMcpViaT3({
+  pool,
+  environmentId,
+  projectId,
+  servers: targetServers,
+  matchBotUrl,
+  timeoutMs = 15_000,
+}: {
+  pool: SettingsPool;
+  environmentId: string | null | undefined;
+  projectId: string;
+  servers?: readonly string[];
+  matchBotUrl?: string;
+  timeoutMs?: number;
 }): Promise<boolean> {
   if (!PROJECT_ID.test(projectId)) throw failure("Invalid project.");
+  const explicit = targetServers !== undefined
+    ? targetServers.filter((name) => name === BOT_SERVER || name === EXECUTOR_SERVER)
+    : [BOT_SERVER, EXECUTOR_SERVER];
+  if (explicit.length === 0 && !matchBotUrl) return true;
   const result = await updateProjectSettingsEntry<boolean>({
     call: (environment, tag, payload) => pool.call(environment, tag, payload, timeoutMs),
     environmentId,
@@ -137,10 +202,17 @@ export async function clearBotMcpViaT3({ pool, environmentId, projectId, timeout
     change: (settings, current) => {
       if (!supportsMcpSettings(settings)) return { write: false, value: false };
       if (!isRecord(current.mcpServers)) return { write: false, value: true };
-      if (!(BOT_SERVER in current.mcpServers) && !(EXECUTOR_SERVER in current.mcpServers)) return { write: false, value: true };
+      const toRemove = new Set(explicit);
+      if (matchBotUrl) {
+        const botEntry = current.mcpServers[BOT_SERVER] as T3Entry | undefined;
+        const matchesOurBot = botEntry?.transport?.type === "http" && botEntry.transport.url === matchBotUrl;
+        if (matchesOurBot) toRemove.add(BOT_SERVER);
+        else toRemove.delete(BOT_SERVER);
+      }
+      if (isOurBrowserServer(current.mcpServers[BROWSER_SERVER])) toRemove.add(BROWSER_SERVER);
+      if (![...toRemove].some((name) => name in current.mcpServers)) return { write: false, value: true };
       const servers = { ...current.mcpServers };
-      delete servers[BOT_SERVER];
-      delete servers[EXECUTOR_SERVER];
+      for (const name of toRemove) delete servers[name];
       return { write: true, entry: { ...current, mcpServers: servers }, value: true };
     },
   });

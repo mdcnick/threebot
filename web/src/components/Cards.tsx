@@ -1,20 +1,13 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
+import { ArtifactAction, ArtifactContext } from "./ArtifactAction";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
-import { Check, Clock, ExternalLink, Eye, EyeOff, FileText, KeyRound, Lock, Monitor, Pencil, Send, ShieldAlert, Square, Sparkles, X } from "lucide-react";
+import { Check, Clock, ExternalLink, Eye, EyeOff, KeyRound, Lock, Monitor, ShieldAlert, X } from "lucide-react";
 import { Avatar } from "./Avatar";
-import { SubagentRow } from "./ThreadFamily";
-import { sameTaskBot } from "../lib/threadFamily";
 import { Pill, Spinner } from "./ui";
-import { answerQuestion, answerSecret, assetUrl, dismissQuestion, openDialog, respondRequest, saveSettings, selectThread, toast, useApp } from "../store";
-import { timeAgo } from "../lib/projects";
-import { botMainThreadKey } from "../lib/botThreads";
-import { threadTarget } from "../lib/t3";
-import { clockTime, dayLabel, fullDay, fullTime } from "../lib/messageTime";
-import { assetKey, assetSource } from "../lib/assetCopies";
+import { answerQuestion, answerSecret, assetUrl, dismissQuestion, openDialog, respondRequest, saveSettings, toast, useApp } from "../store";
 import type { Entry } from "../lib/transcript";
-import type { Bot } from "../lib/types";
-import { approvalDecision, approvalOptions, customQuestionAnswer, questionAnswers, requestQuestions, requestStatus, secretInputs, secretLink, secretStatus, type ApprovalDecision, type SecretInput, type QuestionAnswers } from "../lib/runtimeRequests";
+import { approvalDecision, approvalOptions, asksForTakeover, canSubmitSecret, customQuestionAnswer, questionAnswers, requestQuestions, requestStatus, secretInputs, secretLink, secretStatus, secretValuesToSubmit, type ApprovalDecision, type SecretInput, type Question, type QuestionAnswers } from "../lib/runtimeRequests";
 import { finishQuestionDraft, questionDraft } from "../lib/questionDrafts";
 import { canFollowUpExpired, expiredQuestionMessage } from "../lib/questionFollowUp";
 import { messageCommand, useWorkCommand } from "../lib/runtimeApi";
@@ -23,8 +16,9 @@ import "./RequestCards.css";
 import "./AutomatedCard.css";
 import "./PageCard.css";
 import { ResourceComposer } from "./WorkspaceResource";
-import { HtmlRenderFrame } from "./HtmlRenderFrame";
+import { optionalView } from "./optionalView";
 import { LazyHtmlRenderDialog } from "./LazyHtmlRenderDialog";
+import { hostPathKey } from "../lib/workspaceLinks";
 import {
   approvalReceiptFromItem,
   questionReceiptFromItem,
@@ -34,81 +28,17 @@ import {
   secretReceiptFromItem,
   type ApprovalRulePayload,
 } from "./RequestReceipt";
-import { useFormat, useT, type MessageKey } from "../i18n";
+import { CardHeader, CardShell, DateSep, ErrorLine, EventLine, FileCard, MessageTime, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
+import { useT } from "../i18n";
 
-export function DateSep({ at }: { at: string }) {
-  const date = new Date(at);
-  if (Number.isNaN(date.getTime())) return null;
-  return <div className="py-3 text-center text-[12px] text-muted"><time dateTime={at} title={fullDay(date)}>{dayLabel(date)}</time></div>;
-}
-
-/** A bubble's time of day. Hover shows the full date; a tap toggles it, for touch screens. */
-export function MessageTime({ at, align = "start", className }: { at: string; align?: "start" | "end"; className?: string }) {
-  const [full, setFull] = useState(false);
-  const date = new Date(at);
-  if (Number.isNaN(date.getTime())) return null;
-  const long = fullTime(date);
-  return <button type="button" aria-label={long} aria-pressed={full} title={long} onClick={() => setFull((value) => !value)} className={clsx("max-w-full cursor-pointer select-none rounded-sm text-[11px] leading-4 text-muted pointer-coarse:min-h-6 tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", align === "end" ? "text-end" : "text-start", className)}>
-    <time dateTime={at}>{full ? long : clockTime(date)}</time>
-  </button>;
-}
-
-const EVENT_ICON = {
-  routine: <Clock size={13} />,
-  memory: <Sparkles size={13} />,
-  rename: <Pencil size={12} />,
-  send: <Send size={12} />,
-  task: <Sparkles size={13} />,
-  stop: <Square size={11} />,
-  file: <FileText size={13} />,
-  vault: <KeyRound size={12} />,
-};
-
-export function EventLine({ entry }: { entry: Extract<Entry, { kind: "event" }> }) {
-  return (
-    <div className="fade-up flex items-center justify-center gap-1.5 py-2 text-[13px] text-muted">
-      <span>{entry.text}</span>
-      {entry.bot ? <Avatar shape={entry.bot.shape} color={entry.bot.color} picture={entry.bot.avatarImage} petdex={entry.bot.avatarPetdex} size={14} /> : entry.icon && entry.icon !== "send" && <span className="opacity-80">{EVENT_ICON[entry.icon]}</span>}
-      {entry.strong && <span className="text-fg">{entry.strong}</span>}
-    </div>
-  );
-}
-
-const ROUTINE_STATE_KEY = {
-  finished: "bots.routines.statusCompleted",
-  passed: "bots.routines.statusPassed",
-  failed: "bots.routines.statusFailed",
-  waiting: "bots.routines.statusNeedsAttention",
-  running: "bots.routines.statusRunning",
-  stopped: "bots.routines.statusStopped",
-  unavailable: "bots.routines.statusUnavailable",
-} as const satisfies Record<string, MessageKey>;
-
-/** A routine's report, derived from T3's run; it is not a model turn and never wakes the Bot. */
-export function RoutineReportLine({ entry, bot }: { entry: Extract<Entry, { kind: "routine-report" }>; bot: Bot }) {
-  const t = useT();
-  const format = useFormat();
-  const state = t(ROUTINE_STATE_KEY[entry.state]);
-  return (
-    <div role="group" aria-label={t("cards.routine.reportAria", { bot: bot.name, title: entry.title, state })} className="fade-up flex flex-wrap items-center justify-start gap-x-2 gap-y-1 py-2 text-left text-[13px] text-muted sm:justify-center sm:text-center">
-      <Clock size={13} className="shrink-0 opacity-80" aria-hidden="true" />
-      <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={14} />
-      <span className="sr-only">{bot.name}</span>
-      <span className="break-words text-fg">{entry.title}</span>
-      <span className={clsx("shrink-0", entry.state === "failed" ? "text-danger" : entry.state === "waiting" ? "text-attention" : entry.state === "running" || entry.state === "passed" ? "text-muted" : "text-fg")}>{state}</span>
-      <span className={clsx("line-clamp-2 min-w-0 flex-1 sm:line-clamp-1 sm:flex-none", entry.state === "failed" ? "text-danger" : entry.state === "passed" ? "text-muted" : "text-fg")}>{entry.summary}</span>
-      <time dateTime={entry.at} className="shrink-0 text-[12px]">{timeAgo(entry.at, Date.now(), t, format)}</time>
-      {entry.threadId && <button type="button" aria-label={t("cards.routine.openConversationAria", { title: entry.title })} className="inline-flex min-h-6 min-w-6 shrink-0 items-center px-1 underline underline-offset-2 hover:text-fg max-sm:min-h-11" onClick={() => selectThread(bot, entry.threadId!)}>{t("common.open")}</button>}
-    </div>
-  );
-}
+export { CardHeader, CardShell, DateSep, ErrorLine, EventLine, FileCard, MessageTime, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread };
 
 export function AutomatedCard({ entry }: { entry: Extract<Entry, { kind: "automated" }> }) {
   const t = useT();
   const { message, fromBot } = entry;
   return <div className="automated-card fade-up">
     <div className="automated-head">
-      {fromBot ? <Avatar shape={fromBot.shape} color={fromBot.color} picture={fromBot.avatarImage} petdex={fromBot.avatarPetdex} size={20} /> : <Clock size={15} aria-hidden="true" />}
+      {fromBot ? <Avatar shape={fromBot.shape} color={fromBot.color} picture={fromBot.avatarImage} petdex={fromBot.avatarPetdex} animation={fromBot.avatarAnimation} size={20} /> : <Clock size={15} aria-hidden="true" />}
       <span className="automated-title">{message.summary}</span>
       <span className="automated-from">{t("cards.automated.from", { from: message.from })}</span>
     </div>
@@ -127,19 +57,9 @@ export function AutomatedCard({ entry }: { entry: Extract<Entry, { kind: "automa
   </div>;
 }
 
-export function CardShell({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={clsx("fade-up my-1.5 w-full max-w-[560px] rounded-[18px] bg-card p-1.5", className)}>{children}</div>;
-}
-
-export function CardHeader({ icon, title, status }: { icon: React.ReactNode; title: string; status?: React.ReactNode }) {
-  return (
-    <div className="flex h-8 items-center gap-2 px-2.5 text-[13px]">
-      <span className="text-muted">{icon}</span>
-      <span className="font-medium">{title}</span>
-      <span className="ml-auto text-[12.5px] text-muted">{status}</span>
-    </div>
-  );
-}
+// Interactive HTML render frames load only when a conversation contains a Page card.
+const loadHtmlRenderFrame = () => import("./HtmlRenderFrame");
+const HtmlRenderFrame = optionalView(() => loadHtmlRenderFrame().then((module) => module.HtmlRenderFrame));
 
 // A fulfilled RPC acknowledges submission. Only server snapshots resolve cards.
 // The ref also guards multiple events before React commits disabled controls.
@@ -169,7 +89,7 @@ export function useRequestResponse(pending: boolean) {
 export function ResponseFeedback({ pending, state }: { pending: boolean; state: ResponseState }) {
   const t = useT();
   if (!pending || state === "idle") return null;
-  return <div role={state === "error" ? "alert" : "status"} className={clsx("px-2.5 pt-2 pb-1 text-[12.5px]", state === "error" ? "text-danger" : "text-muted")}>
+  return <div role={state === "error" ? "alert" : "status"} className={clsx("px-2.5 pt-2 pb-1 text-[12.5px]", state === "error" ? "text-danger-text" : "text-muted")}>
     {state === "error" ? t("cards.response.error") : state === "submitting" ? t("cards.response.sending") : t("cards.response.sentWaiting")}
   </div>;
 }
@@ -229,7 +149,7 @@ function ApprovalRequestCard({ entry, threadId }: ApprovalProps) {
     toast(payload.policy === "allow" ? t("cards.approval.savedAlwaysRule") : t("cards.approval.savedNeverRule"));
   };
   const body = (
-    <div className="rounded-[13px] bg-card-inner px-3.5 py-3">
+    <div className="wrap-anywhere">
       <div className="text-[14px]">{item.title || kindLabel[item.requestKind] || t("cards.approval.fallbackTitle")}</div>
       {item.reason && <div className="mt-1 text-[13px] text-muted">{item.reason}</div>}
       {item.prompt && <pre className="mt-2.5 max-h-48 overflow-auto rounded-lg bg-active px-3 py-2 font-mono text-[12px] whitespace-pre-wrap" style={item.requestKind === "command" && item.nativeItemRef?.driver === "antigravity" ? { overflowWrap: "anywhere" } : undefined}>{item.prompt}</pre>}
@@ -247,13 +167,13 @@ function ApprovalRequestCard({ entry, threadId }: ApprovalProps) {
     );
   }
   return (
-    <CardShell>
-      <RequestSeal kind="approval" status={statusLabel} className="mb-1" />
-      <CardHeader icon={<ShieldAlert size={14} />} title={t("cards.approval.header")} />
+    <CardShell className="request-card">
+      <RequestSeal kind="approval" status={statusLabel} className="is-waiting" />
+      <h3 className="request-title"><ShieldAlert size={15} aria-hidden="true" />{t("cards.approval.header")}</h3>
       {body}
-      <div className="flex flex-wrap items-start gap-2 px-1.5 pt-2 pb-1" data-approval-actions="">
-        {options.map((option, index) => <div key={option.decision} className={clsx("min-w-0", option.decision === "decline" && "ml-auto")}>
-          <Pill onClick={() => act(option.decision)} disabled={response.disabled} variant={index === 0 ? "primary" : option.decision === "decline" || option.decision === "cancel" ? "ghost" : "soft"}>
+      <div className="mt-3 flex flex-wrap items-start gap-2" data-approval-actions="">
+        {options.map((option, index) => <div key={option.decision} className="min-w-0">
+          <Pill onClick={() => act(option.decision)} disabled={response.disabled} variant={index === 0 && option.decision !== "decline" && option.decision !== "cancel" ? "primary" : "soft"}>
             {option.label}
           </Pill>
           {option.warning && <div className="mt-1 max-w-48 text-[12px] text-muted">{option.warning}</div>}
@@ -284,6 +204,11 @@ export function QuestionCard({ readOnly, ...props }: QuestionProps & { readOnly?
     : <QuestionRequestCard key={key} {...props} />;
 }
 
+function fitsQuestionRow(question: Question) {
+  return question.options.length <= 3 && question.options.every(option =>
+    option.label.length <= 24 && !(question.multiSelect && option.description));
+}
+
 function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
   const t = useT();
   const { item } = entry;
@@ -306,7 +231,7 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
   const last = activeStep === questions.length - 1;
   const selection = answers[q.id];
   const picked = Array.isArray(selection) ? selection : typeof selection === "string" ? [selection] : [];
-  const row = q.options.length <= 3 && q.options.every((option) => option.label.length <= 24);
+  const row = fitsQuestionRow(q);
   const notes = q.options.map((option) => option.description).filter(Boolean).join(" · ");
   // After a failed send only Retry stays: useWorkCommand would resend the first answer.
   const locked = followUp.disabled || followUp.state === "error";
@@ -332,11 +257,11 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
     else setStep(activeStep + 1);
   };
   return (
-    <section className="question-card question-card-expired fade-up" aria-label={t("cards.question.expiredLabel")} data-question-status="expired">
+    <section className="request-card question-card question-card-expired fade-up" aria-label={t("cards.question.expiredLabel")} data-question-status="expired">
+      <RequestSeal kind="question" status={t("cards.status.expired")} />
       <div className="question-card-header">
         <h3 className="question-card-title">{q.question}</h3>
       </div>
-      <p className="question-terminal-status">{t("cards.status.expired")}</p>
       <p id={noteId} className="question-expired-note">{t("cards.question.expiredNote")}</p>
       {q.multiSelect && <p className="question-hint">{t("cards.question.multiSelectHint")}</p>}
       <div className="question-options" data-layout={row ? "row" : "stack"} data-checklist={q.multiSelect || undefined}>
@@ -344,7 +269,7 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
           const value = option.value ?? option.label;
           const chosen = picked.includes(value);
           return <button type="button" key={value} disabled={locked} aria-pressed={chosen} aria-describedby={noteId} onClick={() => choose(value)} className="question-option">
-            <span className="question-option-badge">{q.multiSelect ? chosen && <Check size={14} strokeWidth={3} aria-hidden="true" /> : String.fromCharCode(65 + index)}</span>
+            <span aria-hidden="true" className="question-option-badge">{q.multiSelect ? chosen && <Check size={14} strokeWidth={3} aria-hidden="true" /> : String.fromCharCode(65 + index)}</span>
             <span className="question-option-copy"><span className="question-option-label">{option.label}</span>{!row && option.description && <span className="question-option-description">{option.description}</span>}</span>
           </button>;
         })}
@@ -357,7 +282,7 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
           {q.multiSelect && <Pill className="question-navigation" aria-describedby={noteId} disabled={locked || !picked.length} onClick={confirmStep}>{last ? t("cards.question.sendAnswer") : t("common.next")}</Pill>}
         </div>
       </div>}
-      {followUp.state !== "idle" && <p role={followUp.state === "error" ? "alert" : "status"} className={clsx("question-followup-status", followUp.state === "error" && "text-danger")}>
+      {followUp.state !== "idle" && <p role={followUp.state === "error" ? "alert" : "status"} className={clsx("question-followup-status", followUp.state === "error" && "text-danger-text")}>
         {followUp.state === "error"
           ? <>{t("cards.question.sendAnswerError")} <button type="button" className="underline" onClick={followUp.retry}>{t("common.retry")}</button></>
           : followUp.state === "sending" ? t("cards.question.sendingAnswer") : t("cards.question.sentAsNewMessage")}
@@ -366,29 +291,44 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
   );
 }
 
+const IDLE_DRAFT_SUBSCRIBE = () => () => {};
+const IDLE_DRAFT_SNAPSHOT = { step: 0, answers: {} as QuestionAnswers, custom: "", showCustom: false, response: "idle" as const };
+const getIdleDraftSnapshot = () => IDLE_DRAFT_SNAPSHOT;
+
 function QuestionRequestCard({ entry, threadId }: QuestionProps) {
   const t = useT();
   const { item, request } = entry;
   const questions = requestQuestions(item.questions);
-  const draft = useMemo(() => questionDraft({ threadId, itemId: item.id, requestId: typeof item.requestId === "string" ? item.requestId : item.id }, questions), [threadId, item.id, item.requestId]);
-  const { step, answers, custom, showCustom, response: responseState } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
-  const [reviewStep, setReviewStep] = useState(0);
-  const editor = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   // Dismiss resolves the runtime request, while cancelling the question item.
   const status = item.status === "cancelled" && request?.status === "resolved" ? "cancelled" : requestStatus(item, request);
   const pending = status === "pending";
   const resolved = status === "resolved";
-  const response = { state: responseState, disabled: !pending || !draft.editable, send: draft.send };
-  useEffect(() => { if (!pending) finishQuestionDraft(draft); }, [pending, draft]);
+  const draft = useMemo(
+    () => (pending ? questionDraft({ threadId, itemId: item.id, requestId: typeof item.requestId === "string" ? item.requestId : item.id }, questions) : null),
+    [threadId, item.id, item.requestId, pending],
+  );
+  const { step, answers, custom, showCustom, response: responseState } = useSyncExternalStore(
+    draft ? draft.subscribe : IDLE_DRAFT_SUBSCRIBE,
+    draft ? draft.getSnapshot : getIdleDraftSnapshot,
+    draft ? draft.getSnapshot : getIdleDraftSnapshot,
+  );
+  const [reviewStep, setReviewStep] = useState(0);
+  const editor = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const activeDraft = useRef(draft);
+  useEffect(() => {
+    if (activeDraft.current && activeDraft.current !== draft) finishQuestionDraft(activeDraft.current);
+    activeDraft.current = draft;
+  }, [draft]);
+  const response = { state: responseState, disabled: !pending || !draft?.editable, send: draft ? draft.send : async () => false };
   const answered = questionAnswers(item, request);
   const activeStep = Math.min(pending ? step : resolved ? reviewStep : 0, questions.length - 1);
   const q = questions[activeStep];
   const bot = useApp((s) => Object.values(s.bots).find((b) => b.mainThreadId === threadId));
   if (!q) return null;
-  const takeOver = pending && bot && /take over|sign in|log ?in|2fa|captcha|verify/i.test(`${q.header ?? ""} ${q.question}`);
-  const canEdit = () => pending && !response.disabled && draft.editable && step === draft.getSnapshot().step;
+  const takeOver = pending && bot && asksForTakeover(q);
+  const canEdit = () => pending && !!draft && !response.disabled && draft.editable && step === draft.getSnapshot().step;
   const submit = (next: QuestionAnswers) => {
-    if (!canEdit()) return;
+    if (!canEdit() || !draft) return;
     if (step < questions.length - 1) {
       draft.advance({ fromStep: step, answers: next, question: q, nextQuestion: questions[step + 1] });
       return;
@@ -397,7 +337,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
     void response.send(() => answerQuestion(threadId, request?.id ?? item.requestId, next));
   };
   const choose = (value: string) => {
-    if (!canEdit()) return;
+    if (!canEdit() || !draft) return;
     const current = draft.getSnapshot().answers;
     const answer = current[q.id];
     const selected = Array.isArray(answer) ? answer : [];
@@ -411,11 +351,13 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
   const selection = pending ? answers[q.id] : resolved ? answered[q.id] : undefined;
   const checklist = pending && q.multiSelect === true;
   const chosen = (value: string) => Array.isArray(selection) ? selection.includes(value) : !checklist && selection === value;
-  const values = resolved ? Array.isArray(selection) ? selection : typeof selection === "string" ? [selection] : [] : [];
+  const values = resolved || (responseState === "submitted" && !showCustom)
+    ? Array.isArray(selection) ? selection : typeof selection === "string" ? [selection] : []
+    : [];
   const customValues = values.filter((value) => !q.options.some((option) => (option.value ?? option.label) === value));
   const customAnswer = showCustom ? customQuestionAnswer(q, custom) : null;
   const currentAnswer = customAnswer ?? (Array.isArray(selection) ? selection.length ? selection : null : typeof selection === "string" && selection.length ? selection : null);
-  const submitCurrent = () => { if (currentAnswer !== null) submit({ ...draft.getSnapshot().answers, [q.id]: currentAnswer }); };
+  const submitCurrent = () => { if (draft && currentAnswer !== null) submit({ ...draft.getSnapshot().answers, [q.id]: currentAnswer }); };
   const statusLabel = resolved
     ? t("cards.status.answered")
     : status === "expired"
@@ -429,31 +371,31 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
   const customField = {
     ref: (element: HTMLInputElement | HTMLTextAreaElement | null) => { editor.current = element; },
     disabled: response.disabled, value: custom,
-    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => draft.setCustom({ custom: event.target.value, question: q }),
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => draft?.setCustom({ custom: event.target.value, question: q }),
     placeholder: customPlaceholder, "aria-label": customPlaceholder, className: "question-custom-editor",
   };
   const revealCustom = () => {
-    if (!canEdit()) return;
+    if (!canEdit() || !draft) return;
     // Keep reveal and focus in this explicit tap, so mobile keyboards may open.
     flushSync(() => draft.showCustom());
     editor.current?.focus({ preventScroll: true });
   };
+  const dismissible = pending && !!request && (request.responseCapability?.type === "message" || (item.responseMode === "message" && !request.responseCapability));
   const multiple = questions.length > 1;
   const showFooter = (multiple && (pending || resolved)) || (pending && q.multiSelect === true);
   const last = activeStep === questions.length - 1;
-  const row = q.options.length <= 3 && q.options.every((option) => option.label.length <= 24);
+  const row = fitsQuestionRow(q);
   const notes = q.options.map((option) => option.description).filter(Boolean).join(" · ");
   const picked = checklist && Array.isArray(selection) ? selection.map((value) => q.options.find((option) => (option.value ?? option.label) === value)?.label ?? value) : [];
 
   const card = (
-    <section className={clsx("question-card fade-up", resolved && "question-card-answered")} aria-label={resolved ? t("cards.question.answeredLabel") : t("cards.question.label")} data-question-status={status}>
-      {pending && <RequestSeal kind="question" status={statusLabel} className="mb-2" />}
+    <section className={clsx("question-card fade-up", resolved ? "question-card-answered" : "request-card")} aria-label={resolved ? t("cards.question.answeredLabel") : t("cards.question.label")} data-question-status={status}>
+      {!resolved && <RequestSeal kind="question" status={statusLabel} className={pending ? "is-waiting" : undefined} />}
       <div className="question-card-header">
         <h3 className="question-card-title">{q.question}</h3>
-        {pending && request?.responseCapability?.type === "message" && <button type="button" disabled={response.disabled} onClick={() => response.send(() => dismissQuestion(threadId, request.id), true)} className="question-dismiss" aria-label={t("common.dismiss")}><X size={18} /></button>}
+        {dismissible && <button type="button" disabled={response.disabled} onClick={() => response.send(() => dismissQuestion(threadId, request.id), { discard: true })} className="question-dismiss" aria-label={t("common.dismiss")}><X size={18} /></button>}
       </div>
       {resolved && <span className="sr-only">{t("cards.status.answered")}</span>}
-      {!pending && !resolved && <p className="question-terminal-status">{statusLabel}</p>}
       {pending && q.multiSelect && <p className="question-hint">{t("cards.question.multiSelectHint")}</p>}
       {takeOver && <div className="pb-2"><Pill onClick={() => openDialog({ kind: "computer", slug: bot.slug })} className="w-full"><Monitor size={14} /> {t("cards.question.takeOver")}</Pill></div>}
       {resolved && <div className="question-answer-summary"><span>{t("cards.question.yourAnswer")}</span><p>{values.map(value => q.options.find(option => (option.value ?? option.label) === value)?.label ?? value).join(", ")}</p></div>}
@@ -463,7 +405,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
           const value = option.value ?? option.label;
           if (resolved && !chosen(value)) return null;
           return <button type="button" key={value} disabled={response.disabled} aria-pressed={chosen(value)} onClick={() => choose(value)} className="question-option">
-            <span className="question-option-badge">{checklist ? chosen(value) && <Check size={14} strokeWidth={3} aria-hidden="true" /> : String.fromCharCode(65 + index)}</span>
+            <span aria-hidden="true" className="question-option-badge">{checklist ? chosen(value) && <Check size={14} strokeWidth={3} aria-hidden="true" /> : String.fromCharCode(65 + index)}</span>
             <span className="question-option-copy"><span className="question-option-label">{option.label}</span>{!row && option.description && !resolved && <span className="question-option-description">{option.description}</span>}</span>
           </button>;
         })}
@@ -480,7 +422,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
       {showFooter && <div className="question-card-footer">
         {multiple && <div role="status" className="question-progress" aria-label={t("cards.question.stepAria", { current: activeStep + 1, total: questions.length })}><span className="question-step-label">{t("cards.question.stepProgress", { current: activeStep + 1, total: questions.length })}</span>{questions.map((question, index) => <span key={question.id} aria-hidden="true" className="question-progress-dot" data-active={index === activeStep} />)}</div>}
         <div className="question-navigation-actions">
-          {pending && activeStep > 0 && <Pill variant="soft" className="question-navigation" disabled={response.disabled} onClick={() => draft.back({ question: q, previousQuestion: questions[step - 1] })}>{t("common.back")}</Pill>}
+          {pending && activeStep > 0 && <Pill variant="soft" className="question-navigation" disabled={response.disabled} onClick={() => draft?.back({ question: q, previousQuestion: questions[step - 1] })}>{t("common.back")}</Pill>}
           {pending && <Pill className="question-navigation" disabled={response.disabled || currentAnswer === null} onClick={submitCurrent}>{last ? t("common.done") : t("common.next")}</Pill>}
           {resolved && <>
             <Pill variant="soft" className="question-navigation" disabled={activeStep === 0} onClick={() => setReviewStep(activeStep - 1)}>{t("common.back")}</Pill>
@@ -494,7 +436,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
 
   if (resolved) {
     return (
-      <RequestReceipt kind="question" receipt={questionReceiptFromItem(item, request)} statusLabel={statusLabel} ariaLabel={t("cards.question.answeredLabel")}>
+      <RequestReceipt kind="question" fullAnswer={!multiple && typeof selection === "string" ? customValues[0] : undefined} receipt={questionReceiptFromItem(item, request)} statusLabel={statusLabel} ariaLabel={t("cards.question.answeredLabel")}>
         {card}
       </RequestReceipt>
     );
@@ -545,10 +487,10 @@ function SecretRequestCard({ entry, threadId }: SecretProps) {
   const save = (answer: string | Record<string, string> | null) => response.send(() => answerSecret(threadId, item.id, answer), clearPrivateInput);
   const submit = () => {
     if (!multiple) { const secret = privateInputs.current.get("")?.value; if (secret) void save(secret); return; }
-    const values = Object.fromEntries(inputs.map((input) => [input.key, privateInputs.current.get(input.key)?.value.trim() ?? ""]));
-    if (Object.values(values).every(Boolean)) void save(values);
+    const values = secretValuesToSubmit(inputs, (key) => privateInputs.current.get(key)?.value);
+    if (values) void save(values);
   };
-  const canSave = inputs.every((input) => filled.has(input.key));
+  const canSave = canSubmitSecret(inputs, filled);
   const toggle = (set: ReadonlySet<string>, key: string, on: boolean) => { const next = new Set(set); if (on) next.add(key); else next.delete(key); return next; };
   const link = pending ? secretLink(item) : null;
   const statusLabel = status === "saved"
@@ -562,16 +504,17 @@ function SecretRequestCard({ entry, threadId }: SecretProps) {
           : pending
             ? t("cards.status.waiting")
             : t("cards.status.unavailable");
+  const fieldLabel = (input: SecretInput) => (input.optional ? t("cards.secret.optionalField", { label: input.label }) : input.label);
   const field = (input: SecretInput) => {
     const visible = !input.secret || shown.has(input.key);
     return (
-      <div key={input.key} className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="secret-field flex min-w-0 items-center gap-2">
         {input.secret && <Lock size={14} className="shrink-0 text-muted" />}
         <input ref={attachPrivateInput(input.key)} type={visible ? "text" : "password"} autoComplete="off" spellCheck={false} disabled={response.disabled}
           onChange={(e) => { const has = multiple ? e.target.value.trim().length > 0 : e.target.value.length > 0; setFilled((set) => toggle(set, input.key, has)); }}
-          placeholder={input.placeholder} aria-label={input.label} className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-faint" />
-        {input.secret && <button type="button" disabled={response.disabled} onClick={() => setShown((set) => toggle(set, input.key, !visible))} aria-label={visible ? t("cards.secret.hideField", { label: input.label }) : t("cards.secret.showField", { label: input.label })} className="-m-1.5 shrink-0 p-1.5 text-muted hover:text-fg disabled:opacity-40">
-          {visible ? <EyeOff size={14} /> : <Eye size={14} />}
+          placeholder={input.placeholder} aria-label={fieldLabel(input)} className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-muted" />
+        {input.secret && <button type="button" disabled={response.disabled} onClick={() => setShown((set) => toggle(set, input.key, !visible))} aria-label={visible ? t("cards.secret.hideField", { label: input.label }) : t("cards.secret.showField", { label: input.label })} className="secret-visibility grid shrink-0 place-items-center rounded-full text-fg hover:bg-hover disabled:opacity-50">
+          {visible ? <EyeOff size={16} /> : <Eye size={16} />}
         </button>}
       </div>
     );
@@ -581,23 +524,23 @@ function SecretRequestCard({ entry, threadId }: SecretProps) {
     const summary = status === "saved" ? t("cards.secret.savedSummary", { label: item.label || t("cards.secret.fallbackTitle") }) : undefined;
     return (
       <RequestReceipt kind="secret" receipt={receipt} summary={summary} statusLabel={statusLabel}>
-        <div className="rounded-[13px] bg-card-inner px-3 py-2.5">
+        <div className="wrap-anywhere">
           {item.reason && <div className="mb-2 text-[13px] text-muted">{item.reason}</div>}
           <div className="flex items-center gap-2 text-[13px] text-muted">
             {status === "saved" ? <><Check size={14} /> {t("cards.secret.savedPrivate")}</> : t("cards.secret.notShared")}
           </div>
         </div>
-        <div className="px-2.5 pt-1.5 pb-0.5 text-[11.5px] text-faint">
+        <div className="mt-2 text-[12px] text-muted">
           {t("cards.secret.storedNote")}
         </div>
       </RequestReceipt>
     );
   }
   return (
-    <CardShell>
-      <RequestSeal kind="secret" status={statusLabel} className="mb-1" />
-      <CardHeader icon={<KeyRound size={14} />} title={item.label || t("cards.secret.fallbackTitle")} />
-      <div className="rounded-[13px] bg-card-inner px-3 py-2.5">
+    <CardShell className="request-card">
+      <RequestSeal kind="secret" status={statusLabel} className="is-waiting" />
+      <h3 className="request-title"><KeyRound size={15} aria-hidden="true" />{item.label || t("cards.secret.fallbackTitle")}</h3>
+      <div className="wrap-anywhere">
         {item.reason && <div className="mb-2 text-[13px] text-muted">{item.reason}</div>}
         {link && (
           <div className="mb-2.5 flex min-w-0 flex-col items-start gap-1">
@@ -605,106 +548,28 @@ function SecretRequestCard({ entry, threadId }: SecretProps) {
               <span className="truncate">{t("cards.secret.openHost", { host: link.host })}</span><ExternalLink size={13} className="shrink-0" />
             </a>
             {/* A link found in the reason is already shown there. */}
-            {typeof item.url === "string" && <div className="font-mono text-[11.5px] break-all text-faint">{link.href}</div>}
+            {typeof item.url === "string" && <div className="font-mono text-[12px] break-all text-muted">{link.href}</div>}
           </div>
         )}
-        <form onSubmit={(e) => { e.preventDefault(); submit(); }} className={multiple ? "flex flex-col gap-2" : "flex items-center gap-2"}>
+        <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="flex flex-col gap-2">
           {multiple ? inputs.map((input) => (
             <div key={input.key} className="flex min-w-0 flex-col gap-1">
-              <span aria-hidden="true" className="text-[12.5px] text-muted">{input.label}</span>
-              <div className="flex min-w-0 items-center gap-2 rounded-[10px] bg-card px-2.5 py-1.5">{field(input)}</div>
+              <span aria-hidden="true" className="text-[12.5px] text-muted">{fieldLabel(input)}</span>
+              {field(input)}
             </div>
           )) : field(inputs[0])}
-          <Pill type="submit" className={multiple ? "self-end" : undefined} disabled={!canSave || response.disabled}>{t("cards.secret.saveSecurely")}</Pill>
+          <div className="mt-1 flex flex-wrap gap-2">
+            <Pill type="submit" disabled={!canSave || response.disabled}>{t("cards.secret.saveSecurely")}</Pill>
+            <Pill type="button" variant="soft" disabled={response.disabled} onClick={() => save(null)}>{t("cards.secret.decline")}</Pill>
+          </div>
         </form>
       </div>
-      <div className="px-2.5 pt-1.5 pb-0.5 text-[11.5px] text-faint">
+      <div className="mt-2 text-[12px] text-muted">
         {t("cards.secret.storedNote")}
-        <button disabled={response.disabled} onClick={() => save(null)} className="ml-2 underline hover:text-fg disabled:opacity-40">{t("cards.secret.decline")}</button>
       </div>
       <ResponseFeedback pending={pending} state={response.state} />
     </CardShell>
   );
-}
-
-// ---------- subagent ----------
-export const SubagentCard = memo(function SubagentCard({ entry, bot, threadId }: { entry: Extract<Entry, { kind: "subagent" }>; bot: Bot; threadId: string }) {
-  return <div className="subagent-card fade-up w-full max-w-[560px]"><SubagentRow bot={bot} parentThreadId={threadId} item={entry.item} /></div>;
-}, (previous, next) => previous.entry.item === next.entry.item && previous.threadId === next.threadId && sameTaskBot(previous.bot, next.bot));
-
-// ---------- file ----------
-export function FileCard({ entry, bot, onOpen }: { entry: Extract<Entry, { kind: "file" }>; bot: Bot; onOpen: (path: string) => void }) {
-  const t = useT();
-  const name = entry.path.split("/").pop() ?? entry.path;
-  return (
-    <button onClick={() => onOpen(entry.path)} className="fade-up my-1 flex w-full max-w-[360px] items-center gap-3 rounded-2xl bg-card px-3 py-2.5 text-left hover:bg-active">
-      <span className="grid size-9 place-items-center rounded-xl bg-card-inner text-muted">
-        <FileText size={16} />
-      </span>
-      <span className="min-w-0">
-        <span className="block truncate text-[14px]">{name}</span>
-        <span className="block truncate text-[12px] text-muted">{t("chat.library.botLibrary", { bot: bot.name })}</span>
-      </span>
-    </button>
-  );
-}
-
-// ---------- tool screenshot ----------
-export function ToolImage({ entry, threadId, botName }: { entry: Extract<Entry, { kind: "image" }>; threadId: string; botName: string }) {
-  const t = useT();
-  // Only the active conversation can open its live browser. A saved screenshot still opens the original.
-  const liveBot = useApp(s => {
-    const bot = s.selected && s.bots[s.selected];
-    if (!bot || s.settings?.desktop || s.threadData[threadId]?.stale) return null;
-    return (s.selectedThreadId ?? botMainThreadKey(bot)) === threadId ? bot.slug : null;
-  });
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    assetSource(
-      () => assetUrl({ _tag: "tool-output-image", threadId, itemId: entry.item.id, index: entry.index }),
-      assetKey({ _tag: "tool-output-image", threadId, itemId: entry.item.id, index: entry.index }),
-      { owner: `view:${threadId}` },
-    ).then(setUrl).catch(() => setUrl(null));
-  }, [threadId, entry.item.id, entry.index]);
-  if (!url) return null;
-  // Signed on every open: the URL behind the thumbnail may have expired, or be this device's copy.
-  const openOriginal = () => {
-    const tab = window.open("", "_blank");
-    assetUrl({ _tag: "tool-output-image", threadId, itemId: entry.item.id, index: entry.index })
-      .then((signed) => { if (!signed.startsWith("/t3/")) throw new Error("Invalid asset response"); if (tab) { tab.opener = null; tab.location.href = signed; } })
-      .catch(() => tab?.close());
-  };
-  return (
-    <CardShell className="max-w-[420px]">
-      <CardHeader icon={<Monitor size={14} />} title={t("bots.tabs.computer")} status={liveBot ? (
-        <button type="button" className="min-h-8 font-medium text-accent hover:underline"
-          onClick={() => openDialog({ kind: "computer", slug: liveBot })}>{t("chat.openComputer")}</button>
-      ) : t("common.done")} />
-      {/* The picture may be this device's copy; the original opens from a URL signed now. */}
-      <button type="button" aria-label={t("chat.screen.openAria", { bot: botName })} className="block w-full cursor-pointer overflow-hidden rounded-[13px] bg-card-inner p-0" onClick={openOriginal} onAuxClick={(event) => { if (event.button === 1) openOriginal(); }}>
-        <img src={url} alt={t("chat.screen.alt", { bot: botName })} className="w-full" />
-      </button>
-    </CardShell>
-  );
-}
-
-export function ErrorLine({ message, detail, link }: { message: string; detail?: string; link?: { href: string; label: string } }) {
-  return <div className="fade-up my-1 max-w-[560px] rounded-2xl border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-[13px] text-danger [overflow-wrap:anywhere]">
-    {message}
-    {detail && <div className="mt-1 text-[12.5px] text-muted">{detail}</div>}
-    {link && <a href={link.href} target="_blank" rel="noopener noreferrer" className="mt-1.5 inline-flex items-center gap-1 text-[12.5px] font-medium text-fg underline">{link.label}<ExternalLink size={12} /></a>}
-  </div>;
-}
-
-export function useBotsByThread(threadId?: string | null) {
-  const bots = useApp((s) => s.bots);
-  const historical = useApp((s) => s.historicalBots);
-  const machine = threadId ? threadTarget(threadId).environmentId ?? "local" : null;
-  return useMemo(() => new Map([...Object.values(historical), ...Object.values(bots)].flatMap((b) => {
-    const key = botMainThreadKey(b);
-    if (!key || (machine && (threadTarget(key).environmentId ?? "local") !== machine)) return [];
-    return [[b.mainThreadId!, b] as const];
-  })), [bots, historical, machine]);
 }
 
 // ---------- page (html_render) ----------
@@ -723,6 +588,7 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
   const t = useT();
   const [load, setLoad] = useState<PageLoad>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
+  const [frameAttempt, setFrameAttempt] = useState(0);
   const [updateError, setUpdateError] = useState(false);
   const [updated, setUpdated] = useState(false);
   const [viewerLoad, setViewerLoad] = useState<{ html: string; url: string } | null>(null);
@@ -734,9 +600,14 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
   const viewport = useVisualViewport(full);
   const opener = useRef<HTMLButtonElement>(null);
   const title = entry.title.trim() || t("chat.page.untitled");
+  const dock = useContext(ArtifactContext);
+  useEffect(() => {
+    if (load.kind === "ready") dock?.update({ id: entry.id, html: load.html, url: load.url });
+  }, [dock, load, entry.id]);
 
   useEffect(() => {
     const controller = new AbortController();
+    void loadHtmlRenderFrame().catch(() => {});
     setUpdateError(false);
     if (!current.current) setLoad({ kind: "loading" });
     const read = async () => {
@@ -775,6 +646,9 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
     <div className="page-card fade-up">
       {load.kind === "ready" ? (
         <HtmlRenderFrame
+          key={frameAttempt}
+          loading={<div className="page-card-placeholder"><span role="status" aria-label={t("chat.page.loadingAria")}><Spinner /></span></div>}
+          failed={<div className="page-card-placeholder"><div role="alert"><p>{t("chat.page.loadError")}</p><button type="button" onClick={() => setFrameAttempt((value) => value + 1)}>{t("common.retry")}</button></div></div>}
           html={load.html}
           title={title}
           cacheKey={entry.attachmentId}
@@ -806,6 +680,10 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
           )}
         </div>
       )}
+      {load.kind === "ready" && <ArtifactAction className="page-card-expand page-card-dock" artifact={{
+        title, resource: { _tag: "attachment", attachmentId: entry.attachmentId }, scopeThreadId: threadId, fileKind: "html",
+        page: { id: entry.id, html: load.html, url: load.url },
+      }} />}
       <span role="status" className="page-card-update">{updated ? t("chat.page.updated") : null}</span>
       {updateError && (
         <div role="alert" className="page-card-update-error">
@@ -828,7 +706,8 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
         footer={onAsk && threadId ? (
           <ResourceComposer
             title={title}
-            draftKey={JSON.stringify([threadId, entry.artifactPath ?? entry.attachmentId])}
+            // Keyed by file, so a revision spelled with other case or slashes keeps an unsent draft.
+            draftKey={JSON.stringify([threadId, entry.artifactPath ? hostPathKey(entry.artifactPath) : entry.attachmentId])}
             onAsk={onAsk}
           />
         ) : undefined}

@@ -33,8 +33,8 @@ export function promptly(sign: () => Promise<string>): Promise<string> {
   const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Signing timed out")), SIGN_PATIENCE_MS); });
   return Promise.race([sign(), late]).finally(() => clearTimeout(timer));
 }
-/** A workspace file can change under the same path; attachments and tool images never do. */
-const immutable = (key: string) => !key.startsWith("workspace:");
+/** A workspace or host file can change under the same path; attachments and tool images never do. */
+const immutable = (key: string) => !key.startsWith("workspace:") && !key.startsWith("media:");
 /** Fetches in flight, so two placements of the same picture share one request. */
 const pending = new Map<string, Promise<string | null>>();
 /** Object URLs are cheap but must be revoked; one per key, and only while its record is fresh and stored. */
@@ -74,6 +74,7 @@ export function assetKey(resource: Record<string, unknown>, scope?: string): str
   }
   if (resource._tag === "tool-output-image" && typeof resource.itemId === "string") return `tool-image:${String(resource.threadId ?? scope ?? "")}:${resource.itemId}:${String(resource.index ?? 0)}`;
   if (resource._tag === "workspace-file" && typeof resource.path === "string") return `workspace:${String(resource.threadId ?? scope ?? "")}:${resource.path}`;
+  if (resource._tag === "media-file" && typeof resource.path === "string") return `media:${String(resource.threadId ?? scope ?? "")}:${resource.path}`;
   return null;
 }
 
@@ -94,10 +95,10 @@ async function keepPicture(key: string, signed: string, owner: string | undefine
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_PATIENCE_MS);
   try {
-    const response = await fetch(signed, { credentials: "same-origin", signal: controller.signal });
+    const response = await fetch(signed, { credentials: "same-origin", redirect: "error", signal: controller.signal });
     const type = (response.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
     // Not keeping it: stop the transfer, the browser loads the signed URL itself.
-    if (!response.ok || !RASTER.test(type) || !response.body || Number(response.headers.get("content-length") ?? "0") > IMAGE_LIMIT) {
+    if (!response.ok || response.redirected || !RASTER.test(type) || !response.body || Number(response.headers.get("content-length") ?? "0") > IMAGE_LIMIT) {
       controller.abort();
       return null;
     }
@@ -148,12 +149,14 @@ export function revokeAssetHandles(ids: string[]) {
 /**
  * The source to draw one picture: a copy this device kept, or the signed URL with the bytes kept on
  * the way through. `owner` is the conversation (`view:<thread>`) or room (`room:<id>`) that shows it,
- * so deleting that takes the picture too. One request in the happy path.
+ * so deleting that takes the picture too. One request in the happy path. `allowed` is asked again after
+ * each wait: once the machine stopped signing, or nobody waits for the picture, its signed URL is neither
+ * fetched nor handed out, and only a kept copy will do.
  */
 export async function assetSource(
   sign: () => Promise<string>,
   key: string | null,
-  { knownBytes, owner }: { knownBytes?: number; owner?: string } = {},
+  { knownBytes, owner, allowed = () => true }: { knownBytes?: number; owner?: string; allowed?: () => boolean } = {},
 ): Promise<string> {
   if (key) {
     const handle = alive(key);
@@ -165,16 +168,19 @@ export async function assetSource(
     }
   }
   const signed = await promptly(sign).catch(() => null);
-  if (signed) {
+  if (signed && allowed()) {
     // Only over http(s): a blob or data URL has no bytes worth fetching again.
     if (!key || !/^(https?:)?\//.test(signed)) return signed;
     // A picture too big to keep must not be downloaded here and then again by the caller.
     if (knownBytes !== undefined && knownBytes > IMAGE_LIMIT) return signed;
-    const shared = pending.get(key);
-    if (shared) return (await shared) ?? signed;
-    const work = keepPicture(key, signed, owner).finally(() => pending.delete(key));
-    pending.set(key, work);
-    return (await work) ?? signed;
+    let work = pending.get(key);
+    if (!work) {
+      work = keepPicture(key, signed, owner).finally(() => pending.delete(key));
+      pending.set(key, work);
+    }
+    const kept = await work;
+    if (kept) return kept;
+    if (allowed()) return signed;
   }
   const copy = key ? await localAssetUrl(key) : null;
   if (copy) return copy;

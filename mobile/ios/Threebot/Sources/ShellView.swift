@@ -18,7 +18,8 @@ struct ShellView: View {
             WebViewHost(webView: web.webView)
                 .ignoresSafeArea()
             if let failure = web.failure {
-                FailureView(origin: web.origin, message: failure, retry: web.retry, changeServer: model.changeServer)
+                FailureView(origin: web.origin, message: failure, retry: web.retry, changeServer: model.changeServer,
+                            changeServerDisabled: model.isSigningOut)
             } else if !keyboardVisible {
                 PanelHandle { showingPanel = true }
             }
@@ -38,9 +39,12 @@ struct ShellView: View {
             Button("OK", role: .cancel) {}
         }
         // Back from turning on Wi-Fi or Tailscale: try the page again rather than wait for a tap.
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active && web.failure != nil { web.retry() }
+            PushController.shared.sceneActive(phase == .active)
         }
+        // The web app changes its address in place when another Bot, thread or room opens.
+        .onChange(of: web.pageURL) { PushController.shared.pageChanged() }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
     }
@@ -80,6 +84,8 @@ struct FailureView: View {
     let message: String
     let retry: () -> Void
     let changeServer: () -> Void
+    /// Sign Out is still running: the server can't change until it finishes.
+    var changeServerDisabled = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -89,7 +95,7 @@ struct FailureView: View {
                 Text("\(message)\n\nThreebot must be running and reachable at \(origin.displayName).")
             } actions: {
                 Button("Try Again", action: retry).buttonStyle(.borderedProminent)
-                Button("Change Server", action: changeServer)
+                Button("Change Server", action: changeServer).disabled(changeServerDisabled)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

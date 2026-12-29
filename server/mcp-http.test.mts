@@ -42,10 +42,12 @@ test("only the three loopback forms work by default", async () => {
 });
 
 test("the allowlist matches exact IPv4, mapped IPv4, and IPv6 addresses", async () => {
-  const ips = parseMcpAllowedIps(`2001:db8::1, ${bridge}, 192.0.2.0/24, *,`);
+  const parsed = parseMcpAllowedIps(`2001:db8::1, ${bridge}, 192.0.2.0/24, *,`);
+  assert.deepEqual(parsed.ignored, ["192.0.2.0/24", "*"]);
+  const ips = parsed.ips;
   assert.equal(await request(bridge, ips), 200);
   assert.equal(await request(`::ffff:${bridge}`, ips), 200);
-  assert.equal(await request(bridge, parseMcpAllowedIps(`::ffff:${bridge}`)), 200);
+  assert.equal(await request(bridge, parseMcpAllowedIps(`::ffff:${bridge}`).ips), 200);
   assert.equal(await request("2001:0db8::1", ips), 200);
   assert.equal(await request("192.0.2.10", ips), 403);
   assert.equal(await request("", ips), 403);
@@ -54,13 +56,13 @@ test("the allowlist matches exact IPv4, mapped IPv4, and IPv6 addresses", async 
 
 test("proxy headers block even trusted peers", async () => {
   for (const name of ["x-forwarded-for", "cf-ray", "cf-connecting-ip", "cf-access-jwt-assertion"]) {
-    assert.equal(await request(bridge, parseMcpAllowedIps(bridge), { [name]: "present" }), 403);
+    assert.equal(await request(bridge, parseMcpAllowedIps(bridge).ips, { [name]: "present" }), 403);
     assert.equal(await request("127.0.0.1", undefined, { [name]: "" }), 403);
   }
 });
 
 test("a listed peer needs a per-bot bearer", async () => {
   for (const authorization of ["", `Bearer ${randomUUID()}`, `Bearer ${legacy}`]) {
-    assert.equal(await request(bridge, parseMcpAllowedIps(bridge), { authorization }), 401);
+    assert.equal(await request(bridge, parseMcpAllowedIps(bridge).ips, { authorization }), 401);
   }
 });

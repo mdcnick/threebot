@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Threebot vs Grok Bot — Open-Source, Self-Hosted Alternative</title>
-<meta name="description" content="Looking for a Grok Bot alternative? Threebot is a free, MIT-licensed, self-hosted personal AI agents app: your own machine, your own AI subscriptions (Claude, Codex, Gemini, Grok, Ollama) with $0 markup." />
+<meta name="description" content="Looking for a Grok Bot alternative? Threebot is a free, MIT-licensed, self-hosted AI agents app on your own machine and AI subscriptions, with $0 markup." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
 <link rel="canonical" href="https://threebot.dev/vs/grok-bot/" />
@@ -50,7 +50,7 @@
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
-      "softwareVersion": "0.1.43",
+      "softwareVersion": "0.1.68",
       "codeRepository": "https://github.com/swk-tools/threebot",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -107,11 +107,13 @@
     <div class="links">
       <a href="/#how">Product</a>
       <a href="/catalog/">Catalog</a>
+      <a href="/stats/">Stats</a>
       <a href="/roadmap/">Roadmap</a>
       <a href="/docs/">Docs</a>
-      <a href="/vs/grok-bot/" aria-current="page">vs Grok Bot</a>
-      <a href="/vs/openclaw/">vs OpenClaw</a>
+      <a href="/vs/grok-bot/" class="opt" aria-current="page">vs Grok Bot</a>
+      <a href="/vs/openclaw/" class="opt">vs OpenClaw</a>
     </div>
+    <a class="btn sm ghost qi" href="#install" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm ghost" href="https://github.com/swk-tools/threebot" rel="noopener" aria-label="Threebot on GitHub"><svg aria-hidden="true"><use href="#i-gh"/></svg>GitHub</a>
   </div>
 </nav>
@@ -133,19 +135,21 @@
     <p class="lead">Grok Bot is xAI's hosted personal agent. Threebot gives you the same idea, a Bot you message like a person that does the work, but you own where it runs and what it runs on.</p>
     <div class="compare">
       <table>
-        <thead><tr><th scope="col"><span class="sr">What</span></th><th scope="col" class="us"><span><img src="/welcome/img/mark.webp" width="22" height="22" alt="" />Threebot <small class="ver">v0.1.43</small></span></th><th scope="col">Grok Bot</th></tr></thead>
+        <thead><tr><th scope="col"><span class="sr">What</span></th><th scope="col" class="us"><span><img src="/welcome/img/mark.webp" width="22" height="22" alt="" />Threebot <small class="ver">v0.1.68</small></span></th><th scope="col">Grok Bot</th></tr></thead>
         <tbody>
           <tr><th scope="row">Hosting</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>Self-hosted on your own Mac, Linux or Windows machine, or a server you run</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>Hosted by xAI</span></td></tr>
           <tr><th scope="row">Install</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>One command, or a Windows <code>.exe</code>. Node and T3 Code are set up for you, then a 1&ndash;3 step first run</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>Sign up for xAI's hosted service</span></td></tr>
           <tr><th scope="row">Pricing</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>Free. $0 markup: bring the AI subscriptions you already pay for, or local models for nothing</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>Set by xAI</span></td></tr>
           <tr><th scope="row">Models</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>Anything T3 Code runs: Claude, Codex, Cursor, Grok Build, OpenCode, Gemini via Antigravity, Pi, Hermes and other ACP agents, Ollama. Pick one per Bot</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>xAI's Grok models</span></td></tr>
           <tr><th scope="row">Memory</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>Plain Markdown files on your disk you can read and edit, searchable by the Bot with <code>memory_search</code></span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>Kept in xAI's service</span></td></tr>
-          <tr><th scope="row">Apps &amp; skills</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>One Settings &rarr; Apps for hosted and MCP apps, and a public catalog of 18 brand-logo connectors and Bot templates, open to submissions. Skills in <code>.bot/skills/</code> sync to Claude, Codex, Antigravity and Pi</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>Integrations chosen by xAI</span></td></tr>
+          <tr><th scope="row">Apps &amp; skills</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>One Settings &rarr; Apps for hosted and MCP apps, and a public catalog of 18 brand-logo connectors and Bot templates, open to submissions. Skills in <code>.bot/skills/</code> sync to Claude, Codex, Antigravity and Pi, showing where each comes from, with per-Bot switches</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>Integrations chosen by xAI</span></td></tr>
+          <tr><th scope="row">Control</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>Review and edit a message before a Bot sends it to another Bot, email or SMS. Revert to before one of your messages where the provider supports it, and watch the Bot's browser beside chat</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>What xAI's app allows</span></td></tr>
           <tr><th scope="row">Logins</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>Encrypted Vault on your machine. Bots fill logins without ever seeing the password</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>Connected through xAI's service</span></td></tr>
           <tr><th scope="row">Visuals &amp; usage</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>Live interactive HTML and Mermaid visualizations in chat, plus a Usage Dashboard across your providers</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>What xAI's app shows</span></td></tr>
           <tr><th scope="row">Look &amp; language</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>T3-parity theme engine with Open VSX themes, and 8 built-in languages</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>xAI's app design</span></td></tr>
-          <tr><th scope="row">Phone &amp; crew</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>Installable phone app (PWA) with push and approvals over one-click Tailscale or Cloudflare, plus Rooms where several Bots talk</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>xAI's own app</span></td></tr>
+          <tr><th scope="row">Phone &amp; crew</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>Installable phone app (PWA) with push and approvals over one-click Tailscale or Cloudflare, plus Rooms where several Bots talk. Android and iPhone companions are in beta</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>xAI's own app</span></td></tr>
           <tr><th scope="row">Multi-machine</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>Bots start T3 threads and subagents on any machine you link in T3 Code</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>Works from xAI's cloud</span></td></tr>
+          <tr><th scope="row">Updates</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>SHA-256-verified one-click updates, Windows <code>.exe</code> included; macOS and Linux installs roll back automatically if a new build fails to start. Opt-in Nightly every 4 hours</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>Updated by xAI</span></td></tr>
           <tr><th scope="row">License</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg>MIT open source. Read it, fork it, change it</span></td><td class="them" data-them="Grok Bot"><span><svg aria-hidden="true"><use href="#i-dot"/></svg>Closed source</span></td></tr>
         </tbody>
       </table>
@@ -191,13 +195,13 @@
       <a class="btn" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener"><svg aria-hidden="true"><use href="#i-dl"/></svg>Download</a>
       <a class="btn ghost" href="https://github.com/swk-tools/threebot" rel="noopener"><svg aria-hidden="true"><use href="#i-gh"/></svg>View source on GitHub</a>
     </div>
-    <p class="see">See also <a href="/vs/openclaw/">Threebot vs OpenClaw</a><a href="/hermes/">Threebot for Hermes</a><a href="/catalog/">Catalog</a><a href="/roadmap/">Roadmap</a><a href="/docs/">Docs</a><a href="/llms-full.txt">llms-full.txt</a></p>
+    <p class="see">See also <a href="/vs/openclaw/">Threebot vs OpenClaw</a><a href="/hermes/">Threebot for Hermes</a><a href="/catalog/">Catalog</a><a href="/roadmap/">Roadmap</a><a href="/docs/">Docs</a><a href="/docs/existing-subscriptions/">Use your existing subscriptions</a><a href="/docs/home-server-routines/">Routines 24/7 on a home server</a><a href="/llms-full.txt">llms-full.txt</a></p>
   </div>
 </main>
 
 <footer class="wrap">
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a>, and isn't affiliated with its team or with xAI. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
-  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
+  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
 
 <script>

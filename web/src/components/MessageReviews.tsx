@@ -1,24 +1,47 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, ChevronRight, CircleAlert, FilePenLine, Mail, MessageSquare, Send } from "lucide-react";
-import { canEditAction, canRetryAction, composerLink, DRAFT_LENGTH, parseDraft, sameConversation, type BotRecipient, type DraftContent, type ReviewedAction } from "../../../shared/reviewed-actions.mts";
-import { useT, type TranslateFn } from "../i18n";
+import { ArrowUpRight, Check, ChevronRight, CircleAlert, FilePenLine, X } from "lucide-react";
+import { canEditAction, draftRecipient, sameConversation, type ReviewedAction } from "../../../shared/reviewed-actions.mts";
+import { useT } from "../i18n";
 import { conversation, reviewClient, type DraftList } from "../lib/reviewedActions";
 import { threadKey } from "../lib/t3";
 import { HandoffState } from "./HandoffState";
-import { botMainThreadKey, select, useApp } from "../store";
+import { optionalView } from "./optionalView";
+import { toast, useApp } from "../store";
 import { watchDrafts } from "../store/events";
-import { Modal, Pill } from "./ui";
+import { loadPendingDrafts } from "../store/pendingDrafts";
+import type { ReviewEditor } from "./ReviewSheet";
 
-type Editor = { itemId: string; text: string; draft?: never } | { draft: ReviewedAction; itemId?: never; text?: never };
+// The draft editor/review modal loads only when the user opens a draft or starts forwarding a message.
+const ReviewSheet = optionalView(() => import("./ReviewSheet").then((module) => module.ReviewSheet));
+
+type Editor = ReviewEditor;
 const Launcher = createContext<((itemId: string, text: string) => void) | null>(null);
-const Cards = createContext<{ rows: Map<string | null, ReviewedAction[]>; open: (value: Editor) => void } | null>(null);
+const Cards = createContext<{
+  rows: Map<string | null, ReviewedAction[]>;
+  settled: ReadonlyMap<string, ReadonlySet<string>>;
+  open: (value: Editor) => void;
+  dismiss: (id: string) => void;
+  syncVisible: (ids: readonly string[]) => void;
+} | null>(null);
 export const useDraftLauncher = () => useContext(Launcher);
 
-function recipient(content: DraftContent) {
-  return content.kind === "bot" ? content.to.name : content.to;
+function isActiveAction(action: ReviewedAction) {
+  return canEditAction(action) || action.state === "sending" || action.state === "unknown";
 }
 
-function status(t: TranslateFn, action: ReviewedAction) {
+function matchesIntent(intent: "send" | "decline", state: ReviewedAction["state"]) {
+  return intent === "decline" ? state === "declined" : state === "sent" || state === "external";
+}
+
+/** True iff a conversation message appeared after the tail of rows already present at settlement. */
+function hasMessageAfter(convoIds: readonly string[], seen: ReadonlySet<string>) {
+  for (let i = convoIds.length - 1; i >= 0; i--) {
+    if (seen.has(convoIds[i])) return i < convoIds.length - 1;
+  }
+  return convoIds.length > 0;
+}
+
+function status(t: ReturnType<typeof useT>, action: ReviewedAction) {
   switch (action.state) {
     case "draft": return t("draft.review");
     case "sent": return action.content.kind === "bot" ? t("draft.sent") : t("draft.accepted");
@@ -32,20 +55,65 @@ function status(t: TranslateFn, action: ReviewedAction) {
 
 /** One read per open conversation. The gateway's existing events channel invalidates that read. */
 export function MessageReviews({ threadId, readOnly, children }: { threadId: string | null; readOnly: boolean; children: ReactNode }) {
+  const t = useT();
   const [list, setList] = useState<DraftList | null>(null);
   const [editor, open] = useState<Editor | null>(null);
+  const [settled, setSettled] = useState<ReadonlyMap<string, ReadonlySet<string>>>(() => new Map());
   const offline = useApp(s => s.offline);
   const source = useMemo(() => threadId ? conversation(threadId) : null, [threadId]);
   const api = useMemo(() => source ? reviewClient(source) : null, [source]);
   const ticket = useRef(0);
+  const visibleIdsRef = useRef<readonly string[]>([]);
+  const decisionSeqRef = useRef(0);
+  const latestDecisionRef = useRef<Map<string, number>>(new Map());
+  /** Locally initiated settling decisions, so dropped POSTs reconcile only matching settled states via refresh. */
+  const initiatedRef = useRef<Map<string, { token: number; intent: "send" | "decline"; revision: number; seen: ReadonlySet<string> }>>(new Map());
+  /** Unanchored IDs dismissed or superseded during this visit; late POST responses must not resurrect them. */
+  const clearedRef = useRef<Set<string>>(new Set());
   const refresh = useCallback(async () => {
     if (!api || offline) return;
     const seq = ++ticket.current;
     try {
       const result = await api.list();
-      if (ticket.current === seq && Array.isArray(result?.actions)) setList(result);
+      if (ticket.current === seq && Array.isArray(result?.actions)) {
+        const reconciled: Array<[string, ReadonlySet<string>]> = [];
+        const currentVisible = visibleIdsRef.current;
+        for (const action of result.actions) {
+          const entry = initiatedRef.current.get(action.id);
+          if (!entry) continue;
+          if (action.itemId === null && !isActiveAction(action)) {
+            initiatedRef.current.delete(action.id);
+            if (matchesIntent(entry.intent, action.state) && !clearedRef.current.has(action.id)) {
+              if (hasMessageAfter(currentVisible, entry.seen)) clearedRef.current.add(action.id);
+              else reconciled.push([action.id, entry.seen]);
+            }
+          } else if (action.revision > entry.revision && action.state !== "sending") {
+            initiatedRef.current.delete(action.id);
+          }
+        }
+        if (reconciled.length) {
+          setSettled(current => {
+            let changed = false;
+            const next = new Map(current);
+            for (const [id, seen] of reconciled) {
+              if (!next.has(id) && !clearedRef.current.has(id)) {
+                next.set(id, seen);
+                changed = true;
+              }
+            }
+            return changed ? next : current;
+          });
+        }
+        setList(result);
+      }
     } catch { /* Older and temporarily unavailable gateways still have normal chat. */ }
   }, [api, offline]);
+  useEffect(() => {
+    latestDecisionRef.current.clear();
+    initiatedRef.current.clear();
+    clearedRef.current.clear();
+    setSettled(current => current.size ? new Map() : current);
+  }, [source]);
   useEffect(() => {
     if (!source || offline) return;
     void refresh();
@@ -64,7 +132,50 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
     return map;
   }, [list]);
   const draft = editor?.draft;
-  const cards = useMemo(() => ({ rows, open }), [rows]);
+  const dismiss = useCallback((id: string) => {
+    clearedRef.current.add(id);
+    setSettled(current => {
+      if (!current.has(id)) return current;
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+  const syncVisible = useCallback((ids: readonly string[]) => {
+    visibleIdsRef.current = ids;
+    setSettled(current => {
+      if (!current.size) return current;
+      let changed = false;
+      const next = new Map(current);
+      for (const [id, seen] of current) {
+        if (hasMessageAfter(ids, seen)) {
+          clearedRef.current.add(id);
+          next.delete(id);
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, []);
+  const onDecide = useCallback((id: string, phase: "send" | "decline" | "rejected", revision = 0, token?: number) => {
+    if (phase === "rejected") {
+      if (token !== undefined && latestDecisionRef.current.get(id) !== token) return;
+      if (token === undefined || initiatedRef.current.get(id)?.token === token) initiatedRef.current.delete(id);
+      setSettled(current => {
+        if (!current.has(id)) return current;
+        const next = new Map(current);
+        next.delete(id);
+        return next;
+      });
+      return;
+    }
+    const nextToken = ++decisionSeqRef.current;
+    latestDecisionRef.current.set(id, nextToken);
+    clearedRef.current.delete(id);
+    initiatedRef.current.set(id, { token: nextToken, intent: phase, revision, seen: new Set(visibleIdsRef.current) });
+    return nextToken;
+  }, []);
+  const cards = useMemo(() => ({ rows, settled, open, dismiss, syncVisible }), [rows, settled, dismiss, syncVisible]);
   const launch = useCallback((itemId: string, text: string) => {
     const previous = rows.get(itemId)?.find(row => canEditAction(row) || row.state === "sending");
     open(previous ? { draft: previous } : { itemId, text });
@@ -73,10 +184,23 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
     <Cards value={cards}>{children}</Cards>
     {editor && api && list && source && <ReviewSheet
       key={draft ? draft.id + ":" + draft.revision : editor.itemId}
+      onFail={() => { toast(t("chat.needsConnection")); open(null); }}
       editor={editor} latest={draft && list.actions.find(row => row.id === draft.id)}
-      readOnly={readOnly || offline} api={api} list={list} open={open} refresh={refresh}
+      readOnly={readOnly || offline} api={api} list={list} open={open} refresh={refresh} onDecide={onDecide}
       record={action => {
         ticket.current++;
+        // Needs you follows this decision even while the events channel is down.
+        void loadPendingDrafts();
+        const initiated = initiatedRef.current.get(action.id);
+        initiatedRef.current.delete(action.id);
+        if (action.itemId === null && !isActiveAction(action) && !clearedRef.current.has(action.id)) {
+          const seen = initiated?.seen ?? new Set(visibleIdsRef.current);
+          if (hasMessageAfter(visibleIdsRef.current, seen)) {
+            clearedRef.current.add(action.id);
+          } else {
+            setSettled(current => current.has(action.id) || clearedRef.current.has(action.id) ? current : new Map(current).set(action.id, seen));
+          }
+        }
         setList(current => current && ({ ...current, actions: [...current.actions.filter(a => a.id !== action.id), action] }));
       }}
     />}
@@ -85,37 +209,90 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
 
 export function ReviewCards({ itemId = null, visible }: { itemId?: string | null; visible?: { kind: string; id: string }[] }) {
   const context = useContext(Cards);
+  const convoIds = useMemo(
+    () => visible ? visible.filter(row => row.kind === "bot" || row.kind === "user").map(row => row.id) : null,
+    [visible],
+  );
+  const syncVisible = context?.syncVisible;
+  useEffect(() => {
+    if (convoIds && syncVisible) syncVisible(convoIds);
+  }, [convoIds, syncVisible]);
   let values = context?.rows.get(itemId);
   // Pending drafts must remain actionable even if the source row is outside the history window.
-  if (visible && context?.rows.size) {
-    const anchors = new Set(visible.filter(row => row.kind === "bot" || row.kind === "user").map(row => row.id));
-    values = [...context.rows].flatMap(([id, entries]) => !id ? entries : anchors.has(id) ? [] :
-      entries.filter(row => canEditAction(row) || row.state === "sending" || row.state === "unknown"));
+  // Settled Bot proposals (itemId === null) only stay in the bottom tray for immediate feedback
+  // during this visit, until dismissed or superseded by a newer conversation message.
+  if (convoIds && context?.rows.size) {
+    const anchors = new Set(convoIds);
+    const showUnanchored = (row: ReviewedAction) => {
+      if (isActiveAction(row)) return true;
+      const seen = context.settled.get(row.id);
+      return !!seen && !hasMessageAfter(convoIds, seen);
+    };
+    values = [...context.rows].flatMap(([id, entries]) =>
+      !id ? entries.filter(showUnanchored) : anchors.has(id) ? [] : entries.filter(isActiveAction));
   }
   if (!values?.length || !context) return null;
-  return <CardList values={values} open={context.open} />;
+  return <CardList values={values} open={context.open} dismiss={convoIds ? context.dismiss : undefined} />;
 }
 
-function CardList({ values, open }: { values: ReviewedAction[]; open: (value: Editor) => void }) {
+function CardList({ values, open, dismiss }: { values: ReviewedAction[]; open: (value: Editor) => void; dismiss?: (id: string) => void }) {
   const t = useT();
-  const active = values.filter(a => canEditAction(a) || a.state === "sending" || a.state === "unknown");
-  const history = values.filter(a => !active.includes(a));
+  const listRef = useRef<HTMLDivElement>(null);
+  const restoreFocusRef = useRef(false);
+  const active = values.filter(isActiveAction);
+  const history = values.filter(a => !isActiveAction(a));
+  useEffect(() => {
+    if (!restoreFocusRef.current) return;
+    restoreFocusRef.current = false;
+    if (!document.activeElement || document.activeElement === document.body) {
+      listRef.current?.querySelector<HTMLElement>("button, summary")?.focus({ preventScroll: true });
+    }
+  }, [values]);
+  const handleDismiss = (id: string, target: HTMLButtonElement) => {
+    if (dismiss && document.activeElement === target && listRef.current) {
+      const row = target.parentElement;
+      const focusables = [...listRef.current.querySelectorAll<HTMLElement>("button, summary")]
+        .filter(el => !row?.contains(el));
+      const next = focusables.find(el => Boolean(target.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+        ?? focusables.at(-1);
+      if (next) {
+        next.focus({ preventScroll: true });
+        restoreFocusRef.current = true;
+      } else {
+        const chat = listRef.current.closest(".chat-view");
+        const fallback = chat?.querySelector<HTMLElement>("textarea")
+          ?? Array.from(chat?.querySelectorAll<HTMLElement>("[data-chat-entry]") ?? []).at(-1);
+        fallback?.focus({ preventScroll: true });
+      }
+    }
+    dismiss?.(id);
+  };
   const card = (action: ReviewedAction) => {
     const pending = canEditAction(action);
     const Icon = action.state === "sent" ? Check : action.state === "failed" || action.state === "unknown"
       ? CircleAlert : action.state === "external" ? ArrowUpRight : FilePenLine;
-    return <button key={action.id} type="button" onClick={() => open({ draft: action })}
-      className={"flex min-h-11 max-w-full items-center gap-2 rounded-2xl text-left text-[13px] hover:bg-hover " +
-        (pending ? "w-full bg-card px-3 py-2.5" : "px-2 py-1 text-muted")}>
+    const content = <>
       <Icon aria-hidden="true" size={16} className="shrink-0" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate">{status(t, action)} · <bdi>{recipient(action.content)}</bdi>{handoff(action)}</span>
+        <span className="block truncate">{status(t, action)} · <bdi>{draftRecipient(action.content)}</bdi>{handoff(action)}</span>
         {pending && <span className="block truncate text-muted">{action.content.kind === "email" ? action.content.subject : action.content.text}</span>}
       </span>
       <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
-    </button>;
+    </>;
+    const className = "flex min-h-11 min-w-0 max-w-full items-center gap-2 rounded-2xl text-left text-[13px] hover:bg-hover " +
+      (pending ? "w-full bg-card px-3 py-2.5" : "px-2 py-1 text-muted");
+    if (!dismiss || isActiveAction(action)) {
+      return <button key={action.id} type="button" onClick={() => open({ draft: action })} className={className}>{content}</button>;
+    }
+    return <div key={action.id} className="flex max-w-full items-center gap-0.5">
+      <button type="button" onClick={() => open({ draft: action })} className={className}>{content}</button>
+      <button type="button" onClick={(event) => handleDismiss(action.id, event.currentTarget)} aria-label={t("common.dismiss")} title={t("common.dismiss")}
+        className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg">
+        <X size={14} aria-hidden="true" />
+      </button>
+    </div>;
   };
-  return <div className="my-1 min-w-0 space-y-1">
+  return <div ref={listRef} className="my-1 min-w-0 space-y-1">
     {history.length > 1 && <details className="text-xs text-muted"><summary className="cursor-pointer p-2">{t("draft.previous", { count: history.length - 1 })}</summary>{history.slice(0, -1).map(card)}</details>}
     {history.slice(-1).map(card)}
     {active.map(card)}
@@ -128,123 +305,4 @@ function handoff(action: ReviewedAction) {
   if (action.state !== "sent" || content.kind !== "bot" || content.to.environmentId !== source.environmentId) return null;
   const to = content.to.environmentId === "local" ? { threadId: content.to.threadId } : content.to;
   return <HandoffState compact prefix=" · " recipient={threadKey(to)} sender={source.threadId} id={action.receiptId ?? action.id} />;
-}
-
-const field = "mt-1 block min-h-11 w-full min-w-0 rounded-xl border border-line bg-card px-3 py-2 text-[16px] text-fg focus:border-accent";
-const kinds = ["bot", "email", "sms"] as const;
-function ReviewSheet({ editor, latest, list, api, readOnly, record, open, refresh }: {
-  editor: Editor; latest?: ReviewedAction; list: DraftList; api: ReturnType<typeof reviewClient>;
-  readOnly: boolean; record: (action: ReviewedAction) => void; open: (editor: Editor | null) => void; refresh: () => Promise<void>;
-}) {
-  const t = useT();
-  const bots = useApp(s => s.bots);
-  const draft = editor.draft;
-  const content = draft?.content;
-  const [kind, kindSet] = useState<DraftContent["kind"]>(content?.kind ?? "bot");
-  const [slug, choose] = useState(content?.kind === "bot" ? content.to.slug : "");
-  const [mail, setMail] = useState(content?.kind === "email" ? content.to : "");
-  const [number, setNumber] = useState(content?.kind === "sms" ? content.to : "");
-  const [subject, setSubject] = useState(content?.kind === "email" ? content.subject : "");
-  const [cc, setCc] = useState(content?.kind === "email" ? content.cc : "");
-  const [text, setText] = useState(content?.text ?? editor.text ?? "");
-  const [editing, edit] = useState(!draft);
-  const [error, showError] = useState("");
-  const [pending, setPending] = useState(false);
-  const busy = useRef(false);
-  const outdated = !!draft && (!latest || latest.revision !== draft.revision);
-  const choices = Object.values(bots).flatMap(bot => {
-    const key = botMainThreadKey(bot);
-    if (!key || bot.hidden) return [];
-    const scope = conversation(key);
-    if (sameConversation(scope, api.source)) return [];
-    return [{ ...scope, slug: bot.slug, name: bot.name }];
-  });
-  const selected = choices.find(b => b.slug === slug);
-  const targetGone = content?.kind === "bot" && !choices.some(b => b.slug === content.to.slug && b.name === content.to.name && sameConversation(b, content.to));
-  const sender = kind === "bot" ? "threebot" : list.senders[kind];
-  const changedSender = !!draft && sender !== draft.sender;
-  const save = parseDraft(kind === "bot" ? { kind, to: selected, text } :
-    kind === "email" ? { kind, to: mail, cc, subject, text } : { kind, to: number.trim(), text });
-  const editable = !readOnly && !outdated && (!draft || canEditAction(draft));
-  const retryable = !readOnly && !outdated && !!draft && canRetryAction(draft) && !targetGone;
-  const close = () => { if (!busy.current) open(null); };
-  const submit = async (command: "save" | "send" | "decline") => {
-    if (busy.current || !(editable || (retryable && command === "send"))) return;
-    if (command === "save" && !save) { showError(t("draft.check")); return; }
-    busy.current = true;
-    setPending(true);
-    showError("");
-    try {
-      const result = draft ? await api.decide(draft, command === "save" ? "edit" : command, command === "save" ? save! : undefined)
-        : await api.create(editor.itemId, save!);
-      record(result);
-      if (result.state === "sent" || result.state === "declined") open(null);
-      else open({ draft: result });
-    } catch (reason) {
-      const code = (reason as { status?: number }).status;
-      showError(code === 409 ? t("draft.changed") : code === 429 ? t("draft.limit") : t("draft.refresh"));
-    } finally {
-      busy.current = false;
-      setPending(false);
-      void refresh();
-    }
-  };
-  const botLabel = (b: BotRecipient) => b.name + " · @" + b.slug + (b.environmentId === "local" ? "" : " · " + b.environmentId);
-  const titles = { bot: t("draft.bot"), email: t("draft.mail"), sms: t("draft.sms") };
-  const caption = editing ? t("draft.edit") : status(t, draft!);
-  return <Modal title={caption} className="w-full max-w-[470px]" onClose={close}>
-    <div className="flex min-w-0 flex-col gap-3 px-5 pb-5 text-[14px]">
-      {editing ? <fieldset disabled={pending || !editable} className="flex min-w-0 flex-col gap-3">
-        <div className="flex gap-1 rounded-xl bg-card p-1" role="group" aria-label={t("draft.channel")}>
-          {kinds.map(k => <button key={k} type="button" aria-pressed={kind === k} onClick={() => { kindSet(k); showError(""); }}
-            className="flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg text-[13px] aria-pressed:bg-elevated aria-pressed:shadow-sm">
-            {k === "bot" ? <Send size={14} /> : k === "email" ? <Mail size={14} /> : <MessageSquare size={14} />}{titles[k]}</button>)}
-        </div>
-        {kind === "bot" ? <label>{t("draft.to")}<select className={field} value={selected?.slug ?? ""} onChange={event => choose(event.target.value)}>
-          <option value="">{t("draft.choose")}</option>
-          {choices.map(b => <option key={b.slug} value={b.slug}>{botLabel(b)}</option>)}
-        </select></label> : kind === "sms" ? <label>{t("draft.to")}<input type="tel" className={field} placeholder="+12025550123" autoComplete="off" value={number} onChange={e => setNumber(e.target.value)} /></label> :
-          <>
-            <label>{t("draft.to")}<input type="email" multiple autoComplete="off" className={field} value={mail} onChange={e => setMail(e.target.value)} /></label>
-            <label>{t("draft.cc")}<input type="email" multiple autoComplete="off" className={field} value={cc} onChange={e => setCc(e.target.value)} /></label>
-            <label>{t("draft.subject")}<input className={field} maxLength={250} value={subject} onChange={e => setSubject(e.target.value)} /></label>
-          </>}
-        <label>{t("draft.body")}<textarea className={field + " resize-y leading-relaxed"} rows={5} value={text} dir="auto" onChange={e => setText(e.target.value)} /></label>
-        {text.length > DRAFT_LENGTH && <p role="alert">{t("draft.length", { max: DRAFT_LENGTH })}</p>}
-      </fieldset> : content && draft && <>
-        <dl className="grid min-w-0 grid-cols-[auto_1fr] gap-x-3 gap-y-1 break-words [overflow-wrap:anywhere]">
-          {content.kind !== "bot" && draft.sender && <><dt className="text-muted">{t("draft.from")}</dt><dd><bdi>{draft.sender}</bdi></dd></>}
-          <dt className="text-muted">{t("draft.to")}</dt><dd><bdi>{content.kind === "bot" ? botLabel(content.to) : content.to}</bdi></dd>
-          {content.kind === "email" && <>
-            {!!content.cc && <><dt className="text-muted">{t("draft.cc")}</dt><dd><bdi>{content.cc}</bdi></dd></>}
-            <dt className="text-muted">{t("draft.subject")}</dt><dd><bdi>{content.subject}</bdi></dd></>}
-        </dl>
-        <div dir="auto" className="max-h-[42dvh] overflow-y-auto rounded-xl bg-card p-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{content.text}</div>
-        <p className="text-xs text-muted">{new Date(draft.updatedAt).toLocaleString()}</p>
-        {draft.receiptId && <p className="select-text break-all text-xs text-muted">{draft.receiptId}</p>}
-        {draft.state === "unknown" && (!canRetryAction(draft) || targetGone) && <p role="alert">{t("draft.verify")}</p>}
-        {draft.state === "failed" && <p role="alert">{t("draft.retry")}</p>}
-        {draft.state === "sent" && content.kind === "bot" && !targetGone &&
-          <Pill variant="soft" onClick={() => { close(); select(content.to.slug); }}>{t("draft.openBot")}</Pill>}
-        {!draft.sender && <p className="text-muted">{t("draft.finish")}</p>}
-        {draft.state === "external" && content.kind !== "bot" && !readOnly &&
-          <a className="block rounded-full bg-accent px-4 py-3 text-center font-medium text-white" href={composerLink(content, /iPad|iPhone|iPod/.test(navigator.userAgent))}>{content.kind === "email" ? t("draft.openMail") : t("draft.openMessages")}</a>}
-      </>}
-      {(outdated || (!editing && editable && (targetGone || changedSender))) && <p role="alert">{t("draft.changed")}</p>}
-      {error && !outdated && <p role="alert">{error}</p>}
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {outdated && latest ? <Pill onClick={() => open({ draft: latest })}>{t("draft.latest")}</Pill> :
-          retryable ? <Pill disabled={pending} onClick={() => void submit("send")}>{t("common.tryAgain")}</Pill> :
-          editable && (editing ? <>
-            <Pill variant="ghost" disabled={pending} onClick={close}>{t("common.cancel")}</Pill>
-            <Pill disabled={pending} onClick={() => void submit("save")}>{t("draft.save")}</Pill>
-          </> : <>
-            <Pill variant="ghost" disabled={pending} className="mr-auto" onClick={() => void submit("decline")}>{t("draft.decline")}</Pill>
-            <Pill variant="soft" disabled={pending} onClick={() => edit(true)}>{t("common.edit")}</Pill>
-            {draft?.state === "draft" && !targetGone && !changedSender &&
-              <Pill disabled={pending} onClick={() => void submit("send")}>{draft.sender ? t("common.send") : t("draft.prepare")}</Pill>}
-          </>)}
-      </div>
-    </div>
-  </Modal>;
 }

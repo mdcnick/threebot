@@ -13,6 +13,32 @@ Download and run `Threebot-Setup-<version>.exe`.
 - **Shortcut & Branding**: Automatically registers Start Menu, Desktop (optional), and Startup shortcuts with `threebot.ico`; the Start Menu and Desktop ones carry `AppUserModelID = Threebot`.
 - **Upgrades and uninstall**: The installer stops the running gateway first (through `gateway.pid`), so an upgrade replaces its files and a silent upgrade starts it again in the background. It shares its folder with the portable bundle, so either one upgrades the other.
 
+## Updates and rollback
+
+**Settings → Updates** downloads `Threebot-Setup-<version>.exe` from the GitHub release, checks it against
+`SHA256SUMS-windows` (SHA-256) and runs it silently. Nothing that worked is thrown away until the new
+version proves it starts:
+
+1. Before the upgrade replaces `app\` and `runtime\`, the installer moves the working copy into
+   `%LOCALAPPDATA%\Programs\Threebot\rollback\` (with a copy of `Threebot.exe`) and writes
+   `rollback\pending`: the old and new versions and the SHA-256 of the backed-up `node.exe` and
+   `Threebot.exe`. A newer portable bundle does the same before it replaces the installed copy.
+2. The next `Threebot.exe` start (the installer starts it with `--background`) puts the new version on
+   trial: its gateway has 2 minutes to answer `/api/health` as that version.
+3. If it does, the rollback copy is deleted. If it doesn't, `Threebot.exe` stops it, checks the backup
+   against `rollback\pending`, moves it back, starts it and writes `%USERPROFILE%\.threebot\windows-update.json`,
+   so the app shows that the update didn't start and was rolled back. An upgrade that fails part-way
+   is rolled back by the installer itself.
+
+While the installer runs, and while a launch tries an update or puts the old version back, it holds
+`.update-trial.lock` in the install folder. Any other launch waits for it instead of touching
+half-copied folders. A lock whose holder has exited is taken over at once.
+
+Each step goes to `%USERPROFILE%\.threebot\logs\update.log`. Only one rollback copy is kept, and
+installer downloads older than an hour are removed from the temp folder. After a rollback, Apps & Features
+may still list the newer version until the next update. Check the rollback on an installed copy with
+`windows\test-rollback.ps1` (CI runs it after building the installer).
+
 ## Using the Portable Bundle
 
 ```

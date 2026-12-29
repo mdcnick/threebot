@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, constants as fsConstants, existsSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { link, mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { get, type IncomingMessage } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { homedir } from "node:os";
@@ -17,7 +17,8 @@ import {
   terminateProvisioningChildren,
   type ManagedT3Status,
 } from "./profile-t3-manager.mts";
-import { T3Client } from "./t3rpc.mts";
+import { T3Client, differentEnvironmentError, environmentCheckFailure, unavailableError, type T3Dispatcher } from "./t3rpc.mts";
+import { createPlainT3Dispatcher, createVerifiedT3Dispatcher } from "./verified-t3-connection.mts";
 
 /**
  * Another user profile: its own gateway process, data folder and T3 Code environment. It never gets
@@ -141,8 +142,18 @@ export function readProfiles(home: string, primaryPort: number): Profile[] {
   return value as Profile[];
 }
 
+// The environment check carries no credential, so it never needs a verified connection: a profile gateway
+// verifies its own connections process-wide (gateway.mts), and the check must still tell a 409 from a 503.
+// Constructed lazily via `createPlainT3Dispatcher()` so standalone CLI runs without node_modules work too.
+let checkDispatcher: T3Dispatcher | undefined;
+const getCheckDispatcher = () => (checkDispatcher ??= createPlainT3Dispatcher());
+
 async function readEnvironment(url: string, signal = AbortSignal.timeout(3000)) {
-  const response = await fetch(`${url}/.well-known/t3/environment`, { signal, redirect: "error" });
+  const response = await fetch(`${url}/.well-known/t3/environment`, {
+    signal,
+    redirect: "error",
+    dispatcher: getCheckDispatcher(),
+  } as RequestInit);
   if (!response.ok) throw new Error(`T3 Code at ${url} returned HTTP ${response.status}`);
   const descriptor = await response.json();
   if (typeof descriptor?.environmentId !== "string" || !descriptor.environmentId) throw new Error(`T3 Code at ${url} did not give an environment ID`);
@@ -164,14 +175,30 @@ export function createProfileT3Guard(url: string, expected: string) {
   return () => {
     // Coalesce only overlapping reads; a finished check cannot authorize a later connection.
     pending ??= readEnvironment(url)
-      .catch(() => { throw Object.assign(new Error("This profile's T3 Code environment is unavailable"), { status: 503 }); })
+      .catch(() => { throw unavailableError(); })
       .then(descriptor => {
-        if (descriptor.environmentId !== expected) throw Object.assign(new Error("This address now points to a different T3 Code environment"), { status: 409 });
+        if (descriptor.environmentId !== expected) throw differentEnvironmentError();
         return descriptor;
       })
       .finally(() => { pending = undefined; });
     return pending;
   };
+}
+
+/**
+ * Signs in to a profile's T3 Code once, to prove its token works. Each connection first proves it reaches
+ * `environment` (verified-t3-connection.mts), so the token can't reach a server that took the address
+ * after the environment was read.
+ */
+async function checkSignIn(t3Url: string, token: string, environment: string, clientLabel: string) {
+  const dispatcher = createVerifiedT3Dispatcher(t3Url, environment);
+  const client = new T3Client({ baseUrl: t3Url, token, clientLabel, beforeRequest: createProfileT3Guard(t3Url, environment), dispatcher });
+  try { await client.connect(); }
+  catch { throw new Error("Could not sign in to the T3 Code environment. Check its URL and token"); }
+  finally {
+    client.close();
+    void dispatcher.close().catch(() => {});
+  }
 }
 const environmentId = async (url: string) => (await environmentDescriptor(url)).id;
 
@@ -193,8 +220,8 @@ export type ProfileConnection = {
 };
 
 /** Enabled providers that are not ready on the target T3 (a sign-in is usually missing). Best-effort: any failure reads as none. */
-async function unreadyProvidersFor(url: string, token: string): Promise<Array<{ id: string; name: string; status: string; message?: string | null }>> {
-  const client = new T3Client({ baseUrl: url, token, clientLabel: "threebot profile diagnostics", timeoutMs: 2000 });
+async function unreadyProvidersFor(url: string, token: string, dispatcher?: T3Dispatcher): Promise<Array<{ id: string; name: string; status: string; message?: string | null }>> {
+  const client = new T3Client({ baseUrl: url, token, clientLabel: "threebot profile diagnostics", timeoutMs: 2000, dispatcher });
   try {
     await client.connect();
     const config = await client.call("server.getConfig", {}, 1500);
@@ -211,7 +238,9 @@ async function unreadyProvidersFor(url: string, token: string): Promise<Array<{ 
       unready.push({ id, name, status, message: message ? message.slice(0, 200) : null });
     }
     return unready;
-  } catch {
+  } catch (error) {
+    // A verified connection caught a different T3 Code environment at this address: don't mask it as "connected".
+    if (environmentCheckFailure(error)?.status === 409) throw error;
     return [];
   } finally {
     client.close();
@@ -227,23 +256,109 @@ async function inspectProfileConnection(url: string, token: string, expected?: s
   // The credential stays with its original T3 environment even if the configured address is reused.
   if (expected && descriptor.id !== expected) return { ...info, status: "different-environment" };
   if (!token) return { ...info, status: "token-required" };
+  // The descriptor was read on another connection: each one carrying the token proves the environment first.
+  const dispatcher = expected ? createVerifiedT3Dispatcher(url, expected) : undefined;
   try {
-    const response = await fetch(`${url}/api/auth/session`, {
-      signal, redirect: "error", headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-    });
-    if (response.status === 401 || response.status === 403) return { ...info, status: "token-required" };
-    if (response.ok) {
-      const session = await response.json();
-      if (typeof session?.authenticated === "boolean") {
-        if (!session.authenticated) return { ...info, status: "token-required" };
-        return { ...info, status: "connected", unreadyProviders: await unreadyProvidersFor(url, token) };
+    try {
+      const response = await fetch(`${url}/api/auth/session`, {
+        signal, redirect: "error", headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+        ...(dispatcher ? { dispatcher } : {}),
+      } as RequestInit);
+      if (response.status === 401 || response.status === 403) return { ...info, status: "token-required" };
+      if (response.ok) {
+        const session = await response.json();
+        if (typeof session?.authenticated === "boolean") {
+          if (!session.authenticated) return { ...info, status: "token-required" };
+          return { ...info, status: "connected", unreadyProviders: await unreadyProvidersFor(url, token, dispatcher) };
+        }
       }
+    } catch (error) {
+      // The address changed hands after the descriptor was read (either before session or during provider diagnostics).
+      if (environmentCheckFailure(error)?.status === 409) return { ...info, status: "different-environment" };
+      /* Older or unreachable auth endpoints leave the descriptor independently verified. */
     }
-  } catch { /* Older or unreachable auth endpoints leave the descriptor independently verified. */ }
-  return { ...info, status: "unchecked", unreadyProviders: await unreadyProvidersFor(url, token) };
+    try {
+      return { ...info, status: "unchecked", unreadyProviders: await unreadyProvidersFor(url, token, dispatcher) };
+    } catch (error) {
+      if (environmentCheckFailure(error)?.status === 409) return { ...info, status: "different-environment" };
+      return { ...info, status: "unchecked", unreadyProviders: [] };
+    }
+  } finally {
+    void dispatcher?.close().catch(() => {});
+  }
 }
 
 const profileTokenFile = (home: string, id: string) => path.join(profileHome(home, id), "t3-token");
+const profileTokenMetaFile = (home: string, id: string) => path.join(profileHome(home, id), "t3-token.meta.json");
+const tokenDigest = (token: string) => createHash("sha256").update(token).digest("hex");
+
+/**
+ * Writes `t3-token.meta.json` (binding token digest to `environmentId`) before `t3-token` so an
+ * interrupted edit fails closed. If writing `t3-token` fails, restores the previous metadata binding
+ * so an ordinary write error does not disable a previously working profile.
+ */
+export async function writeBoundToken(
+  home: string,
+  id: string,
+  token: string,
+  environmentId: string,
+  writeAtomic: (file: string, content: string) => Promise<void> = writeFileAtomically,
+) {
+  const metaFile = profileTokenMetaFile(home, id);
+  const tokenFile = profileTokenFile(home, id);
+  let previousMeta: string | null = null;
+  try {
+    previousMeta = await readFile(metaFile, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  await writeAtomic(metaFile, JSON.stringify({ environmentId, sha256: tokenDigest(token) }) + "\n");
+  try {
+    await writeAtomic(tokenFile, token + "\n");
+  } catch (tokenError) {
+    try {
+      if (previousMeta !== null) await writeAtomic(metaFile, previousMeta);
+      else await unlink(metaFile);
+    } catch (rollbackError) {
+      throw new Error(
+        `Failed to save profile token (${(tokenError as Error).message}) and could not restore previous token metadata (${(rollbackError as Error).message})`,
+        { cause: tokenError },
+      );
+    }
+    throw tokenError;
+  }
+}
+
+/**
+ * Reads a profile's `t3-token` and verifies its companion `t3-token.meta.json` binding against `expectedEnvironmentId`.
+ * Returns `null` (fail closed) if the binding exists and does not match the token digest or expected environment.
+ */
+async function readBoundProfileToken(home: string, id: string, expectedEnvironmentId?: string): Promise<string | null> {
+  let token: string;
+  try {
+    token = (await readFile(profileTokenFile(home, id), "utf8")).trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+  let metaRaw: string;
+  try {
+    metaRaw = await readFile(profileTokenMetaFile(home, id), "utf8");
+  } catch (error) {
+    // Legacy profiles written before environment-bound metadata have only `t3-token`.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return token;
+    throw error;
+  }
+  try {
+    const meta = JSON.parse(metaRaw) as { environmentId?: unknown; sha256?: unknown };
+    if (typeof meta?.environmentId !== "string" || typeof meta?.sha256 !== "string") return null;
+    if (expectedEnvironmentId && meta.environmentId !== expectedEnvironmentId) return null;
+    if (meta.sha256 !== tokenDigest(token)) return null;
+    return token;
+  } catch {
+    return null;
+  }
+}
 
 function reservedProfilePorts(
   profiles: Profile[],
@@ -264,21 +379,214 @@ function reservedProfilePorts(
   return ports;
 }
 
+async function releaseOwnedLock(lockPath: string, ownerToken: string) {
+  try {
+    const raw = await readFile(lockPath, "utf8");
+    const parsed = JSON.parse(raw) as { token?: unknown };
+    if (parsed?.token !== ownerToken) return;
+    await unlink(lockPath);
+  } catch { /* already gone or replaced */ }
+}
+
+let sqliteModule: Promise<typeof import("node:sqlite")> | undefined;
+/** Lazy-loaded so commands that never lock (e.g. `profile list --json`) don't trigger Node 22's SQLite warning. */
+const loadSqlite = () => (sqliteModule ??= import("node:sqlite"));
+
+const isSqliteBusy = (error: unknown) => {
+  const err = error as { errcode?: unknown; code?: unknown; message?: unknown } | null;
+  return err?.errcode === 5 || err?.errcode === 6 || /database is locked|database table is locked/iu.test(String(err?.message ?? ""));
+};
+
+export function writeExclusiveSync(filePath: string, body: string) {
+  const fd = openSync(filePath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
+  const buf = Buffer.from(body, "utf8");
+  try {
+    let written = 0;
+    while (written < buf.length) {
+      written += writeSync(fd, buf, written, buf.length - written);
+    }
+    closeSync(fd);
+  } catch (error) {
+    try { closeSync(fd); } catch { /* ignore */ }
+    try { unlinkSync(filePath); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
+/**
+ * Acquires the profiles store lock across both in-process callers (`withFileLock`) and OS processes
+ * (SQLite `BEGIN IMMEDIATE` on `profiles.lock.sqlite`, backed by OS `LockFileEx`/`fcntl` kernel locks
+ * that automatically release if a process crashes). Inside the kernel lock, also maintains the legacy
+ * `profiles.json.lock` marker (tagged `kernel: true`) so crashed kernel-backed holders recover cleanly
+ * even if their PID was recycled, while live external legacy markers are still respected.
+ */
+export async function withProfilesLock<T>(
+  home: string,
+  work: () => Promise<T>,
+  {
+    waitMs = 0,
+    createHome = true,
+    publishMarkerTmp = (tmpPath, body) => writeFile(tmpPath, body, { mode: 0o600 }),
+    linkMarker = (src, dest) => link(src, dest),
+  }: {
+    waitMs?: number;
+    createHome?: boolean;
+    publishMarkerTmp?: (tmpPath: string, body: string) => Promise<void>;
+    linkMarker?: (src: string, dest: string) => Promise<void>;
+  } = {},
+): Promise<T> {
+  return withFileLock(profileFile(home), async () => {
+    if (!createHome && !existsSync(home)) return work();
+    if (createHome) await mkdir(home, { recursive: true, mode: 0o700 });
+    const { DatabaseSync } = await loadSqlite();
+    const lockDbPath = path.join(home, "profiles.lock.sqlite");
+    const lock = profileFile(home) + ".lock";
+    const ownerToken = randomBytes(12).toString("hex");
+    const lockBody = JSON.stringify({ pid: process.pid, token: ownerToken, kernel: true, createdAt: Date.now() }) + "\n";
+    const tmpLock = `${lock}.${ownerToken}.tmp`;
+    const deadline = Date.now() + waitMs;
+    const db = new DatabaseSync(lockDbPath);
+    let inTx = false;
+    let wroteMarker = false;
+    let wroteTmp = false;
+    // Publish the marker via write(tmp) + atomic no-replace link(tmp, lock). If hard links are unsupported
+    // on the filesystem, fall back to synchronous O_CREAT|O_EXCL (`writeExclusiveSync`) so a concurrent
+    // legacy writer can never be overwritten and JS event-loop callbacks cannot interrupt between open and write.
+    const placeMarker = async () => {
+      if (!wroteTmp) {
+        wroteTmp = true;
+        await publishMarkerTmp(tmpLock, lockBody);
+      }
+      try {
+        await linkMarker(tmpLock, lock);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EXDEV" || code === "EPERM" || code === "ENOTSUP" || code === "ENOSYS") {
+          writeExclusiveSync(lock, lockBody);
+          return;
+        }
+        throw error;
+      }
+    };
+    const cleanupTmp = async () => {
+      if (!wroteTmp) return;
+      wroteTmp = false;
+      await unlink(tmpLock).catch(() => {});
+    };
+    try {
+      db.exec("PRAGMA busy_timeout = 0");
+      for (;;) {
+        try {
+          db.exec("BEGIN IMMEDIATE");
+          inTx = true;
+        } catch (error) {
+          if (!isSqliteBusy(error)) throw error;
+          if (Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 15));
+            continue;
+          }
+          throw new Error("Another profile change is being saved. Try again");
+        }
+        // We now hold the OS-kernel write lock: at most one process can inspect or clean `profiles.json.lock`.
+        try {
+          await placeMarker();
+          wroteMarker = true;
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          if (clearStaleLockSync(lock, { holdsKernelLock: true })) {
+            try {
+              await placeMarker();
+              wroteMarker = true;
+              break;
+            } catch (retryError) {
+              if ((retryError as NodeJS.ErrnoException).code !== "EEXIST") throw retryError;
+            }
+          }
+          // A live legacy/external holder owns `profiles.json.lock`: release the kernel lock before waiting.
+          db.exec("ROLLBACK");
+          inTx = false;
+          if (Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+            continue;
+          }
+          throw new Error("Another profile change is being saved. Try again");
+        }
+      }
+      await cleanupTmp();
+      return await work();
+    } finally {
+      await cleanupTmp();
+      if (wroteMarker) await releaseOwnedLock(lock, ownerToken);
+      if (inTx) { try { db.exec("ROLLBACK"); } catch { /* already closed */ } }
+      try { db.close(); } catch { /* ignore */ }
+    }
+  });
+}
+
+/**
+ * Reads a secondary profile's T3 token atomically against `profiles.json` under the store lock,
+ * verifying that the profile is still active, still points to `expectedUrl` + `expectedEnvironment`,
+ * and that the token's environment binding (`t3-token.meta.json`) matches.
+ * Returns `null` if anything disagrees (or the profile was archived/removed/edited) so the child exits
+ * cleanly without ever pairing mismatched credentials with an environment.
+ */
+export async function readProfileStartupToken(
+  home: string,
+  primaryPort: number,
+  id: string,
+  expectedUrl: string,
+  expectedEnvironment: string,
+): Promise<string | null> {
+  return withProfilesLock(home, async () => {
+    const profile = readProfiles(home, primaryPort).find((p) => p.id === id);
+    if (!profile || profile.archived) return null;
+    if (normalizeT3Url(profile.t3Url) !== normalizeT3Url(expectedUrl) || profile.environmentId !== expectedEnvironment) {
+      return null;
+    }
+    return readBoundProfileToken(home, id, expectedEnvironment);
+  }, { waitMs: 5_000, createHome: false });
+}
+
 export async function profileConnections({
-  home, profiles, current, t3Url, token, gatewayStatus,
+  home, profiles, primaryPort, current, t3Url, token, currentEnvironmentId, gatewayStatus,
 }: {
-  home: string; profiles: Profile[]; current: string; t3Url: string; token: string;
+  home: string; profiles?: Profile[]; primaryPort?: number; current: string; t3Url: string; token: string;
+  /** The running secondary gateway's startup environment ID; never overridden by a newer disk edit. */
+  currentEnvironmentId?: string;
   gatewayStatus?: Record<string, ProfileGatewayDiagnostic>;
 }) {
-  const own = profiles.find(profile => profile.id === current);
-  const targets = current === primary.id
-    ? [{ id: current, t3Url }, ...profiles]
-    : [{ id: current, t3Url, environmentId: own?.environmentId, managedT3: own?.managedT3 }];
-  const results = await Promise.all(targets.map(async (target: { id: string; t3Url: string; environmentId?: string; archived?: boolean; port?: number; managedT3?: boolean }): Promise<[string, ProfileConnection]> => {
+  // Read profile metadata and each profile's bound token together under the store lock so a concurrent
+  // URL+token edit can never pair an old environmentId with a newly written token (or vice versa).
+  const snapshot = await withProfilesLock(home, async () => {
+    const list = profiles ?? (primaryPort !== undefined ? readProfiles(home, primaryPort) : []);
+    const own = list.find(profile => profile.id === current);
+    type Target = { id: string; t3Url: string; environmentId?: string; archived?: boolean; port?: number; managedT3?: boolean; mismatchedConfig?: boolean };
+    let targets: Target[];
+    if (current === primary.id) {
+      targets = [{ id: current, t3Url }, ...list];
+    } else {
+      // Secondary gateway: bind in-memory (t3Url, token) to its own startup environmentId, never to a newer
+      // disk edit's environmentId. If disk config has already moved elsewhere, fail closed without sending `token`.
+      const expectedEnv = currentEnvironmentId || own?.environmentId;
+      const mismatchedConfig = Boolean(
+        currentEnvironmentId && own && (normalizeT3Url(own.t3Url) !== normalizeT3Url(t3Url) || own.environmentId !== currentEnvironmentId),
+      );
+      targets = [{ id: current, t3Url, environmentId: expectedEnv, managedT3: own?.managedT3, mismatchedConfig }];
+    }
+    return Promise.all(targets.map(async target => {
+      if (target.archived || target.mismatchedConfig) return { target, credential: "" };
+      if (target.id === current) return { target, credential: token };
+      const bound = await readBoundProfileToken(home, target.id, target.environmentId).catch(() => null);
+      return { target, credential: bound ?? "" };
+    }));
+  }, { waitMs: 2_000, createHome: false });
+
+  const results = await Promise.all(snapshot.map(async ({ target, credential }): Promise<[string, ProfileConnection]> => {
     const url = normalizeT3Url(target.t3Url);
     if (target.archived) return [target.id, { url, status: "archived", gateway: "archived" }];
+    if (target.mismatchedConfig) return [target.id, { url, status: "different-environment", gateway: "available" }];
     // Each profile is checked with its own token; the default one's never goes to another environment.
-    const credential = target.id === current ? token : await readFile(profileTokenFile(home, target.id), "utf8").then(text => text.trim()).catch(() => "");
     const [connection, available] = await Promise.all([
       inspectProfileConnection(url, credential, target.environmentId),
       target.id === current || (target.port !== undefined && profileGatewayAvailable({ id: target.id, port: target.port })),
@@ -300,8 +608,9 @@ export async function profileConnections({
 function profileGatewayAvailable(profile: { id: string; port: number }) {
   return new Promise<boolean>(resolve => {
     // Keep the probe on IPv4 loopback and preserve the profile's Host, even where *.localhost
-    // only resolves in the browser. The worker's identity distinguishes it from a port collision.
-    const req = get({ hostname: "127.0.0.1", port: profile.port, path: "/api/health",
+    // only resolves in the browser. `agent: false` bypasses `http.globalAgent` (and any `--use-env-proxy`
+    // HTTP_PROXY, which rejects a Host header differing from 127.0.0.1).
+    const req = get({ hostname: "127.0.0.1", port: profile.port, path: "/api/health", agent: false,
       headers: { host: new URL(profileUrl(profile)).host }, signal: AbortSignal.timeout(700),
     }, res => {
       if (res.statusCode !== 200) { res.resume(); resolve(false); return; }
@@ -323,10 +632,10 @@ function profileGatewayAvailable(profile: { id: string; port: number }) {
   });
 }
 
-async function writeTokenAtomically(file: string, token: string) {
-  const temporary = file + `.${process.pid}.tmp`;
+async function writeFileAtomically(file: string, content: string) {
+  const temporary = file + `.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    await writeFile(temporary, token + "\n", { flag: "wx", mode: 0o600 });
+    await writeFile(temporary, content, { flag: "wx", mode: 0o600 });
     await rename(temporary, file);
   } finally { await unlink(temporary).catch(() => {}); }
 }
@@ -345,7 +654,7 @@ export async function renewProfileToken(home: string, primaryPort: number, id: s
   await updateProfiles(home, primaryPort, async profiles => {
     const latest = profiles.find(p => p.id === id && !p.archived);
     if (!latest || latest.t3Url !== profile.t3Url || latest.environmentId !== profile.environmentId) throw new Error("The profile connection changed. Try again");
-    await writeTokenAtomically(profileTokenFile(home, id), token);
+    await writeBoundToken(home, id, token, latest.environmentId);
   });
 }
 
@@ -353,10 +662,12 @@ type AddProfileInput = {
   home: string; primaryPort: number; primaryT3Url: string; primaryT3SecretsDir?: string; primaryToken?: string; reservedPorts?: number[];
   id: string; name: string; port: number; t3Url: string; token: string; t3SecretsDir?: string; color?: unknown; avatar?: unknown;
   managedT3?: boolean; managedT3Port?: number;
+  /** The environment a managed T3 Code reported when it issued `token`; the address must still answer as it. */
+  expectedEnvironmentId?: string;
 };
 
 async function addProfileInternal(
-  { home, primaryPort, primaryT3Url, primaryT3SecretsDir = defaultT3SecretsDir(), primaryToken, reservedPorts = [], id, name, port, t3Url, token, t3SecretsDir, color, avatar, managedT3, managedT3Port }: AddProfileInput,
+  { home, primaryPort, primaryT3Url, primaryT3SecretsDir = defaultT3SecretsDir(), primaryToken, reservedPorts = [], id, name, port, t3Url, token, t3SecretsDir, color, avatar, managedT3, managedT3Port, expectedEnvironmentId }: AddProfileInput,
   ownership: { dirReserved: boolean; dirCreated: boolean },
 ) {
   if (!ID.test(id) || id === primary.id) throw new Error("Choose a profile ID such as work. Personal is the existing profile");
@@ -383,11 +694,10 @@ async function addProfileInternal(
     managedT3 ? environmentId(normalizeT3Url(primaryT3Url)).catch(() => null) : environmentId(normalizeT3Url(primaryT3Url)),
     environmentId(t3Url),
   ]);
+  // A managed T3 Code that exited after issuing the token may have left its address to another environment.
+  if (expectedEnvironmentId !== undefined && targetEnvironment !== expectedEnvironmentId) throw new Error("This address now points to a different T3 Code environment");
   if ((personalEnvironment && targetEnvironment === personalEnvironment) || existing.some(p => p.environmentId === targetEnvironment || p.t3Url === t3Url)) throw new Error("Choose a different T3 Code environment for this profile");
-  const client = new T3Client({ baseUrl: t3Url, token, clientLabel: "threebot profile setup", beforeRequest: createProfileT3Guard(t3Url, targetEnvironment) });
-  try { await client.connect(); }
-  catch { throw new Error("Could not sign in to the T3 Code environment. Check its URL and token"); }
-  finally { client.close(); }
+  await checkSignIn(t3Url, token, targetEnvironment, "threebot profile setup");
 
   const selfReserved = !ownership.dirReserved;
   if (selfReserved) {
@@ -418,6 +728,7 @@ async function addProfileInternal(
       }
       try {
         await writeFile(tokenFile, token + "\n", { flag: "wx", mode: 0o600 });
+        await writeFileAtomically(profileTokenMetaFile(home, id), JSON.stringify({ environmentId: targetEnvironment, sha256: tokenDigest(token) }) + "\n");
         const profile: Profile = {
           id, ...style, port, t3Url, environmentId: targetEnvironment,
           ...(t3SecretsDir ? { t3SecretsDir } : {}),
@@ -427,6 +738,7 @@ async function addProfileInternal(
         return profile;
       } catch (error) {
         await unlink(tokenFile).catch(() => {});
+        await unlink(profileTokenMetaFile(home, id)).catch(() => {});
         if (createdDir) await rm(dir, { recursive: true, force: true }).catch(() => {});
         throw error;
       }
@@ -440,46 +752,52 @@ export async function addProfile(input: AddProfileInput) {
   return addProfileInternal(input, { dirReserved: false, dirCreated: false });
 }
 
-async function isStaleLock(lockPath: string): Promise<boolean> {
+/**
+ * Synchronously checks whether a legacy `profiles.json.lock` marker is stale and, if so, unlinks it
+ * in the same synchronous turn (no async yield between read/stat and unlink). Modern Threebot processes
+ * are already serialized by SQLite's OS-kernel `BEGIN IMMEDIATE` lock before calling this helper.
+ * Returns `true` if the path was cleared (or already absent), `false` if a live holder owns it.
+ */
+function clearStaleLockSync(lockPath: string, { holdsKernelLock = false } = {}): boolean {
+  let raw: string;
+  let mtimeMs: number;
   try {
-    const [raw, info] = await Promise.all([readFile(lockPath, "utf8"), stat(lockPath)]);
-    try {
-      const parsed = JSON.parse(raw) as { pid?: unknown };
-      if (typeof parsed?.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-        try {
-          process.kill(parsed.pid, 0);
-          return false;
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code === "ESRCH") return true;
-          if (code === "EPERM") return false;
-        }
-      }
-    } catch { /* Legacy empty or truncated lock falls back to mtime age. */ }
-    return Date.now() - info.mtimeMs > 30_000;
+    raw = readFileSync(lockPath, "utf8");
+    mtimeMs = statSync(lockPath).mtimeMs;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
-    return false;
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
+  let stale: boolean | undefined;
+  try {
+    const parsed = JSON.parse(raw) as { pid?: unknown; kernel?: unknown };
+    // A kernel-backed marker is only written while holding SQLite's BEGIN IMMEDIATE lock; if we now
+    // hold that kernel lock ourselves, the previous holder is guaranteed gone even if its PID was recycled.
+    if (holdsKernelLock && parsed?.kernel === true) {
+      stale = true;
+    } else if (typeof parsed?.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+      try {
+        process.kill(parsed.pid, 0);
+        stale = false;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ESRCH") stale = true;
+        else if (code === "EPERM") stale = false;
+      }
+    }
+  } catch { /* Legacy empty or truncated lock falls back to mtime age. */ }
+  if (stale === undefined) stale = Date.now() - mtimeMs > 30_000;
+  if (!stale) return false;
+  try {
+    unlinkSync(lockPath);
+  } catch (unlinkError) {
+    if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
+  }
+  return true;
 }
 
 async function updateProfiles<T>(home: string, port: number, update: (current: Profile[], save: (profiles: Profile[]) => Promise<void>) => Promise<T>) {
-  return withFileLock(profileFile(home), async () => {
-    const lock = profileFile(home) + ".lock";
+  return withProfilesLock(home, async () => {
     const temp = profileFile(home) + `.${process.pid}.tmp`;
-    await mkdir(home, { recursive: true, mode: 0o700 });
-    const lockBody = () => JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + "\n";
-    try { await writeFile(lock, lockBody(), { flag: "wx", mode: 0o600 }); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (!(await isStaleLock(lock))) throw new Error("Another profile change is being saved. Try again");
-      await unlink(lock).catch(() => {});
-      try { await writeFile(lock, lockBody(), { flag: "wx", mode: 0o600 }); }
-      catch (retryError) {
-        if ((retryError as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Another profile change is being saved. Try again");
-        throw retryError;
-      }
-    }
     try {
       return await update(readProfiles(home, port), async profiles => {
         await writeFile(temp, JSON.stringify(profiles, null, 2) + "\n", { flag: "wx", mode: 0o600 });
@@ -487,7 +805,6 @@ async function updateProfiles<T>(home: string, port: number, update: (current: P
       });
     } finally {
       await unlink(temp).catch(() => {});
-      await unlink(lock).catch(() => {});
     }
   });
 }
@@ -555,29 +872,13 @@ export async function editProfile(
       throw new Error("Choose a different T3 Code environment for this profile");
     }
 
-    const client = new T3Client({
-      baseUrl: nextT3Url,
-      token: nextToken!,
-      clientLabel: "threebot profile edit",
-      beforeRequest: createProfileT3Guard(nextT3Url, nextEnvironmentId),
-    });
-    try { await client.connect(); }
-    catch { throw new Error("Could not sign in to the T3 Code environment. Check its URL and token"); }
-    finally { client.close(); }
+    await checkSignIn(nextT3Url, nextToken!, nextEnvironmentId, "threebot profile edit");
   } else if (nextToken) {
     const existing = readProfiles(home, primaryPort).find(p => p.id === id);
     if (!existing) throw new Error("Choose an additional profile to edit");
     if (existing.managedT3) throw new Error("Managed T3 connection settings are automatic");
     checkedExistingConnection = { t3Url: existing.t3Url, environmentId: existing.environmentId };
-    const client = new T3Client({
-      baseUrl: existing.t3Url,
-      token: nextToken,
-      clientLabel: "threebot profile edit",
-      beforeRequest: createProfileT3Guard(existing.t3Url, existing.environmentId),
-    });
-    try { await client.connect(); }
-    catch { throw new Error("Could not sign in to the T3 Code environment. Check its URL and token"); }
-    finally { client.close(); }
+    await checkSignIn(existing.t3Url, nextToken, existing.environmentId, "threebot profile edit");
   }
 
   return updateProfiles(home, primaryPort, async (profiles, save) => {
@@ -648,9 +949,43 @@ export async function editProfile(
     if (nextSecretsDir) updated.t3SecretsDir = nextSecretsDir;
     else delete updated.t3SecretsDir;
     // Last, so a rejected edit never leaves a new environment's token beside the old URL.
-    if (nextToken) await writeTokenAtomically(profileTokenFile(home, id), nextToken);
-
-    await save(profiles.map(p => p.id === id ? updated : p));
+    // writeBoundToken writes t3-token.meta.json (new environmentId + sha256) before t3-token, so even a
+    // hard crash between writes or a failed rollback fails closed on subsequent startup/diagnostics.
+    const tokenFile = profileTokenFile(home, id);
+    const metaFile = profileTokenMetaFile(home, id);
+    let previousToken: string | null = null;
+    let previousMeta: string | null = null;
+    if (nextToken) {
+      try {
+        previousToken = await readFile(tokenFile, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      try {
+        previousMeta = await readFile(metaFile, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      await writeBoundToken(home, id, nextToken, updated.environmentId);
+    }
+    try {
+      await save(profiles.map(p => p.id === id ? updated : p));
+    } catch (saveError) {
+      if (nextToken) {
+        try {
+          if (previousToken !== null) await writeFileAtomically(tokenFile, previousToken.trim() + "\n");
+          else await unlink(tokenFile);
+          if (previousMeta !== null) await writeFileAtomically(metaFile, previousMeta);
+          else await unlink(metaFile).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; });
+        } catch (rollbackError) {
+          throw new Error(
+            `Failed to save profile changes (${(saveError as Error).message}) and could not restore the previous token (${(rollbackError as Error).message})`,
+            { cause: saveError },
+          );
+        }
+      }
+      throw saveError;
+    }
     return updated;
   });
 }
@@ -841,6 +1176,7 @@ export async function addLocalProfile({ home, primaryPort, primaryT3Url, primary
         t3SecretsDir: provisioned.secretsDir,
         managedT3: true,
         managedT3Port: provisioned.port,
+        expectedEnvironmentId: provisioned.environmentId,
       }, { dirReserved: true, dirCreated: true });
       committed = true;
       releaseHeldListener(profile.id);
@@ -986,6 +1322,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
   };
   const running = new Map<string, Entry>();
   const stopping = new Map<string, Promise<void>>();
+  const restarting = new WeakSet<ChildProcess>();
   let stopped = false;
   const gateway = fileURLToPath(new URL("./gateway.mjs", import.meta.url));
   const inherited = profileChildEnv();
@@ -1032,12 +1369,13 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
       const t3 = {
         T3_URL: profile.t3Url, T3_TOKEN_FILE: path.join(dir, "t3-token"),
         THREEBOT_PROFILE_ENVIRONMENT: profile.environmentId, T3_SECRETS_DIR: effectiveSecretsDir(home, profile),
+        ...(profile.managedT3 ? { T3_STATE_DIR: path.join(dir, "t3-data", "userdata") } : {}),
       };
       entry.token = currentToken(profile.id);
       // A new profile's port is still held here: the gateway asks for the listener and takes it over.
       let held = heldListeners.get(profile.id);
       if (held && (held.address() as AddressInfo | null)?.port !== profile.port) { releaseHeldListener(profile.id); held = undefined; }
-      const child = spawn(process.execPath, [gateway], { stdio: ["ignore", "inherit", "inherit", "ipc"], env: {
+      const child = spawn(process.execPath, [gateway], { stdio: ["ignore", "inherit", "inherit", "ipc"], windowsHide: true, env: {
         ...inherited, ...(held ? { THREEBOT_LISTENER: "parent" } : {}), THREEBOT_HOME: dir, THREEBOT_PROFILE_ROOT: home, THREEBOT_PROFILE_ID: profile.id,
         THREEBOT_PROFILE_ROOT_PORT: String(primaryPort), HOST: "127.0.0.1", PORT: String(profile.port),
         ...t3, STATIC_DIR: staticDir,
@@ -1129,7 +1467,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
       });
       stopping.set(id, done);
       if (child.connected) child.disconnect();
-      else child.kill();
+      else if (!restarting.has(child)) child.kill();
     } else if (t3Stop || prevStopping) {
       const done = Promise.all([prevStopping, t3Stop]).then(() => undefined).finally(() => {
         if (stopping.get(id) === done) stopping.delete(id);
@@ -1173,12 +1511,24 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
     }
   }
   sync(profiles);
+  function stopChildForRestart(child: ChildProcess) {
+    // Idempotent per child: a second reload while graceful disconnect is already in flight must not immediately kill().
+    if (child.exitCode !== null || child.signalCode !== null || restarting.has(child)) return;
+    restarting.add(child);
+    const fallback = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }, 2000);
+    fallback.unref();
+    child.once("exit", () => clearTimeout(fallback));
+    if (child.connected) child.disconnect();
+    else child.kill();
+  }
   function reload(id: string) {
     const entry = running.get(id);
     if (!entry) return;
     if (entry.child) {
       entry.restart = true;
-      if (entry.child.connected) entry.child.disconnect();
+      stopChildForRestart(entry.child);
     } else if (entry.timer) {
       clearTimeout(entry.timer);
       entry.timer = undefined;
@@ -1212,8 +1562,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
     }
     if (entry.child) {
       entry.restart = true;
-      if (entry.child.connected) entry.child.disconnect();
-      else entry.child.kill();
+      stopChildForRestart(entry.child);
     } else {
       void start(entry);
     }

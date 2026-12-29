@@ -17,10 +17,10 @@ for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 window.HTMLElement.prototype.getClientRects = () => [{ width: 32, height: 32 }] as unknown as DOMRectList;
 const src = fileURLToPath(new URL('../src/', import.meta.url));
-const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, plugins: [{ name: 'palette', resolveId: id => id.endsWith('virtual:palette') ? '\0palette' : undefined, load: id => id === '\0palette' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { SearchDialog } from ${JSON.stringify(src + 'components/SearchDialog.tsx')}; export { setKeyboardShortcutsMode } from ${JSON.stringify(src + 'lib/shortcuts.ts')}; export * from ${JSON.stringify(src + 'store.ts')}; export { environmentT3, t3 } from ${JSON.stringify(src + 'lib/t3.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:palette', write: false, rollupOptions: { output: { codeSplitting: false } } } });
+const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, plugins: [{ name: 'palette', resolveId: id => id.endsWith('virtual:palette') ? '\0palette' : undefined, load: id => id === '\0palette' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { SearchDialog } from ${JSON.stringify(src + 'components/SearchDialog.tsx')}; export { WorkRows } from ${JSON.stringify(src + 'components/useWorkOverview.ts')}; export { setKeyboardShortcutsMode } from ${JSON.stringify(src + 'lib/shortcuts.ts')}; export * from ${JSON.stringify(src + 'store.ts')}; export { environmentT3, t3, threadKey } from ${JSON.stringify(src + 'lib/t3.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:palette', write: false, rollupOptions: { output: { codeSplitting: false } } } });
 const directory = await mkdtemp(path.join(tmpdir(), 'bot-palette-test-'));
 await writeFile(path.join(directory, 'entry.mjs'), entryChunk(bundle).code);
-const { createElement: h, act, createRoot, SearchDialog, setKeyboardShortcutsMode, useApp, environmentT3, t3 } = await import(pathToFileURL(path.join(directory, 'entry.mjs')).href);
+const { createElement: h, act, createRoot, SearchDialog, WorkRows, setKeyboardShortcutsMode, useApp, environmentT3, t3, threadKey } = await import(pathToFileURL(path.join(directory, 'entry.mjs')).href);
 
 const bot = { slug: 'sample', name: 'Sample', projectId: 'project', mainThreadId: 'main', shape: 'blob', color: 'blue', createdAt: '2026-01-01', workspaceRoot: '/fixture', notifications: true };
 const quiet = { ...bot, slug: 'quiet', name: 'Quiet', projectId: 'quiet-project', mainThreadId: 'quiet-main' };
@@ -37,7 +37,7 @@ beforeEach(() => {
   useApp.setState({
     searchSession: { query: '', filter: 'All', index: 0, scrollTop: 0 }, dialog: 'search', bots: { sample: bot, quiet }, historicalBots: {}, rooms: {},
     threads: { main: shell('main', '2026-01-02T00:00:00Z'), 'quiet-main': shell('quiet-main', '2026-01-01T00:00:00Z') }, previews: {}, projects: {}, providers, providerModelPreferences: {},
-    selected: null, selectedThreadId: null, page: null, routineAlerts: {}, machines: null, searchResultRevision: 0, detailsOpen: false, detailsTab: 'details', sidebarCompact: false, settings: { sections: [] }, tasks: [], toast: null,
+    selected: null, selectedThreadId: null, page: null, routineAlerts: {}, machines: null, searchResultRevision: 0, focusMode: false, detailsOpen: false, detailsTab: 'details', sidebarCompact: false, settings: { sections: [] }, tasks: [], toast: null,
     runtimeFeatures: { ...useApp.getState().runtimeFeatures, sideChats: false },
   });
   t3.call = async (tag, payload) => {
@@ -89,6 +89,18 @@ test('an empty query offers what needs you, recent Bots and quick actions with s
   assert.equal(useApp.getState().dialog, null);
 });
 
+test('a proposed draft waits among what needs you, counts, and opens its Bot chat', async () => {
+  const draft = { id: 'draft:one', title: 'Kit', bot: quiet, inApp: true, group: 'needs', status: 'Needs you', request: { kind: 'draft', state: 'draft' }, at: '2026-01-02T12:00:00Z', startedAt: null, endedAt: null };
+  const other = { ...draft, id: 'child', title: 'On another machine', request: { kind: 'inline', id: 'r' } };
+  useApp.setState({ selected: 'sample', selectedThreadId: 'side', threads: { ...useApp.getState().threads, main: { ...shell('main', '2026-01-03T00:00:00Z'), title: 'Approve the deploy', pendingRuntimeRequest: { id: 'r' } } } });
+  await act(async () => root.render(h(WorkRows.Provider, { value: [draft, other] }, h(SearchDialog))));
+  assert.deepEqual(titles().slice(0, 2), ['Approve the deploy', 'Message to Kit'], 'newest first, and only drafts come from Work');
+  assert.equal(options().find((option) => option.textContent.includes('Open Work')).textContent.includes('2 waiting for you'), true);
+  await key('ArrowDown'); await key('Enter');
+  const { selected, selectedThreadId, dialog } = useApp.getState();
+  assert.deepEqual({ selected, selectedThreadId, dialog }, { selected: 'quiet', selectedThreadId: null, dialog: null });
+});
+
 test('> switches to commands only, ranks multi-word matches, and runs the action', async () => {
   await open();
   await type('> new bot');
@@ -121,7 +133,7 @@ test('searching and opening a file stay on its Bot machine even when thread IDs 
     return { relativeUrl: '/files/report.txt' };
   };
   const pending = { ...linked, slug: 'pending', mainThreadId: null, workspaceRoot: '/unplaced' };
-  useApp.setState({ bots: { sample: bot, quiet: linked, pending }, searchSession: { query: 'report', filter: 'Files', index: 0, scrollTop: 0 } });
+  useApp.setState({ machines: [{ environmentId: 'desk', route: 'direct' }], bots: { sample: bot, quiet: linked, pending }, searchSession: { query: 'report', filter: 'Files', index: 0, scrollTop: 0 } });
   await open();
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 270)); });
   assert.deepEqual(calls.filter(c => c.tag === 'projects.searchEntries').map(c => c.payload.cwd), ['/fixture']);
@@ -165,10 +177,20 @@ test('Open Projects appears only when the Projects beta is on', async () => {
   await open();
   await type('>projects');
   assert.ok(!titles().includes('Open Projects'));
-  await act(async () => useApp.setState({ settings: { sections: [], beta: { projects: true } } }));
+  await act(async () => useApp.setState({ settings: { sections: [], beta: { projects: true } }, settingsConfirmed: true }));
   assert.equal(titles()[0], 'Open Projects');
   await key('Enter');
   assert.equal(useApp.getState().page, 'projects');
+});
+
+test('Focus is available from the palette without keyboard shortcuts', async () => {
+  useApp.setState({ selected: 'sample', detailsOpen: true });
+  await open();
+  await type('>focus');
+  assert.equal(titles()[0], 'Enter Focus mode');
+  await key('Enter');
+  const state = useApp.getState();
+  assert.deepEqual([state.dialog, state.focusMode, state.detailsOpen], [null, true, false]);
 });
 
 test('Bot actions appear only while a Bot is open and act on that Bot', async () => {
@@ -221,6 +243,82 @@ test('Switch model lists the models, Esc backs out, Enter sets the Bot model', a
   assert.equal(useApp.getState().toast, 'Sample now uses GPT Deep');
 });
 
+test('with another conversation open, Switch model shows and changes only that thread', async () => {
+  const deep = { instanceId: 'codex', model: 'gpt-deep' };
+  useApp.setState({ selected: 'sample', selectedThreadId: 'side', threads: { ...useApp.getState().threads, main: { ...shell('main', '2026-01-02T00:00:00Z'), modelSelection: model }, side: { ...shell('side', '2026-01-02T00:00:00Z'), modelSelection: deep } } });
+  await open();
+  await type('switch mod');
+  assert.match(options()[0].textContent, /Sample · Deep/, 'shows the open thread model, not the main chat one');
+  await key('Enter');
+  assert.deepEqual(options().filter((option) => option.textContent.endsWith('Current')).map((option) => option.querySelector('span > span').textContent), ['GPT Deep']);
+  await type('fast'); await key('Enter');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.deepEqual(calls.filter((call) => call.tag === 'dispatch').map((call) => call.payload), [{ type: 'thread.model-selection.set', threadId: 'side', modelSelection: { instanceId: 'codex', model: 'gpt-fast', options: [] } }]);
+  assert.ok(!calls.some((call) => call.tag === 'projects.mutate'), 'the project default stays');
+  assert.equal(useApp.getState().toast, 'This conversation now uses GPT Fast');
+});
+
+test('a conversation opened before its shell arrived still gets the model change, not the Bot', async () => {
+  useApp.setState({ selected: 'sample', selectedThreadId: 'late' });
+  await open();
+  await type('switch mod'); await key('Enter');
+  await type('fast'); await key('Enter');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.deepEqual(calls.filter((call) => call.tag === 'dispatch').map((call) => [call.payload.type, call.payload.threadId]), [['thread.model-selection.set', 'late']]);
+  assert.ok(!calls.some((call) => call.tag === 'projects.mutate'), 'the project default stays');
+});
+
+test('a thread without its own model shows the project default as current', async () => {
+  useApp.setState({ selected: 'sample', selectedThreadId: 'side', projects: { project: { id: 'project', defaultModelSelection: model } }, threads: { ...useApp.getState().threads, side: shell('side', '2026-01-02T00:00:00Z') } });
+  await open();
+  await type('switch mod'); await key('Enter');
+  assert.deepEqual(options().filter((option) => option.textContent.endsWith('Current')).map((option) => option.querySelector('span > span').textContent), ['GPT Fast']);
+});
+
+test('a thread on a paired machine changes its model through that machine with the raw thread id', async () => {
+  const remote: { tag: string; payload: any }[] = [];
+  environmentT3('desk').dispatch = async (command) => { remote.push({ tag: 'dispatch', payload: command }); return { sequence: 1 }; };
+  // That machine has Claude and this one Codex: only Claude can answer there.
+  const desk = [{ instanceId: 'claude', driver: 'claudeAgent', displayName: 'Claude', enabled: true, status: 'ready', models: [{ slug: 'opus', name: 'Opus' }, { slug: 'sonnet', name: 'Sonnet' }] }];
+  environmentT3('desk').call = async () => ({ providers: desk });
+  environmentT3('desk').stream = (_tag, _payload, onItem) => { queueMicrotask(() => onItem({ type: 'snapshot', config: { providers: desk } })); return { cancel() {}, done: new Promise(() => {}), live: () => true }; };
+  const remoteKey = threadKey({ environmentId: 'desk', threadId: 'side' });
+  useApp.setState({ selected: 'sample', selectedThreadId: remoteKey, threads: { ...useApp.getState().threads, [remoteKey]: { ...shell('side', '2026-01-02T00:00:00Z'), modelSelection: { instanceId: 'claude', model: 'opus' } } } });
+  await open();
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  await type('switch mod'); await key('Enter');
+  assert.ok(!titles().some((title) => title.includes('GPT')), 'no model of this machine');
+  await type('sonnet'); await key('Enter');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.deepEqual(remote.map((call) => call.payload), [{ type: 'thread.model-selection.set', threadId: 'side', modelSelection: { instanceId: 'claude', model: 'sonnet', options: [] } }]);
+  assert.ok(!calls.some((call) => call.tag === 'dispatch' || call.tag === 'projects.mutate'), 'nothing reaches this machine');
+});
+
+test('a message found in a topic says which topic, and one in the main chat only the Bot', async () => {
+  useApp.setState({ threads: { ...useApp.getState().threads, trip: { ...shell('trip', '2026-01-02T00:00:00Z'), title: 'Trip to Lisbon', createdAt: '2026-01-02T00:00:00Z' } } });
+  t3.call = async (tag, payload) => {
+    calls.push({ tag, payload });
+    return tag === 'orchestration.searchThreads'
+      ? { matches: [{ threadId: 'trip', projectId: 'project', messageId: 'm1', snippet: 'the ferry leaves at nine' }, { threadId: 'main', projectId: 'project', messageId: 'm2', snippet: 'ferry tickets' }] }
+      : { entries: [], truncated: false };
+  };
+  await open();
+  await type('ferry');
+  const hits = () => options().filter((option) => /ferry/.test(option.textContent));
+  for (let tries = 0; tries < 40 && hits().length < 2; tries++) await act(async () => new Promise((resolve) => setTimeout(resolve, 25)));
+  assert.deepEqual(hits().map((option) => option.querySelector('span > span').textContent), ['Sample · Trip to Lisbon', 'Sample']);
+});
+
+test('a failed thread model change reports the error', async () => {
+  t3.dispatch = async () => { throw new Error('Thread is gone'); };
+  useApp.setState({ selected: 'sample', selectedThreadId: 'side', threads: { ...useApp.getState().threads, side: { ...shell('side', '2026-01-02T00:00:00Z'), modelSelection: model } } });
+  await open();
+  await type('switch mod'); await key('Enter');
+  await type('deep'); await key('Enter');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.equal(useApp.getState().toast, 'Thread is gone');
+});
+
 test('Run routine asks for a second Enter, Esc cancels it, and the run reports back', async () => {
   useApp.setState({ tasks: [routine] });
   await open();
@@ -251,6 +349,18 @@ test('a routine in a project shared by two Bots, with no owner on record, is not
   assert.ok(!titles().some((title) => title.startsWith('Run routine')));
 });
 
+test('a routine whose triggered turn is still in progress is skipped from quick run, while queued or finished ones remain', async () => {
+  const inProgress = { ...routine, id: 'routine-ip', title: 'In progress job', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  const queued = { ...routine, id: 'routine-q', title: 'Queued job', lastRunStatus: 'succeeded', lastRunQueued: true, lastRunInProgress: true };
+  const finished = { ...routine, id: 'routine-done', title: 'Finished job', lastRunStatus: 'succeeded', lastRunInProgress: false };
+  useApp.setState({ tasks: [inProgress, queued, finished] });
+  await open();
+  await type('>run routine');
+  assert.ok(!titles().includes('Run routine: In progress job'));
+  assert.ok(titles().includes('Run routine: Queued job'));
+  assert.ok(titles().includes('Run routine: Finished job'));
+});
+
 test('arrows move the active option, wrap at the ends, and drive aria-activedescendant', async () => {
   await open();
   const field = input();
@@ -277,4 +387,12 @@ test('arrows move the active option, wrap at the ends, and drive aria-activedesc
   await key('ArrowDown');
   assert.equal(activeId(), options()[0].id, 'down from the last wraps to the first');
   assert.ok(options().every((option) => option.tabIndex === -1), 'options stay out of the Tab order');
+});
+
+test('the palette opens keyboard shortcut help even in a regular browser tab', async () => {
+  await open();
+  await type('> keyboard shortcuts');
+  assert.equal(titles()[0], 'Keyboard shortcuts');
+  await key('Enter');
+  assert.equal(useApp.getState().dialog, 'shortcuts');
 });

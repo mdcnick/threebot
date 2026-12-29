@@ -10,7 +10,7 @@ import { loadMachines, toast, updateBot, useApp } from "../store";
 import { useT, type TranslateFn } from "../i18n";
 import type { Bot, Machine, TurnItem } from "../lib/types";
 import { threadTarget } from "../lib/t3";
-import { asInput, gatewaySignIn, markSignedIn, mcpApi, notifyMcpChange, onMcpChange, serverSummary, signInNotices, withoutSecrets, type McpEffective, type McpList, type McpServer, type McpServerInput, type McpSignInNotice, type McpValueInput } from "../lib/mcp";
+import { asInput, gatewaySignIn, markSignedIn, mcpApi, notifyMcpChange, onMcpChange, serverSummary, signInNotices, withoutSecrets, type McpEffective, type McpGateway, type McpList, type McpServer, type McpServerInput, type McpSignInNotice, type McpValueInput } from "../lib/mcp";
 import { ANTIGRAVITY_SIGN_IN_NOTE, PI_BOT_EMPTY, PI_BOT_NOTE, botHarness, canSignInThroughT3, readsOwnMcpFile } from "../lib/mcpCompatibility";
 
 const errorText = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
@@ -156,15 +156,16 @@ export function ServerRow({ name, icon, command, summary, tag, enabled, busy, ne
 
 // ---------- A Bot's MCP servers (Details) ----------
 export function BotMcpSection({ bot }: { bot: Bot }) {
+  const t = useT();
   const localId = useLocalEnvironmentId();
   const providers = useApp((s) => s.providers);
   const mainThread = useApp((s) => (bot.mainThreadId ? s.threads[bot.mainThreadId] : undefined));
   const project = useApp((s) => (bot.projectId ? s.projects[bot.projectId] : undefined));
   const { list, error, reload } = useMcpList();
   const foundIcons = useMcpIcons();
-  const icons = { ...foundIcons, ...list?.icons };
   const { notices } = useSignInNotices([bot.mainThreadId]);
   const [editing, setEditing] = useState<{ name: string | null } | null>(null);
+  const [signingIn, setSigningIn] = useState<{ projectId: string; server: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const projectId = bot.projectId;
   // Which harness the Bot runs on, from its effective model (thread → project → Bot profile) in this machine's providers.
@@ -181,9 +182,36 @@ export function BotMcpSection({ bot }: { bot: Bot }) {
     mcpApi.effective(projectId).then((value) => { if (live) setEffective({ list, projectId, servers: value.servers }); }, () => {});
     return () => { live = false; };
   }, [projectId, list]);
+  const own = useMemo(() => (projectId ? list?.projects?.[projectId] ?? {} : {}), [list, projectId]);
+  const hasOwnHttp = Boolean(projectId && list?.supported && list.gateway?.supported && Object.values(own).some((entry) => entry.url !== undefined));
+  // Per-project Labs MCP Gateway state for this Bot's own HTTP servers; older T3 answers without matching projectId.
+  const [projectGateway, setProjectGateway] = useState<{ projectId: string; gateway: McpGateway } | null>(null);
+  const latestGateway = useRef(0);
+  const reloadProjectGateway = useCallback(() => {
+    const request = ++latestGateway.current;
+    if (!projectId || !hasOwnHttp) { setProjectGateway(null); return Promise.resolve(); }
+    return mcpApi.gateway(undefined, projectId).then(
+      (gateway) => {
+        if (request !== latestGateway.current) return;
+        setProjectGateway(gateway.supported && gateway.projectId === projectId ? { projectId, gateway } : null);
+      },
+      () => { if (request === latestGateway.current) setProjectGateway(null); },
+    );
+  }, [projectId, hasOwnHttp]);
+  useEffect(() => {
+    void reloadProjectGateway();
+    return () => { latestGateway.current++; };
+  }, [reloadProjectGateway, list]);
+  const currentProjectGateway = hasOwnHttp && projectGateway?.projectId === projectId ? projectGateway.gateway : null;
+  const projectIcons = useMemo(
+    () => Object.fromEntries((currentProjectGateway?.servers ?? []).flatMap((server) => (
+      server.icon && (own[server.name]?.url !== undefined || own[server.name]?.command !== undefined) ? [[server.name, server.icon]] : []
+    ))),
+    [currentProjectGateway, own],
+  );
+  const icons = { ...foundIcons, ...list?.icons, ...projectIcons };
   const approval = <AppApprovalRow bot={bot} />;
   if (!projectId || (list && !list.supported)) return <AppsCard>{approval}</AppsCard>;
-  const own = list?.projects[projectId] ?? {};
   const rows = list ? [...new Set([...Object.keys(list.servers), ...Object.keys(own)])].sort().flatMap((name) => {
     const local = own[name], global = list.servers[name];
     const server = local?.url !== undefined || local?.command !== undefined ? local : global;
@@ -203,6 +231,13 @@ export function BotMcpSection({ bot }: { bot: Bot }) {
     } catch (e) { toast(errorText(e, "Couldn't change the server")); }
     finally { setBusy(null); }
   };
+  const signOut = async (name: string) => {
+    setBusy(name);
+    try { await mcpApi.gatewaySignOut(name, undefined, projectId); toast(`Signed out of ${name}`); await reloadProjectGateway(); }
+    catch (e) { toast(errorText(e, "Couldn't sign out")); }
+    finally { setBusy(null); }
+  };
+  const activeSignIn = signingIn?.projectId === projectId ? signingIn.server : null;
   return <div className="details-mcp mb-5">
     <div className="mb-1.5 flex items-center px-1 text-[12.5px] text-muted"><AppsTitle />
       <button onClick={() => setEditing({ name: null })} disabled={!list} aria-label={`Add a custom MCP server for ${bot.name}`} className="ml-auto flex min-h-9 items-center gap-1 text-fg disabled:opacity-40"><Plus size={14} /> Add</button>
@@ -213,13 +248,21 @@ export function BotMcpSection({ bot }: { bot: Bot }) {
     <div className="overflow-hidden rounded-2xl bg-card">
       {!list && (error ? <p role="alert" className="px-3.5 py-3 text-[13px] text-danger">{error}</p> : <div role="status" className="grid h-16 place-items-center"><Spinner /></div>)}
       {list && rows.length === 0 && <p className="px-3.5 py-3 text-[13px] text-muted">{pi ? PI_BOT_EMPTY : `No apps yet. Add a custom MCP server for ${bot.name}, or connect apps for every Bot in Settings → Apps.`}</p>}
-      {rows.map((row) => <ServerRow key={row.name} name={row.name} icon={icons[row.name]} command={row.server.command !== undefined} summary={serverSummary(row.server)} tag={row.ownServer ? `${bot.name} only` : undefined}
-        enabled={row.enabled} busy={busy === row.name} needsSignIn={notices.some((notice) => notice.server === row.name)}
-        onOpen={row.ownServer ? () => setEditing({ name: row.name }) : undefined} onToggle={(on) => void change(row, on)} />)}
+      {rows.map((row) => {
+        const gateway = row.ownServer ? gatewaySignIn({ gateway: currentProjectGateway }, row.name) : null;
+        return <ServerRow key={row.name} name={row.name} icon={icons[row.name]} command={row.server.command !== undefined} summary={serverSummary(row.server)} tag={row.ownServer ? `${bot.name} only` : undefined}
+          enabled={row.enabled} busy={busy === row.name} needsSignIn={notices.some((notice) => notice.server === row.name)}
+          onOpen={row.ownServer ? () => setEditing({ name: row.name }) : undefined} onToggle={(on) => void change(row, on)}>
+          {gateway === "signed-out" && <Pill variant="soft" disabled={busy === row.name} onClick={() => setSigningIn({ projectId, server: row.name })} aria-label={`Sign in to ${row.name}`}>{t("apps.signIn")}</Pill>}
+          {gateway === "signed-in" && <button type="button" disabled={busy === row.name} onClick={() => void signOut(row.name)} aria-label={`Sign out of ${row.name}`}
+            className="flex min-h-9 shrink-0 items-center px-1 text-[12.5px] text-muted underline-offset-2 hover:text-fg hover:underline disabled:opacity-40">{t("apps.signOut")}</button>}
+        </ServerRow>;
+      })}
       {approval}
     </div>
     {editing && <ServerEditor projectId={projectId} botName={bot.name} name={editing.name} icon={editing.name ? icons[editing.name] : undefined} server={editing.name ? own[editing.name] : undefined}
       taken={rows.map((row) => row.name)} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} />}
+    {activeSignIn && <GatewaySignInDialog key={`${projectId}:${activeSignIn}`} server={activeSignIn} icon={icons[activeSignIn]} projectId={projectId} onClose={() => setSigningIn(null)} />}
   </div>;
 }
 
@@ -633,12 +676,12 @@ export function McpSignInDialog({ notice, icon, onClose }: { notice: McpSignInNo
   return <SignInDialog key={JSON.stringify([notice.environmentId, notice.threadId, notice.providerThreadId, notice.itemId])} server={notice.server} icon={icon} flow={flow} elsewhere={Boolean(notice.environmentId)} onClose={onClose} />;
 }
 
-/** T3's Labs MCP Gateway: one sign-in per server and machine, which every session there then uses. */
-export function GatewaySignInDialog({ server, icon, environmentId, onClose }: { server: string; icon?: string; environmentId?: string; onClose: () => void }) {
+/** T3's Labs MCP Gateway: one sign-in per server and machine (or project), which every session there then uses. */
+export function GatewaySignInDialog({ server, icon, environmentId, projectId, onClose }: { server: string; icon?: string; environmentId?: string; projectId?: string; onClose: () => void }) {
   const flow: SignInFlow = {
-    start: () => mcpApi.gatewaySignInStart(server, environmentId),
-    check: () => mcpApi.gateway(environmentId).then((gateway) => gatewaySignIn({ gateway }, server) === "signed-in"),
-    complete: (callbackUrl) => mcpApi.gatewaySignInComplete(server, callbackUrl, environmentId),
+    start: () => mcpApi.gatewaySignInStart(server, environmentId, projectId),
+    check: () => mcpApi.gateway(environmentId, projectId).then((gateway) => (!projectId || gateway.projectId === projectId) && gatewaySignIn({ gateway }, server) === "signed-in"),
+    complete: (callbackUrl) => mcpApi.gatewaySignInComplete(server, callbackUrl, environmentId, projectId),
     // Every open list re-reads who is signed in.
     signedIn: notifyMcpChange,
   };

@@ -389,7 +389,7 @@ function ExportThemeDialog({ prefs, dark, onClose }: { prefs: ThemePreferences; 
   };
 
   return (
-    <Modal onClose={onClose} title={t("settings.appearance.exportThemeTitle")} className="custom-css-modal h-[min(600px,88vh)] w-[min(640px,94vw)]">
+    <Modal onClose={onClose} title={t("settings.appearance.exportThemeTitle")} className="custom-css-modal h-[min(600px,88dvh)] w-[min(640px,94vw)]">
       <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
         <textarea
           aria-label={t("settings.appearance.exportThemeTitle")}
@@ -426,7 +426,7 @@ function CustomCssDialog({ value, onSave, onClose }: { value: string; onSave: (c
     if (!sanitizeCustomCss(next, CUSTOM_CSS_MAX_BYTES).rejected) onSave(next);
   };
   return (
-    <Modal onClose={onClose} title={t("settings.appearance.customCss")} className="custom-css-modal h-[min(600px,88vh)] w-[min(640px,94vw)]">
+    <Modal onClose={onClose} title={t("settings.appearance.customCss")} className="custom-css-modal h-[min(600px,88dvh)] w-[min(640px,94vw)]">
       <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
         <textarea
           aria-label={t("settings.appearance.customCss")}

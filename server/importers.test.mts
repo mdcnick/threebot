@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import {
-  IMPORT_LIMITS, defaultWorkspaceRoot, importWorkspace, isSecretFileName, nameFromIdentity, planAgentMcpImports, planToServerInput, previewHermes,
-  previewOpenClaw, previewWorkspace, safeFileName, suggestMcpServerName, validateSkillFiles, type ImportedFile, type WorkspaceImportTarget,
+  IMPORT_LIMITS, PREVIEW_LIMITS, defaultWorkspaceRoot, importWorkspace, isSecretFileName, memoryKey, nameFromIdentity, planAgentMcpImports,
+  planToServerInput, previewHermes, previewOpenClaw, previewWorkspace, safeFileName, skillKey, suggestMcpServerName, validateSkillFiles,
+  type BotSelection, type ImportedFile, type ImportedMemoryFile, type WorkspaceImportTarget,
 } from "./importers.mts";
 import { createImportRoutes } from "./routes/importers.mts";
+import { readBody, requireJson } from "./gateway-http.mts";
 import { syncBotSkills, writeCanonicalSkill } from "./bot-skills-sync.mts";
 import { writeInside } from "./fs-safe.mts";
 import { readAgentMcpServer, type AgentMcpServerImport } from "./t3-extended-rpc.mts";
@@ -194,7 +197,7 @@ test("Hermes: the home and every profile become Bots with SOUL.md, deduplicated 
   assert.deepEqual(coder.memory.map((file) => file.name), ["MEMORY.md"]);
   assert.deepEqual(coder.skills.map((file) => file.name), ["tdd"]);
   assert.equal(coder.instructions, "You write code.");
-  assert.deepEqual(writer.memory, [{ name: "USER.md", text: "Likes short sentences." }]);
+  assert.deepEqual(writer.memory.map((file) => [file.name, file.text]), [["USER.md", "Likes short sentences."]], "a memory file carries its key, but the name and text are the file's own");
   assert.match(writer.instructions, /## Identity\n\nName: Quill/);
 
   const reasons = Object.fromEntries(preview.skipped.map((skip) => [skip.path, skip.reason]));
@@ -890,4 +893,501 @@ test("names and file names from other workspaces are made safe", () => {
   assert.equal(safeFileName("..\\..\\boot.ini", ".md"), "boot.ini.md");
   assert.equal(safeFileName(".hidden.md", ".md"), "hidden.md");
   assert.equal(safeFileName("weather", ""), "weather");
+});
+
+// ---------- Workspace selection: choosing what to import (keys, selections, bounded preview) ----------
+
+/** The key a file must have, computed here the way the importer does, so the format is pinned by a test. */
+const expectedKey = (kind: "skill" | "memory", relativePath: string) =>
+  `${kind === "skill" ? "s" : "m"}_${createHash("sha256").update(`${kind}\u0000${relativePath}`).digest("base64url")}`;
+
+/** A small gateway stand-in whose body is whatever the test sets last. */
+function testRoutes(home: string, workspace: WorkspaceImportTarget = recorder().target) {
+  let current: unknown = {};
+  const answers: Array<{ status: number; body: Record<string, unknown> }> = [];
+  const routes = createImportRoutes({
+    rpc: {} as never, mcpNames: async () => [], saveMcp: async () => ({}), adoptSession: async () => ({ slug: "adopted" }),
+    workspace, allowedRoots: [home],
+    send: (_res, status, body) => { answers.push({ status, body: body as Record<string, unknown> }); },
+    readBody: async () => current, requireJson: () => {},
+  });
+  const post = async (path: string, body: unknown) => {
+    current = body;
+    answers.length = 0;
+    assert.ok(await routes.handle({ method: "POST" } as never, {} as never, new URL(`http://gateway.test${path}`)));
+    return answers[0];
+  };
+  return { post };
+}
+
+/** The same routes, reading the body the way the gateway does: bytes first, JSON after. */
+function httpRoutes(home: string, workspace: WorkspaceImportTarget) {
+  const answers: Array<{ status: number; body: Record<string, unknown> }> = [];
+  const routes = createImportRoutes({
+    rpc: {} as never, mcpNames: async () => [], saveMcp: async () => ({}), adoptSession: async () => ({ slug: "adopted" }),
+    workspace, allowedRoots: [home],
+    send: (_res, status, body) => { answers.push({ status, body: body as Record<string, unknown> }); },
+    readBody, requireJson,
+  });
+  const post = async (path: string, raw: string) => {
+    answers.length = 0;
+    const req = { method: "POST", headers: { "content-type": "application/json" }, async *[Symbol.asyncIterator]() { yield Buffer.from(raw); } };
+    assert.ok(await routes.handle(req as never, {} as never, new URL(`http://gateway.test${path}`)));
+    return answers[0];
+  };
+  return { post };
+}
+
+test("workspace selection: keys are opaque 45-character hashes of a path inside the Bot, the same on Hermes and OpenClaw", async (t) => {
+  const home = await folder(t);
+  const root = await hermesHome(home);
+  const preview = await previewHermes(root, [home]);
+  for (const bot of preview.bots) {
+    for (const skill of bot.skills) assert.match(skill.key, /^s_[A-Za-z0-9_-]{43}$/, `skill key ${skill.key} is 45 characters`);
+    for (const memory of bot.memory) assert.match(memory.key, /^m_[A-Za-z0-9_-]{43}$/, `memory key ${memory.key} is 45 characters`);
+  }
+  const main = preview.bots.find((bot) => bot.key === ".")!;
+  const key = (items: Array<{ name: string; key: string }>, name: string) => items.find((item) => item.name === name)!.key;
+  assert.equal(key(main.skills, "sdlc-review"), expectedKey("skill", "skills/devops/sdlc-review/SKILL.md"), "a category skill hashes its path from the Bot");
+  assert.equal(key(main.skills, "research-notes"), expectedKey("skill", "skills/research/notes/SKILL.md"));
+  assert.equal(key(main.skills, "quick"), expectedKey("skill", "skills/quick.md"), "a loose skill hashes its own file");
+  assert.equal(key(main.memory, "MEMORY.md"), expectedKey("memory", "memories/MEMORY.md"));
+  assert.equal(key(main.memory, "2026-12-01.md"), expectedKey("memory", "memory/2026-12-01.md"));
+  assert.equal(key(main.memory, "USER-root.md"), expectedKey("memory", "USER.md"), "a copy keeps the key of the path it came from");
+  const coder = preview.bots.find((bot) => bot.key === "profiles/coder")!;
+  assert.equal(key(coder.skills, "tdd"), expectedKey("skill", "skills/software-development/tdd/SKILL.md"));
+
+  // Reading one Bot alone doesn't move a key: a selection made from the wide preview still matches.
+  const alone = await previewHermes(root, [home], { keys: ["."] });
+  assert.deepEqual(botOf(alone, ".").skills.map((skill) => skill.key), main.skills.map((skill) => skill.key));
+  const again = await previewHermes(root, [home]);
+  assert.deepEqual(botOf(again, "profiles/coder").memory.map((file) => file.key), coder.memory.map((file) => file.key));
+
+  // OpenClaw hashes paths from the workspace the same way.
+  const clawRoot = path.join(home, ".openclaw", "workspace");
+  await put(path.join(clawRoot, "SOUL.md"), "Be kind.");
+  await put(path.join(clawRoot, "MEMORY.md"), "Notes.");
+  await put(path.join(clawRoot, "memory", "2026-12-01.md"), "Daily.");
+  await put(path.join(clawRoot, "skills", "weather", "SKILL.md"), "Forecast.");
+  const claw = (await previewOpenClaw(clawRoot, [home])).bots[0];
+  assert.equal(claw.skills[0].key, expectedKey("skill", "skills/weather/SKILL.md"));
+  assert.deepEqual(claw.memory.map((file) => file.key), [expectedKey("memory", "MEMORY.md"), expectedKey("memory", "memory/2026-12-01.md")]);
+});
+
+function botOf<T extends { key: string }>(preview: { bots: T[] }, key: string): T {
+  const found = preview.bots.find((bot) => bot.key === key);
+  assert.ok(found, `a Bot ${key}`);
+  return found as T;
+}
+
+test("workspace selection: a Bot keeps everything, all but a few, or only a few, and no choice at all keeps it all", async (t) => {
+  const home = await folder(t);
+  const root = await hermesHome(home);
+  const preview = await previewHermes(root, [home]);
+  const main = botOf(preview, ".");
+  const skill = (name: string) => main.skills.find((entry) => entry.name === name)!.key;
+  const memory = (name: string) => main.memory.find((entry) => entry.name === name)!.key;
+  const run = async (selections?: BotSelection[]) => {
+    const rec = recorder();
+    const result = await importWorkspace({ source: "hermes", root, keys: [".", "profiles/coder"], allowedRoots: [home], ...(selections ? { selections } : {}) }, rec.target);
+    return { rec, result };
+  };
+
+  // No `selections` at all: exactly what the importer did before.
+  const everything = await run();
+  assert.deepEqual(everything.result.imported.map((bot) => [bot.key, bot.memory, bot.skills]), [[".", 4, 5], ["profiles/coder", 1, 1]]);
+  assert.deepEqual(everything.result.notImported, []);
+  assert.equal(everything.result.imported[0].excludedSkills, undefined, "nothing is reported as left out when nothing was");
+
+  // Everything except one skill and one memory file.
+  const allBut = await run([
+    { botKey: ".", skills: { mode: "all", exclude: [skill("weather")] }, memory: { mode: "all", exclude: [memory("USER-root.md")] } },
+    { botKey: "profiles/coder", skills: { mode: "all", exclude: [] } },
+  ]);
+  assert.deepEqual(allBut.rec.skills.map(([, name]) => name).sort(), ["notes", "quick", "research-notes", "sdlc-review", "tdd"]);
+  assert.deepEqual(allBut.rec.memory.map(([, name]) => name), ["MEMORY.md", "USER.md", "2026-12-01.md", "USER-memory.md", "MEMORY.md"]);
+  assert.deepEqual(allBut.result.imported.map((bot) => [bot.excludedSkills, bot.excludedMemory]), [[1, 1], [undefined, undefined]]);
+  assert.deepEqual(allBut.result.imported[0].skipped.filter((skip) => /weather|USER/.test(skip.path)), [], "leaving something out is not a skip");
+  assert.deepEqual([allBut.result.imported[0].skippedSkills, allBut.result.imported[0].skippedMemory], [0, 0]);
+
+  // Only two entries of the default agent, and only one of the profile.
+  const only = await run([
+    { botKey: ".", skills: { mode: "only", include: [skill("weather"), skill("quick")] }, memory: { mode: "only", include: [memory("MEMORY.md")] } },
+    { botKey: "profiles/coder", skills: { mode: "only", include: [] } },
+  ]);
+  assert.deepEqual(only.result.imported.map((bot) => [bot.key, bot.memory, bot.skills]), [[".", 1, 2], ["profiles/coder", 1, 0]]);
+  assert.deepEqual(only.result.imported[0].skipped.filter((skip) => skip.reason === "limit" || /weather|quick\.md/.test(skip.path)), []);
+
+  // An empty `only` list keeps nothing: a Bot with instructions still comes over, with them alone.
+  const none = await run([
+    { botKey: ".", skills: { mode: "only", include: [] }, memory: { mode: "only", include: [] } },
+    { botKey: "profiles/coder", skills: { mode: "only", include: [] }, memory: { mode: "only", include: [] } },
+  ]);
+  assert.deepEqual(none.result.imported.map((bot) => [bot.key, bot.instructions, bot.memory, bot.skills, bot.excludedSkills, bot.excludedMemory]),
+    [[".", true, 0, 0, 5, 6], ["profiles/coder", true, 0, 0, 1, 1]], "both have instructions, so both come over as themselves");
+  assert.deepEqual(none.result.notImported, []);
+});
+
+/** A profile where 390 memory files and a 49-file skill spend nearly the whole budget, before a small skill. */
+async function crowdedProfile(home: string) {
+  const root = path.join(home, ".hermes");
+  const sena = path.join(root, "profiles", "sena");
+  await put(path.join(sena, "SOUL.md"), "You are Sena.");
+  await mkdir(path.join(sena, "memories"), { recursive: true });
+  for (let n = 0; n < 390; n++) await writeFile(path.join(sena, "memories", `${String(n).padStart(3, "0")}.md`), `Note ${n}.`);
+  const big = path.join(sena, "skills", "big");
+  await put(path.join(big, "SKILL.md"), "---\nname: big\n---\nBig skill.");
+  await mkdir(path.join(big, "references"), { recursive: true });
+  for (let n = 0; n < IMPORT_LIMITS.skillFiles - 1; n++) await writeFile(path.join(big, "references", `f${String(n).padStart(2, "0")}.md`), `Support ${n}.`);
+  await put(path.join(sena, "skills", "small", "SKILL.md"), "---\nname: small\n---\nSmall skill.");
+  await put(path.join(sena, "skills", "small", "references", "guide.md"), "Guide.");
+  return root;
+}
+
+test("workspace selection: choosing a few entries of a crowded profile spends the budget on those, and only those", async (t) => {
+  const home = await folder(t);
+  const root = await crowdedProfile(home);
+  const preview = await previewHermes(root, [home], { keys: ["profiles/sena"] });
+  const sena = botOf(preview, "profiles/sena");
+  const big = sena.skills.find((entry) => entry.name === "big")!;
+  const small = sena.skills.find((entry) => entry.name === "small")!;
+  assert.ok(sena.memory.length === 390);
+  const chosenMemory = sena.memory[7];
+
+  // Everything: the small skill's support files arrive after the big one has spent what is left.
+  const all = recorder();
+  const allResult = await importWorkspace({ source: "hermes", root, keys: ["profiles/sena"], allowedRoots: [home] }, all.target);
+  // Soul, 390 memory files and the two SKILL.md files come first; the big skill gets whatever is left and the
+  // small skill, read after it, gets nothing.
+  const roomLeft = IMPORT_LIMITS.files - (1 + 390 + 2);
+  assert.deepEqual(all.skills.map(([, name, files]) => [name, files]), [["big", roomLeft], ["small", 0]], "the budget ends inside the big skill");
+  assert.ok(allResult.imported[0].skippedSkillFiles > 0);
+
+  // A few chosen entries: the big skill is never read and never walked, so the small one comes over whole.
+  const picked = recorder();
+  const result = await importWorkspace({
+    source: "hermes", root, keys: ["profiles/sena"], allowedRoots: [home],
+    selections: [{
+      botKey: "profiles/sena",
+      skills: { mode: "only", include: [small.key] },
+      memory: { mode: "only", include: [chosenMemory.key] },
+    }],
+  }, picked.target);
+  assert.deepEqual(picked.created.map((bot) => bot.name), ["sena"]);
+  assert.deepEqual(picked.memory, [["sena", chosenMemory.name]], "only the chosen memory file was read");
+  assert.deepEqual(picked.skills, [["sena", "small", 1]], "only the chosen skill, with its own file");
+  assert.deepEqual([result.imported[0].memory, result.imported[0].skills, result.imported[0].skillFiles], [1, 1, 1]);
+  assert.deepEqual([result.imported[0].skippedSkillFiles, result.imported[0].skippedSkills, result.imported[0].skippedMemory], [0, 0, 0]);
+  assert.deepEqual(result.imported[0].skipped, [], "nothing was skipped: the rest was simply not chosen");
+  assert.deepEqual([result.imported[0].excludedSkills, result.imported[0].excludedMemory], [1, 389]);
+  assert.equal(big.key, sena.skills.find((entry) => entry.key === big.key)!.key, "the key it was chosen by never changed");
+});
+
+test("workspace selection: a preview cut short says which part of which Bot is missing, and reading that Bot alone brings it all", async (t) => {
+  const home = await folder(t);
+  const root = await starvedHome(home, "files");
+  const preview = await previewHermes(root, [home]);
+  const alpha = botOf(preview, "profiles/alpha");
+  const sena = botOf(preview, "profiles/sena");
+  assert.deepEqual(alpha.incomplete, { memory: true }, "only the part that hit the limit is flagged");
+  assert.deepEqual(sena.incomplete, { bot: true, skills: true, memory: true }, "its soul, memory and skills were all left behind the limit");
+
+  // The same check as the dialog sees it, through the route.
+  const { post } = testRoutes(home);
+  const answer = await post("/api/import/workspace/preview", { source: "hermes", root });
+  assert.equal(answer.status, 200);
+  const body = answer.body.preview as { bots: Array<{ key: string; incomplete?: unknown }> };
+  assert.deepEqual(body.bots.find((bot) => bot.key === "profiles/sena")?.incomplete, { bot: true, skills: true, memory: true });
+
+  const alone = await previewHermes(root, [home], { keys: ["profiles/sena"] });
+  assert.equal(botOf(alone, "profiles/sena").incomplete, undefined, "picked alone it gets the whole budget");
+  assert.deepEqual([botOf(alone, "profiles/sena").memory.length, botOf(alone, "profiles/sena").skills.length], [1, 5]);
+  const rec = recorder();
+  const result = await importWorkspace({ source: "hermes", root, keys: ["profiles/sena"], allowedRoots: [home] }, rec.target);
+  assert.deepEqual(result.imported.map((bot) => [bot.memory, bot.skills]), [[1, 5]]);
+
+  // The preview route's optional keys re-examine one Bot and leave the rest out of the answer.
+  const one = await post("/api/import/workspace/preview", { source: "hermes", root, keys: ["profiles/sena"] });
+  assert.deepEqual((one.body.preview as { bots: Array<{ key: string }> }).bots.map((bot) => bot.key), ["profiles/sena"]);
+});
+
+test("workspace selection: identical Hermes memory copies share one row and all of its keys; different copies keep their own", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "SOUL.md"), "You are Hermes.");
+  await put(path.join(root, "memories", "MEMORY.md"), "Deploys go out on Tuesdays.");
+  await put(path.join(root, "MEMORY.md"), "Deploys go out on Tuesdays.");
+  await put(path.join(root, "memories", "USER.md"), "Prefers metric units.");
+  await put(path.join(root, "USER.md"), "Old preferences: imperial units.");
+  await put(path.join(root, "memory", "USER.md"), "Old preferences: imperial units.");
+  const preview = await previewHermes(root, [home]);
+  const draft = botOf(preview, ".");
+  const memory = draft.memory.find((file) => file.name === "MEMORY.md")!;
+  assert.deepEqual(memory.keys, [expectedKey("memory", "memories/MEMORY.md"), expectedKey("memory", "MEMORY.md")], "one row groups both copies");
+  assert.deepEqual(memory.keys, [memory.key, ...(memory.keys ?? []).slice(1)]);
+  const user = draft.memory.find((file) => file.name === "USER.md")!;
+  assert.equal(user.keys, undefined, "copies whose text differs are their own rows");
+  const legacy = draft.memory.find((file) => file.name === "USER-root.md")!;
+  assert.deepEqual(legacy.keys, [expectedKey("memory", "USER.md"), expectedKey("memory", "memory/USER.md")], "the two old copies with the same text share a row");
+
+  // Unchecking the grouped row excludes every key it was found under: neither copy comes back.
+  const both = recorder();
+  const none = await importWorkspace({
+    source: "hermes", root, keys: ["."], allowedRoots: [home],
+    selections: [{ botKey: ".", memory: { mode: "all", exclude: memory.keys! } }],
+  }, both.target);
+  assert.deepEqual(both.memory.map(([, name]) => name), ["USER.md", "USER-root.md"]);
+  assert.deepEqual([none.imported[0].excludedMemory, none.imported[0].skipped], [2, []]);
+
+  // One key of the pair leaves the other copy in, which is why the row sends them together.
+  const one = recorder();
+  await importWorkspace({
+    source: "hermes", root, keys: ["."], allowedRoots: [home],
+    selections: [{ botKey: ".", memory: { mode: "all", exclude: [memory.key] } }],
+  }, one.target);
+  assert.equal(one.memory.length, 3);
+  assert.ok(one.memory.some(([, name]) => name === "MEMORY.md"), "the copy the selection didn't name is still imported");
+});
+
+test("workspace selection: a Bot emptied of everything is kept for its instructions, and refused as nothing-selected without them", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "profiles", "voice", "SOUL.md"), "You are Voice.");
+  await put(path.join(root, "profiles", "voice", "memories", "MEMORY.md"), "Notes.");
+  await put(path.join(root, "profiles", "voice", "skills", "weather", "SKILL.md"), "Forecast.");
+  await put(path.join(root, "profiles", "bare", "memories", "MEMORY.md"), "Bare notes.");
+  await put(path.join(root, "profiles", "bare", "skills", "weather", "SKILL.md"), "Forecast.");
+  const rec = recorder();
+  const result = await importWorkspace({
+    source: "hermes", root, keys: ["profiles/voice", "profiles/bare"], allowedRoots: [home],
+    selections: [
+      { botKey: "profiles/voice", skills: { mode: "only", include: [] }, memory: { mode: "only", include: [] } },
+      { botKey: "profiles/bare", skills: { mode: "only", include: [] }, memory: { mode: "only", include: [] } },
+    ],
+  }, rec.target);
+  assert.deepEqual(rec.created.map((bot) => bot.name), ["voice"], "only the Bot with a soul is created");
+  assert.deepEqual(result.imported.map((bot) => [bot.key, bot.instructions, bot.memory, bot.skills]), [["profiles/voice", true, 0, 0]]);
+  assert.deepEqual(result.notImported.map((bot) => [bot.key, bot.reason]), [["profiles/bare", "nothing-selected"]]);
+  assert.deepEqual(result.notImported[0].skipped, [], "the user's choice is not a skip");
+  const folders = await readdir(path.join(root, "profiles"));
+  assert.ok(folders.includes("bare"), "the Hermes profile is untouched: nothing was created for it");
+});
+
+test("workspace selection: a content choice that no longer matches the disk answers 409 before any Bot is created", async (t) => {
+  const home = await folder(t);
+  const root = await hermesHome(home);
+  const rec = recorder();
+  const { post } = testRoutes(home, rec.target);
+  const stale = expectedKey("skill", "skills/weather/SKILL.md");
+  await rm(path.join(root, "skills", "weather"), { recursive: true, force: true });
+  const answer = await post("/api/import/workspace", {
+    source: "hermes", root, keys: [".", "profiles/coder"],
+    selections: [
+      { botKey: ".", skills: { mode: "only", include: [stale] } },
+      { botKey: "profiles/coder", skills: { mode: "all", exclude: [] } },
+    ],
+  });
+  assert.equal(answer.status, 409);
+  assert.match(String(answer.body.error), /out of date/);
+  assert.deepEqual(rec.created, [], "not even the Bot whose content was still valid was made");
+
+  // A memory file deleted between the preview and the import is caught the same way.
+  const staleMemory = expectedKey("memory", "memories/MEMORY.md");
+  await rm(path.join(root, "memories", "MEMORY.md"), { force: true });
+  await put(path.join(root, "skills", "weather", "SKILL.md"), "Forecast."); // the skill is back; the memory is not
+  const second = await post("/api/import/workspace", {
+    source: "hermes", root, keys: ["."],
+    selections: [{ botKey: ".", memory: { mode: "all", exclude: [staleMemory] } }],
+  });
+  assert.equal(second.status, 409);
+});
+
+test("workspace selection: the preview route sends a bounded, sanitized fragment of memory and never the bodies", async (t) => {
+  const home = await folder(t);
+  const sena = path.join(home, ".hermes", "profiles", "sena");
+  const soul = `# Sena\n${"soul ".repeat(600)}END-OF-SOUL`;
+  const long = `# Memory\n${"line of memory ".repeat(400)}\u202eREVERSED\u0001\u001b[31mEND-OF-MEMORY`;
+  await put(path.join(sena, "SOUL.md"), soul);
+  await put(path.join(sena, "memories", "MEMORY.md"), long);
+  for (let n = 0; n < 280; n++) {
+    await put(path.join(sena, "memories", `note-${String(n).padStart(3, "0")}.md`), `note ${n} ${"x".repeat(4096)}`);
+  }
+  await put(path.join(sena, "skills", "deploy", "SKILL.md"), "---\nname: Deploy it\ndescription: Ships the thing, safely and quickly.\n---\nSECRET SKILL BODY");
+  await put(path.join(sena, "skills", "deploy", "references", "guide.md"), "GUIDE BODY");
+  await put(path.join(sena, "skills", "deploy", "scripts", "run.sh"), "SCRIPT BODY");
+  const { post } = testRoutes(home);
+  const answer = await post("/api/import/workspace/preview", { source: "hermes", root: path.join(home, ".hermes") });
+  assert.equal(answer.status, 200);
+  const preview = answer.body.preview as {
+    bots: Array<{
+      instructions: string; instructionsTruncated?: boolean; memory: Array<{ key: string; keys?: string[]; name: string; preview: string; truncated: boolean; bytes: number }>;
+      skills: Array<{ key: string; name: string; description: string; supportFileCount: number; files?: Array<{ path: string }> }>;
+    }>;
+    previewCapReached?: boolean;
+  };
+  const bot = preview.bots[0];
+  assert.equal(bot.memory.length, 281);
+  const memory = bot.memory.find((item) => item.name === "MEMORY.md")!;
+  assert.equal(Array.from(memory.preview).length <= PREVIEW_LIMITS.memoryChars, true);
+  assert.equal(memory.truncated, true);
+  assert.equal(memory.bytes, Buffer.byteLength(long));
+  assert.doesNotMatch(memory.preview, /END-OF-MEMORY/u, "the rest of the file stays on disk");
+  assert.doesNotMatch(memory.preview, /[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u202a-\u202e]/u, "controls and bidi characters are sanitized on screen");
+  assert.equal(bot.instructions.length, PREVIEW_LIMITS.instructionsChars);
+  assert.equal(bot.instructionsTruncated, true);
+  assert.doesNotMatch(JSON.stringify(answer.body), /END-OF-SOUL/, "the whole instructions never travel either");
+
+  const skill = bot.skills[0];
+  assert.equal(skill.name, "Deploy it", "the visible name comes from the skill's frontmatter");
+  assert.equal(skill.description, "Ships the thing, safely and quickly.");
+  assert.equal(skill.supportFileCount, 2);
+  assert.deepEqual(skill.files?.map((file) => file.path).sort(), ["references/guide.md", "scripts/run.sh"]);
+  assert.doesNotMatch(JSON.stringify(answer.body), /SECRET SKILL BODY|GUIDE BODY|SCRIPT BODY/, "no skill text reaches the browser");
+
+  assert.equal(preview.previewCapReached, true, "281 previews add up past the 256 KiB the answer may carry");
+  const empty = bot.memory.filter((item) => item.preview === "");
+  assert.ok(empty.length > 0);
+  assert.ok(empty.every((item) => item.truncated), "a preview past the cap says it was cut");
+});
+
+test("workspace selection: a skill with a long or absent frontmatter still gets a short, safe row", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "SOUL.md"), "You are Hermes.");
+  await put(path.join(root, "skills", "long", "SKILL.md"), `---\nname: ${"n".repeat(400)}\ndescription: ${"d".repeat(1000)}\n---\nBody.`);
+  await put(path.join(root, "skills", "plain", "SKILL.md"), "---\nname: [not, a, string]\n---\nBody.");
+  await put(path.join(root, "skills", "absent", "SKILL.md"), "No frontmatter at all.");
+  const { post } = testRoutes(home);
+  const answer = await post("/api/import/workspace/preview", { source: "hermes", root });
+  const skills = (answer.body.preview as { bots: Array<{ skills: Array<{ name: string; description: string }> }> }).bots[0].skills;
+  const byName = Object.fromEntries(skills.map((skill) => [skill.name, skill.description]));
+  assert.equal(Array.from(Object.keys(byName)[0]).length <= PREVIEW_LIMITS.skillNameChars, true);
+  assert.equal(skills.find((skill) => skill.name === "plat") ?? skills.find((skill) => skill.description === ""), skills.find((skill) => !skill.description), "a missing description stays empty");
+  assert.equal(skills.find((skill) => skill.name === "absent")?.description, "");
+  const longRow = skills.find((skill) => skill.name.startsWith("nnn"))!;
+  assert.equal(Array.from(longRow.name).length <= PREVIEW_LIMITS.skillNameChars, true);
+  assert.equal(Array.from(longRow.description).length <= PREVIEW_LIMITS.skillDescriptionChars, true);
+});
+
+test("workspace selection: the import route takes a 192 KiB body and refuses choices it can't trust", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "SOUL.md"), "You are Hermes.");
+  const created: string[] = [];
+  const target: WorkspaceImportTarget = {
+    createBot: async ({ name }) => { created.push(name); return { slug: name.toLowerCase() }; },
+    writeMemory: async () => {}, writeSkill: async () => {},
+  };
+  const { post } = httpRoutes(home, target);
+  // The body limit is read before parsing: more than the old 16 KiB is fine, more than 192 KiB is not.
+  const padded = await post("/api/import/workspace", JSON.stringify({ source: "hermes", root, keys: ["."], padding: "x".repeat(60 * 1024) }));
+  assert.equal(padded.status, 200);
+  assert.deepEqual(created, ["Hermes"]);
+  const huge = await post("/api/import/workspace", JSON.stringify({ source: "hermes", root, keys: ["."], padding: "x".repeat(192 * 1024) }));
+  assert.equal(huge.status, 413, "a body past 192 KiB never reaches the importer");
+
+  const routes = testRoutes(home, target);
+  const skill = `s_${"a".repeat(43)}`;
+  const memory = `m_${"b".repeat(43)}`;
+  const send = (body: Record<string, unknown>) => routes.post("/api/import/workspace", { source: "hermes", root, keys: ["."], ...body });
+
+  assert.equal((await send({ selections: [{ botKey: ".", skills: { mode: "only", include: [`s_${"a".repeat(42)}`] } }] })).status, 400, "a key that isn't one is refused");
+  assert.equal((await send({ selections: [{ botKey: ".", memory: { mode: "all", exclude: [skill] } }] })).status, 400, "a skill key isn't a memory key");
+  assert.equal((await send({ selections: [{ botKey: ".", skills: { mode: "all", exclude: [skill] } }, { botKey: ".", memory: { mode: "only", include: [] } }] })).status, 400, "one choice per Bot");
+  assert.equal((await send({ selections: [{ botKey: "profiles/ghost", skills: { mode: "only", include: [] } }] })).status, 400, "a choice for a Bot that wasn't picked");
+  assert.equal((await send({ selections: [{ botKey: ".", skills: { mode: "only", include: Array.from({ length: 401 }, () => skill) } }] })).status, 400, "no more than 400 skill keys");
+  assert.equal((await send({ selections: Array.from({ length: 51 }, () => ({ botKey: ".", memory: { mode: "only", include: [memory] } })) })).status, 400, "no more than 50 Bots in a selection");
+  assert.equal((await send({ keys: Array.from({ length: 51 }, () => ".") })).status, 400, "50 keys are counted before deduping");
+  assert.equal((await routes.post("/api/import/workspace", { source: "hermes", root: `/${"x".repeat(4096)}`, keys: ["."] })).status, 400, "a folder path past 4096 characters is refused");
+  assert.equal((await send({ selections: [{ botKey: ".", skills: { mode: "only", include: Array.from({ length: 400 }, (_, n) => `s_${String(n).padStart(43, "a")}`) } }] })).status, 409, "400 keys pass validation and only then turn out not to match the disk");
+});
+
+test("workspace selection: an excluded direct skill is never descended into as a category folder, and symlinked SKILL.md is never treated as discovered", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  const outside = await folder(t);
+  await put(path.join(outside, "secret.md"), "Outside.");
+  await put(path.join(root, "SOUL.md"), "You are Hermes.");
+  await put(path.join(root, "skills/kept/SKILL.md"), "# Kept");
+  await put(path.join(root, "skills/heavy/SKILL.md"), "# Heavy");
+  await put(path.join(root, "skills/heavy/references/SKILL.md"), "# Nested inside excluded skill");
+  try { await symlink(outside, path.join(root, "skills/heavy/linked-dir"), process.platform === "win32" ? "junction" : "dir"); }
+  catch { /* skip symlink assertion if platform forbids symlinks */ }
+
+  const before = await previewHermes(root, [home]);
+  const heavyKey = before.bots[0].skills.find((skill) => skill.name === "heavy")!.key;
+  const written: string[] = [];
+  const target: WorkspaceImportTarget = {
+    createBot: async () => ({ slug: "hermes" }),
+    writeMemory: async () => {},
+    writeSkill: async (_slug, skill) => { written.push(skill.name); },
+  };
+  const result = await importWorkspace(
+    { source: "hermes", root, keys: ["."], allowedRoots: [home], selections: [{ botKey: ".", skills: { mode: "all", exclude: [heavyKey] } }] },
+    target,
+  );
+  assert.deepEqual(written, ["kept"], "excluded direct skill's subfolders are never scanned as category skills");
+  assert.equal(result.imported[0].skipped.length, 0, "excluded skill's symlinked subfolder produces zero skips");
+  assert.equal(result.imported[0].excludedSkills, 1);
+
+  // Replacing heavy/SKILL.md with a symlink makes the old key fail with 409 instead of passing lstat as a regular file.
+  await rm(path.join(root, "skills/heavy/SKILL.md"));
+  try { await symlink(path.join(outside, "secret.md"), path.join(root, "skills/heavy/SKILL.md")); }
+  catch { return t.skip("links need extra privileges here"); }
+  await assert.rejects(
+    importWorkspace(
+      { source: "hermes", root, keys: ["."], allowedRoots: [home], selections: [{ botKey: ".", skills: { mode: "all", exclude: [heavyKey] } }] },
+      target,
+    ),
+    (error: Error & { status?: number }) => error.status === 409,
+  );
+});
+
+test("workspace selection: preview sanitizes instructions, bot names, skill metadata and zero-width characters", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "SOUL.md"), "Safe \u202eoverride\u200b and\x07 bell\u{e0001} text");
+  await put(path.join(root, "IDENTITY.md"), "Name: \u202eBot\u200cName");
+  await put(path.join(root, "skills/clean/SKILL.md"), "---\nname: Clean\u202eSkill\u200b\ndescription: Desc\u2060\u202e\x07text\n---\n# Body");
+  const { post } = testRoutes(home);
+  const answer = await post("/api/import/workspace/preview", { source: "hermes", root });
+  assert.equal(answer.status, 200);
+  const bot = (answer.body.preview as { bots: Array<{ name: string; instructions: string; skills: Array<{ name: string; description: string }> }> }).bots[0];
+  assert.equal(bot.name, "BotName");
+  assert.equal(bot.instructions.includes("\u202e"), false);
+  assert.equal(bot.instructions.includes("\u200b"), false);
+  assert.equal(bot.instructions.includes("\u{e0001}"), false);
+  assert.equal(bot.instructions.includes("\x07"), false);
+  assert.equal(bot.skills[0].name, "CleanSkill");
+  assert.equal(bot.skills[0].description, "Desc·text");
+});
+
+test("workspace selection: secret loose skill files stay secret and skipped kept entries do not report nothing-selected", async (t) => {
+  const home = await folder(t);
+  const root = path.join(home, ".hermes");
+  await put(path.join(root, "skills/credentials.md"), "API_KEY=secret");
+  await put(path.join(root, "skills/kept/SKILL.md"), "# Kept");
+  await put(path.join(root, "skills/left-out/SKILL.md"), "# Left out");
+  const before = await previewHermes(root, [home]);
+  const keptKey = before.bots[0].skills.find((skill) => skill.name === "kept")!.key;
+  const target: WorkspaceImportTarget = {
+    createBot: async () => ({ slug: "hermes" }),
+    writeMemory: async () => {},
+    writeSkill: async () => {},
+  };
+  const imported = await importWorkspace(
+    { source: "hermes", root, keys: ["."], allowedRoots: [home], selections: [{ botKey: ".", skills: { mode: "only", include: [keptKey] } }] },
+    target,
+  );
+  assert.equal(imported.imported[0].excludedSkills, 1, "credentials.md is reported as secret, not counted as excluded");
+  assert.equal(imported.imported[0].skipped.some((skip) => skip.path === "skills/credentials.md" && skip.reason === "secret"), true);
+
+  // If the only kept skill grew too large after preview, report empty instead of nothing-selected.
+  await put(path.join(root, "skills/kept/SKILL.md"), "x".repeat(IMPORT_LIMITS.fileBytes + 64));
+  const emptyResult = await importWorkspace(
+    { source: "hermes", root, keys: ["."], allowedRoots: [home], selections: [{ botKey: ".", skills: { mode: "only", include: [keptKey] } }] },
+    target,
+  );
+  assert.equal(emptyResult.imported.length, 0);
+  assert.equal(emptyResult.notImported[0].reason, "empty");
 });

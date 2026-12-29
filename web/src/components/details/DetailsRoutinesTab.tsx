@@ -1,27 +1,37 @@
 import { useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowLeft, Clock, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { ModelLabel, ModelPicker, modelDisplayName } from "../ModelPicker";
+import { ArrowLeft, ChevronRight, Clock, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ModelLabel, ModelPicker, modelDisplayName, savedModelNote } from "../ModelPicker";
 import { IconButton, Pill, Switch } from "../ui";
-import { openDialog, selectThread, toast, updateRoutineAlerts, useApp } from "../../store";
+import { openDialog, selectThread, toast, useApp } from "../../store";
+import { updateRoutineAlerts } from "../../store/routineRuns";
 import type { Bot, ModelSelection, ScheduledTask } from "../../lib/types";
 import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
 import "../routines.css";
 import { anyAlert, effectiveAlerts, isLocalRoutineTask, observedFailureStreak, REPEATED_FAILURE_THRESHOLD, routineOwner, routinePlace } from "../../lib/routineAlerts";
-import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, localDateTime, moveRoutineToChat, readRoutineProgress, removeRoutine, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
+import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isCompletedOneShotRoutine, isFrequentContinueRoutine, isLocalBot, isRoutineRunning, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, reportedRoutineRunStatus, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, saveRoutineModel, scheduleText, setRoutineModel, testRoutine, testRoutineGate, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
+import { modelSelectionsEqual } from "../../lib/botModel";
 import { shellWithCard } from "../../lib/t3Cards";
 import { threadKey } from "../../lib/t3";
 import { useScopedModelLabelData } from "../../lib/useModelPickerData";
 import { noteEnvironmentFeature, noteFeature, useEnvironmentFeature, useT3Features } from "../../lib/t3Extensions";
 import { RichMarkdown } from "../RichMarkdown";
 import { checkRoutineAdvanced, RoutineAdvancedFields, type RoutineAdvanced } from "../RoutineAdvancedFields";
+import type { RoutineModelRef } from "../../../../shared/routine-advanced.mts";
+import { saveGatewayRoutineChain } from "../../lib/routineChains";
+import { RoutineFailoverLine } from "../ModelFailoverNotice";
+import { StarterRoutineDialog } from "../StarterRoutineDialog";
+import { routineReadyBots } from "../../lib/starterRoutines";
+import { RoutineHandoffBadge, RoutineHandoffsSection } from "../RoutineHandoffs";
+import { useRoutineHandoffs, type RoutineHandoff } from "../../lib/routineHandoffs";
+import { useT } from "../../i18n";
 
 export function DetailsSection({ title, children, action, headingRef, headingTabIndex }: { title: string; children: React.ReactNode; action?: React.ReactNode; headingRef?: React.Ref<HTMLDivElement>; headingTabIndex?: number }) {
   return (
     <div className="mb-5">
       <div ref={headingRef} tabIndex={headingTabIndex} className="mb-1.5 flex items-center rounded px-1 text-[12.5px] text-muted outline-none focus-visible:ring-2 focus-visible:ring-fg/40">
-        {title}
-        <span className="ml-auto">{action}</span>
+        {title && <h3 className="font-medium">{title}</h3>}
+        {action && <span className="ml-auto">{action}</span>}
       </div>
       {children}
     </div>
@@ -41,36 +51,161 @@ export function DetailsRoutinesTab({
   onCreate: () => void;
   routinesOnly: boolean;
 }) {
+  const t = useT();
+  // One read for every row's handoff badge; nothing is shown until a routine has handed something off.
+  const handoffs = useRoutineHandoffs(tasks.length ? { bot: bot.slug } : null, tasks.map((task) => task.lastRunAt ?? "").join("|")).data?.handoffs;
+  const tasksLoaded = useApp((s) => s.tasksLoaded);
+  const [starterOpen, setStarterOpen] = useState(false);
+  const [completedOpen, setCompletedOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState("");
+  const clearingRef = useRef(false);
+  const completedListId = useId();
+  const starterReady = useApp((s) => routineReadyBots({ [bot.slug]: bot }, s.machines).length > 0);
+  const machines = useApp((s) => s.machines);
+  const routineRuns = useApp((s) => s.routineRuns);
+  const routineRunsStale = useApp((s) => s.routineRunsStale);
+  const threads = useApp((s) => s.threads);
+  const threadData = useApp((s) => s.threadData);
+  const previews = useApp((s) => s.previews);
+  const localEnvId = machines?.find((machine) => machine.local)?.environmentId;
+
+  useEffect(() => {
+    setCompletedOpen(false);
+    setConfirmClear(false);
+    setClearError("");
+  }, [bot.slug]);
+
+  const activeTasks: ScheduledTask[] = [];
+  const completedTasks: ScheduledTask[] = [];
+  for (const task of tasks) {
+    const local = isLocalRoutineTask(task, localEnvId);
+    const knownRun = local ? routineRuns[task.id] : undefined;
+    const stale = routineRunsStale[task.id] === true;
+    const thread = shellWithCard({ threads, threadData, previews }, knownRun?.threadId ?? task.threadId);
+    const knownAt = knownRun ? Date.parse(knownRun.at) : NaN;
+    const dispatchAt = task.lastRunAt ? Date.parse(task.lastRunAt) : NaN;
+    const knownRunCurrent = !!knownRun && (!Number.isFinite(dispatchAt) || !Number.isFinite(knownAt) || knownAt >= dispatchAt - 5_000);
+    const currentRun = local && !stale && knownRunCurrent && !!thread?.latestRunId && thread.latestRunId === knownRun.runId;
+    const needsAttention = currentRun && !!thread?.pendingRuntimeRequest && !thread.archivedAt;
+    const runFailed = currentRun && (thread?.activityRunStatus ?? thread?.status) === "failed";
+    const streak = observedFailureStreak({ task, runRef: knownRun, stale, local, thread });
+    const actionable = needsAttention || runFailed || streak >= REPEATED_FAILURE_THRESHOLD;
+    if (isCompletedOneShotRoutine(task, { actionable })) completedTasks.push(task);
+    else activeTasks.push(task);
+  }
+
+  useEffect(() => {
+    if (completedTasks.length === 0) {
+      setConfirmClear(false);
+      setCompletedOpen(false);
+    }
+  }, [completedTasks.length]);
+
+  const clearCompleted = async () => {
+    if (clearingRef.current || completedTasks.length === 0) return;
+    clearingRef.current = true;
+    setClearing(true);
+    setClearError("");
+    const snapshot = [...completedTasks];
+    let firstError = "";
+    try {
+      for (const task of snapshot) {
+        try { await removeRoutine(task); }
+        catch (cause) { if (!firstError) firstError = cause instanceof Error ? cause.message : t("bots.routines.clearCompletedError"); }
+      }
+      if (firstError) setClearError(firstError);
+      else { setConfirmClear(false); setCompletedOpen(false); }
+    } finally {
+      clearingRef.current = false;
+      setClearing(false);
+    }
+  };
+
   return (
     <div className={routinesOnly ? "" : "routine-section"}>
+      {starterOpen && <StarterRoutineDialog initialBot={bot.slug} title="Start a routine" onClose={() => setStarterOpen(false)} />}
       <DetailsSection
-        title={routinesOnly ? "" : "Routines"}
+        title={routinesOnly ? "" : t("bots.routines.title")}
         action={
           <button
             onClick={onCreate}
             disabled={!bot.projectId}
-            aria-label="New routine"
-            className="flex min-h-9 items-center gap-1 text-fg disabled:opacity-40"
+            aria-label={t("bots.routines.newAria")}
+            className={clsx("flex min-h-9 items-center gap-1 rounded-lg px-1 text-fg enabled:hover:bg-hover disabled:opacity-40 pointer-coarse:min-h-11", !routinesOnly && "-my-1.5")}
           >
-            <Plus size={14} /> New
+            <Plus size={14} aria-hidden="true" /> {t("common.new")}
           </button>
         }
       >
-        {tasks.length === 0 ? (
-          <div className={clsx("rounded-2xl px-3.5 py-3 leading-relaxed text-muted", routinesOnly ? "flex min-h-[calc(100dvh-322px)] items-center justify-center text-center text-[18px]" : "bg-card text-[13px]")}>
-            Routines are recurring tasks this Bot runs on a schedule. Ask it in chat to set one up.
+        {tasks.length === 0 && !tasksLoaded ? (
+          <div role="status" className="rounded-2xl bg-card px-3.5 py-3 text-[13px] text-muted">{t("common.loading")}</div>
+        ) : tasks.length === 0 ? (
+          <div className={clsx("rounded-2xl px-3.5 py-3 leading-relaxed text-muted", routinesOnly ? "flex min-h-[calc(100dvh-322px)] flex-col items-center justify-center gap-4 text-center text-[18px]" : "bg-card text-[13px]")}>
+            <span>Routines are recurring tasks this Bot runs on a schedule. Ask it in chat to set one up, or start from a ready-made one.</span>
+            {starterReady && (
+              <button type="button" data-starter-routines="" onClick={() => setStarterOpen(true)}
+                className={clsx("inline-flex min-h-9 items-center gap-1.5 rounded-full bg-pill-soft px-3 pointer-coarse:min-h-11 text-[12.5px] font-medium text-fg hover:bg-active", !routinesOnly && "mt-2")}>
+                <Clock size={13} aria-hidden="true" />Pick a starter routine
+              </button>
+            )}
           </div>
         ) : (
-          <div className="overflow-hidden rounded-2xl bg-card">
-            {tasks.map((t) => <RoutineRow key={t.id} task={t} onOpen={() => onOpenRoutine(t.id)} />)}
-          </div>
+          <>
+            {activeTasks.length > 0 && (
+              <div className="overflow-hidden rounded-2xl bg-card" data-active-routines="">
+                {activeTasks.map((task) => <RoutineRow key={task.id} task={task} onOpen={() => onOpenRoutine(task.id)} handoffs={handoffs} botSlug={bot.slug} />)}
+              </div>
+            )}
+            {completedTasks.length > 0 && (
+              <div className={activeTasks.length > 0 ? "mt-3" : undefined} data-completed-routines="">
+                <div className="flex items-center gap-2 px-1">
+                  <button
+                    type="button"
+                    aria-expanded={completedOpen}
+                    aria-controls={completedListId}
+                    onClick={() => setCompletedOpen((open) => !open)}
+                    className="flex min-h-9 items-center gap-1.5 rounded-md px-1 text-[12.5px] text-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-fg pointer-coarse:min-h-11"
+                  >
+                    <ChevronRight size={14} aria-hidden="true" className={clsx("shrink-0 transition-transform", completedOpen && "rotate-90")} />
+                    <span>{t("bots.routines.completedDisclosure", { count: completedTasks.length })}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearing}
+                    onClick={() => { setClearError(""); setConfirmClear((open) => !open); }}
+                    className="ml-auto min-h-9 px-1.5 text-[12px] text-muted hover:text-fg disabled:opacity-40 pointer-coarse:min-h-11"
+                  >
+                    {t("bots.routines.clearCompleted")}
+                  </button>
+                </div>
+                {confirmClear && (
+                  <div className="mt-1.5 rounded-xl bg-elevated px-3 py-2 text-[12.5px]">
+                    <p>{t("bots.routines.clearCompletedConfirm", { count: completedTasks.length })}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Pill variant="soft" disabled={clearing} onClick={() => setConfirmClear(false)}>{t("common.cancel")}</Pill>
+                      <Pill variant="danger" disabled={clearing} onClick={() => void clearCompleted()}>{t("bots.routines.clearCompletedAction")}</Pill>
+                    </div>
+                  </div>
+                )}
+                {clearError && <p role="alert" className="mt-1.5 px-1 text-[12px] text-danger">{clearError}</p>}
+                {completedOpen && (
+                  <div id={completedListId} className="mt-1.5 overflow-hidden rounded-2xl bg-card">
+                    {completedTasks.map((task) => <RoutineRow key={task.id} task={task} completed onOpen={() => onOpenRoutine(task.id)} handoffs={handoffs} botSlug={bot.slug} />)}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
         )}
       </DetailsSection>
     </div>
   );
 }
 
-export function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () => void }) {
+export function RoutineRow({ task, completed = false, onOpen, handoffs, botSlug }: { task: ScheduledTask; /** Listed as a finished one-shot, which T3 turned off itself: nobody paused it. */ completed?: boolean; onOpen: () => void; handoffs?: readonly RoutineHandoff[]; botSlug?: string }) {
+  const t = useT();
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState("");
@@ -84,24 +219,35 @@ export function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () =
   // The conversation that produced the verified run wins over a task that was just moved to
   // another thread: a waiting run A must still be visible while task.threadId already points at B.
   const thread = useApp((s) => shellWithCard(s, knownRun?.threadId ?? task.threadId));
-  // Only the run we observed for this routine counts: a manual turn in the same conversation has
-  // its own latestRunId and must not be labelled as routine attention or failure.
-  const currentRun = local && !stale && !!knownRun && !!thread?.latestRunId && thread.latestRunId === knownRun.runId;
+  // Only the run we observed for this dispatch counts: a manual turn or an earlier dispatch in the
+  // same conversation must not be labelled as this run's attention or failure.
+  const knownAt = knownRun ? Date.parse(knownRun.at) : NaN;
+  const dispatchAt = task.lastRunAt ? Date.parse(task.lastRunAt) : NaN;
+  const knownRunCurrent = !!knownRun && (!Number.isFinite(dispatchAt) || !Number.isFinite(knownAt) || knownAt >= dispatchAt - 5_000);
+  const currentRun = local && !stale && knownRunCurrent && !!thread?.latestRunId && thread.latestRunId === knownRun.runId;
   const needsAttention = currentRun && !!thread?.pendingRuntimeRequest && !thread.archivedAt;
   const streak = observedFailureStreak({ task, runRef: knownRun, stale, local, thread });
   // T3's own dispatch record travels with the task, wherever it lives; the live run and the streak do not.
-  const failed = task.lastRunStatus === "failed" || (currentRun && (thread?.activityRunStatus ?? thread?.status) === "failed");
-  // One line, most specific first: a run state this gateway cannot vouch for comes before anything
-  // that would present an old run as current, then what the user decided (policy, pause), then a
-  // verified streak, and only then T3's dispatch status, which says nothing about the outcome.
-  const stateText = needsAttention ? "Needs attention · "
-    : stale && !!knownRun ? "Run state unavailable · "
-      : task.blockedByPolicy ? "Blocked · "
-        : !task.enabled ? "Paused · "
-          : streak >= REPEATED_FAILURE_THRESHOLD ? `${streak} observed failures · `
-            : failed ? "Failed · "
-              : "";
-  const showingFailure = !needsAttention && !(stale && !!knownRun) && !task.blockedByPolicy && task.enabled && (streak >= REPEATED_FAILURE_THRESHOLD || failed);
+  const reportedStatus = reportedRoutineRunStatus(task);
+  const queued = reportedStatus === "queued";
+  const running = reportedStatus === "running";
+  const active = queued || running;
+  const dispatchFailed = task.lastRunStatus === "failed";
+  const failed = dispatchFailed || (!active && currentRun && (thread?.activityRunStatus ?? thread?.status) === "failed");
+  // Stale execution evidence does not hide a live active state or a direct T3 dispatch failure.
+  const showStale = stale && !!knownRun && !active && !dispatchFailed;
+  // One line, most specific first: a verified wait on the current run comes first, then stale
+  // run evidence when idle, then policy/pause, then live queued/running state, then failures.
+  const stateText = needsAttention ? t("bots.routines.statusNeedsAttention")
+    : showStale ? t("bots.routines.runStateUnavailable")
+      : task.blockedByPolicy ? t("common.blocked")
+        : completed ? t("bots.routines.statusCompleted")
+          : !task.enabled ? t("common.paused")
+            : active ? (queued ? t("chat.outbox.queued") : t("projects.status.running"))
+              : streak >= REPEATED_FAILURE_THRESHOLD ? t("bots.routines.failureStreak", { count: streak })
+                : failed ? t("bots.routines.statusFailed")
+                  : "";
+  const showingFailure = !needsAttention && !showStale && !task.blockedByPolicy && task.enabled && !active && (streak >= REPEATED_FAILURE_THRESHOLD || failed);
   const stateTone = needsAttention ? "text-attention" : showingFailure ? "text-danger" : "text-muted";
   const toggle = async (enabled: boolean) => {
     if (busy.current) return;
@@ -112,8 +258,12 @@ export function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () =
     finally { busy.current = false; setPending(false); }
   };
   return <div className="border-b border-line last:border-0">
-    <div className="flex items-center gap-3 px-3.5 py-2.5">
-      <button onClick={onOpen} className="min-w-0 flex-1 text-left hover:text-muted"><span className="block truncate text-[13.5px]">{task.title}</span><span className={clsx("block text-[12px]", stateTone)}>{stateText}{scheduleText(task, timezone)}</span></button>
+    <div className="details-routine-row flex items-center gap-3 px-3.5 py-2">
+      <button type="button" onClick={onOpen} className="group min-h-11 min-w-0 flex-1 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-fg">
+        <span className="block truncate text-[13.5px] group-hover:underline">{task.title}</span>
+        <span className={clsx("block text-[12px]", stateTone)}>{stateText && `${stateText} · `}{scheduleText(task, timezone)}</span>
+        {handoffs && botSlug && <RoutineHandoffBadge handoffs={handoffs} routineId={task.id} botSlug={botSlug} />}
+      </button>
       <span className={pending ? "opacity-50" : ""}><Switch checked={task.enabled} disabled={pending} busy={pending} onChange={(v) => void toggle(v)} label={`Routine enabled: ${task.title}`} /></span>
     </div>
     {error && <p role="alert" className="px-3.5 pb-2 text-[12px] text-danger">{error}</p>}
@@ -122,9 +272,14 @@ export function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () =
 
 type RoutineEditor = "title" | "instruction" | "schedule" | "advanced" | null;
 
-function routineAdvancedOf(task: ScheduledTask): RoutineAdvanced {
+/**
+ * A routine's advanced options. Its fallback chain is T3's when T3 keeps one on the task, else the one the
+ * gateway keeps for this machine's routines (`gatewayChain`) while T3 Code doesn't store chains itself.
+ */
+function routineAdvancedOf(task: ScheduledTask, gatewayChain?: readonly RoutineModelRef[]): RoutineAdvanced {
+  const native = Array.isArray(task.fallbackModels) ? task.fallbackModels : [];
   return {
-    fallbackModels: Array.isArray(task.fallbackModels) ? task.fallbackModels : [],
+    fallbackModels: native.length ? native : [...(gatewayChain ?? [])],
     gateScript: typeof task.gateScript === "string" && task.gateScript.trim() ? task.gateScript.trim() : null,
   };
 }
@@ -165,11 +320,6 @@ function DiscardChanges({ boxRef, busy, onKeep, onDiscard }: { boxRef: React.Ref
   </div>;
 }
 
-/** A model as one string, so an unchanged pick and a real change are told apart without deep compares. */
-function modelKeyOf(selection: ModelSelection | null | undefined) {
-  return selection ? `${selection.instanceId}:${selection.model}:${(selection.options ?? []).map((option) => `${option.id}=${String(option.value)}`).sort().join(",")}` : "";
-}
-
 /** How much of a long error the card shows before asking: enough to recognise it, never a wall of text. */
 function errorPreview(error: string): string | null {
   const lines = error.split("\n");
@@ -181,6 +331,7 @@ function errorPreview(error: string): string | null {
 }
 
 export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bot; task: ScheduledTask; onBack: () => void; onEdit: () => void; leaveRef?: { current: ((next: () => void) => void) | null } }) {
+  const t = useT();
   const [confirm, setConfirm] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const busy = useRef(false);
@@ -202,6 +353,8 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const refocusEditor = useRef(false);
   // Snapshot of the routine when an editor opened, so an external edit to the same field is detected even after React re-renders.
   const openedTask = useRef<ScheduledTask | null>(null);
+  // The advanced options as the editor opened them: the baseline a save compares against.
+  const openedAdvanced = useRef<RoutineAdvanced | null>(null);
   const editIds = useId();
   const titleField = useRef<HTMLInputElement>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
@@ -221,9 +374,28 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const ownerEnvId = local ? undefined : task.environmentId;
   const ownerMachine = local ? localMachine : machines?.find((machine) => machine.environmentId === task.environmentId);
   const remoteGateState = useEnvironmentFeature(ownerEnvId, "routineGateScript");
-  const existingAdvanced = routineAdvancedOf(task);
+  // T3 Code keeps fallback chains itself once it says so; until then this gateway keeps them for its own
+  // machine's routines and runs them (server/model-failover.mts). Another machine's routine needs its T3.
+  // A chain the gateway kept before T3 could is still shown and still runs while T3's own is empty;
+  // the next save moves it to T3.
+  const nativeFallbacks = t3Features.routineFallbackModels === "supported";
+  const gatewayFallbacks = local && !nativeFallbacks;
+  const gatewayChain = useApp((s) => (local ? s.routineChains[task.id] : undefined));
+  const advancedOf = (value: ScheduledTask) => routineAdvancedOf(value, local ? gatewayChain : undefined);
+  useEffect(() => { if (local) void loadRoutineChains(); }, [local, task.id]);
+  // Chains that arrive after the editor opened fill a draft nobody has touched yet, so a save never
+  // mistakes "not loaded" for "removed".
+  useEffect(() => {
+    if (editor !== "advanced" || !openedAdvanced.current || !sameRoutineAdvanced(advancedDraft, openedAdvanced.current)) return;
+    const next = routineAdvancedOf(openedTask.current ?? task, local ? gatewayChain : undefined);
+    if (sameRoutineAdvanced(next, openedAdvanced.current)) return;
+    openedAdvanced.current = next;
+    setAdvancedDraft(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a newly loaded chain re-seeds the draft
+  }, [gatewayChain]);
+  const existingAdvanced = advancedOf(task);
   const isWebhook = task.schedule.type === "webhook";
-  const showFallbacks = t3Features.routineFallbackModels === "supported" || existingAdvanced.fallbackModels.length > 0;
+  const showFallbacks = nativeFallbacks || gatewayFallbacks || existingAdvanced.fallbackModels.length > 0;
   const gateSupported = local
     ? (t3Features.routineGateScript === "supported" || (t3Features.routineGateScript !== "unsupported" && (runtimeGateScripts || localMachine?.scheduledTaskGateScripts === true)))
     : (remoteGateState === "supported" || (remoteGateState !== "unsupported" && ownerMachine?.scheduledTaskGateScripts === true));
@@ -241,7 +413,8 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const project = useApp((s) => (bot.projectId ? s.projects[scoped(bot.projectId)] : undefined));
   const chatModel = chatModelFrom(bot, chatThread, project);
   // Watched: this screen edits the routine's fallback models, which come from its own machine.
-  const { providers } = useScopedModelLabelData({ environmentId: ownerEnvId, watch: true });
+  const modelData = useScopedModelLabelData({ environmentId: ownerEnvId, watch: true });
+  const { providers } = modelData;
   const bots = useApp((s) => s.bots);
   const records = useApp((s) => s.routineAlerts);
   const owner = routineOwner(task, Object.values(bots), records);
@@ -249,21 +422,24 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const nameOf = (selection: ModelSelection | null | undefined) => modelDisplayName(selection, providers) || "its model";
   const model = destination === "own" ? ownThread?.modelSelection ?? task.modelSelection ?? null : destination === "chat" ? chatModel : task.modelSelection ?? null;
   // A run in progress owns the thread until it ends; moving the routine then is a change nobody asked for.
-  const running = task.lastRunStatus === "running";
+  const running = isRoutineRunning(task);
   const runRef = useApp((s) => s.routineRuns[task.id]);
   const runStale = useApp((s) => s.routineRunsStale[task.id] === true);
   const knownRun = local ? runRef : undefined;
   const runThread = useApp((s) => shellWithCard(s, knownRun ? knownRun.threadId : null));
   const streak = observedFailureStreak({ task, runRef: knownRun, stale: runStale, local, thread: runThread });
   const lastRunError = task.lastRunError?.trim() ?? "";
-  const runFailed = task.lastRunStatus === "failed" || (!!knownRun && !runStale && !!runThread?.latestRunId && runThread.latestRunId === knownRun.runId && (runThread.activityRunStatus ?? runThread.status) === "failed");
+  const knownAt = knownRun ? Date.parse(knownRun.at) : NaN;
+  const dispatchAt = task.lastRunAt ? Date.parse(task.lastRunAt) : NaN;
+  const knownRunCurrent = !!knownRun && (!Number.isFinite(dispatchAt) || !Number.isFinite(knownAt) || knownAt >= dispatchAt - 5_000);
+  const runFailed = task.lastRunStatus === "failed" || (knownRunCurrent && !runStale && !!runThread?.latestRunId && runThread.latestRunId === knownRun.runId && (runThread.activityRunStatus ?? runThread.status) === "failed");
   const repeated = streak >= REPEATED_FAILURE_THRESHOLD;
   const showFailure = repeated || (!!lastRunError && (runFailed || running));
   // The conversation that produced the observed run, else the routine's own once it has run.
   const conversation = knownRun && !runStale ? knownRun.threadId : destination === "own" && ownThread?.latestRunId ? task.threadId : null;
   const [recoveryError, setRecoveryError] = useState("");
   // The model this card changed the routine to, until it runs or something else changes it.
-  const [changedTo, setChangedTo] = useState<string | null>(null);
+  const [changedTo, setChangedTo] = useState<ModelSelection | null>(null);
   const [errorExpanded, setErrorExpanded] = useState(false);
   const failureHeadingId = useId();
   const identity = `${bot.slug}|${task.id}|${task.environmentId ?? ""}`;
@@ -271,7 +447,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const liveIdentity = useRef(identity);
   liveIdentity.current = identity;
   // Our own save updates `task.modelSelection`; this marks that a live change is not an outside one.
-  const changingTo = useRef<string | null>(null);
+  const changingTo = useRef<ModelSelection | null>(null);
   const movingFromCard = useRef(false);
   const picker = useRef<HTMLButtonElement>(null);
   const modelAction = useRef<HTMLButtonElement>(null);
@@ -295,7 +471,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   // A change made elsewhere ends the confirmation; our own save is marked first, so it is not undone by the update it caused.
   useEffect(() => {
     if (!changedTo || changingTo.current !== null) return;
-    if (modelKeyOf(task.modelSelection) !== changedTo) setChangedTo(null);
+    if (!modelSelectionsEqual(task.modelSelection, changedTo)) setChangedTo(null);
   }, [changedTo, task.modelSelection]);
   // Moving the routine replaces the control that had focus; send it to the control that appears once the change settles.
   useEffect(() => {
@@ -318,7 +494,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   // The draft the form holds right now, as T3 would store it; a draft that is not a schedule yet counts as changed.
   const draftSchedule = editor === "schedule" && scheduleDraft && task.schedule.type !== "webhook" ? asSchedule(scheduleDraft, task.schedule) : null;
   const scheduleDirty = !!draftSchedule && (!("schedule" in draftSchedule) || !routineScheduleSame(draftSchedule.schedule, task.schedule));
-  const advancedDirty = editor === "advanced" && !sameRoutineAdvanced(advancedDraft, routineAdvancedOf(task));
+  const advancedDirty = editor === "advanced" && !sameRoutineAdvanced(advancedDraft, openedAdvanced.current ?? advancedOf(task));
   const dirty = editor === "title" ? titleDraft.trim() !== task.title : editor === "instruction" ? promptDraft.trim() !== task.prompt : editor === "advanced" ? advancedDirty : scheduleDirty;
   const focusEditor = (which: RoutineEditor) => {
     if (which === "title") { titleField.current?.focus(); titleField.current?.select(); }
@@ -332,7 +508,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     if (next === "title") setTitleDraft(task.title);
     if (next === "instruction") setPromptDraft(task.prompt);
     if (next === "schedule" && task.schedule.type !== "webhook") setScheduleDraft(routineScheduleDraft(task.schedule));
-    if (next === "advanced") setAdvancedDraft(routineAdvancedOf(task));
+    if (next === "advanced") { const opened = advancedOf(task); openedAdvanced.current = opened; setAdvancedDraft(opened); }
     setEditor(next);
   };
   // Opening another field goes through the same question as leaving: nothing typed is thrown away.
@@ -374,7 +550,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     if (editor === "advanced") {
       const checked = checkRoutineAdvanced(advancedDraft, providers, model ? { instanceId: model.instanceId, model: model.model } : null);
       if (checked.errors.length > 0) { setEditError(checked.errors[0]); focusEditor("advanced"); return; }
-      const baselineAdvanced = routineAdvancedOf(openedTask.current ?? task);
+      const baselineAdvanced = openedAdvanced.current ?? advancedOf(openedTask.current ?? task);
       const fallbacksChanged = checked.value.fallbackModels.length !== baselineAdvanced.fallbackModels.length
         || checked.value.fallbackModels.some((item, idx) => item.instanceId !== baselineAdvanced.fallbackModels[idx]?.instanceId || item.model !== baselineAdvanced.fallbackModels[idx]?.model);
       const gateChanged = showGate && checked.value.gateScript !== baselineAdvanced.gateScript;
@@ -396,9 +572,24 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     busy.current = true; setSavingEdit(true);
     try {
       const baseline = openedTask.current ?? task;
-      const saved = await updateRoutineDetails(baseline, { ...(title === undefined ? {} : { title }), ...(prompt === undefined ? {} : { prompt }), ...(schedule === undefined ? {} : { schedule }), ...(advancedPatch ?? {}) });
-      if (advancedPatch) {
+      // This gateway keeps the chain while T3 doesn't: it is saved there, and only the rest goes to T3.
+      const { fallbackModels: chainPatch, ...t3Advanced } = advancedPatch ?? {};
+      const chainOnGateway = gatewayFallbacks && chainPatch !== undefined;
+      let storedChain = local ? gatewayChain : undefined;
+      if (chainOnGateway) {
+        storedChain = await saveGatewayRoutineChain(task.id, chainPatch);
+        const chain = storedChain;
+        useApp.setState((s) => ({ routineChains: { ...s.routineChains, [task.id]: chain } }));
+      }
+      const t3Patch = { ...(title === undefined ? {} : { title }), ...(prompt === undefined ? {} : { prompt }), ...(schedule === undefined ? {} : { schedule }), ...(chainOnGateway ? t3Advanced : advancedPatch ?? {}) };
+      // Only the chain changed: T3's task is untouched, so it stays as shown.
+      const saved = Object.keys(t3Patch).length > 0 ? await updateRoutineDetails(baseline, t3Patch) : task;
+      if (advancedPatch && !chainOnGateway) {
         const persisted = routineAdvancedOf(saved);
+        // T3 has the chain now: the gateway's older copy would otherwise run next to it.
+        if (local && chainPatch !== undefined && gatewayChain?.length && (chainPatch.length === 0 || persisted.fallbackModels.length > 0)) {
+          await forgetRoutineChain(task.id).then(() => { storedChain = undefined; }, () => {});
+        }
         const droppedFallbacks = (advancedPatch.fallbackModels?.length ?? 0) > 0 && persisted.fallbackModels.length === 0;
         const droppedGate = Boolean(advancedPatch.gateScript) && !persisted.gateScript;
         if (droppedFallbacks || droppedGate) {
@@ -414,8 +605,8 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
       }
       setTitleDraft(saved.title); setPromptDraft(saved.prompt);
       if (saved.schedule.type !== "webhook") setScheduleDraft(routineScheduleDraft(saved.schedule));
-      setAdvancedDraft(routineAdvancedOf(saved));
-      openedTask.current = null;
+      setAdvancedDraft(routineAdvancedOf(saved, storedChain));
+      openedTask.current = null; openedAdvanced.current = null;
       setDiscarding(false); afterDiscard.current = null;
       focusAfter.current = editor;
       setEditor(null);
@@ -423,6 +614,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     } catch (cause) {
       // Advance the baseline to the latest version in the store so a second Save after reviewing a conflict goes through.
       openedTask.current = useApp.getState().tasks.find((t) => t.id === task.id && (t.environmentId ?? "") === (task.environmentId ?? "")) ?? task;
+      if (editor === "advanced") openedAdvanced.current = routineAdvancedOf(openedTask.current, local ? useApp.getState().routineChains[task.id] : undefined);
       setEditError(cause instanceof Error ? cause.message : "Couldn't save this change.");
       refocusEditor.current = true;
     } finally { busy.current = false; setSavingEdit(false); }
@@ -477,12 +669,20 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
       announce(`Model set to ${nameOf(selection)}.`);
     });
   };
+  // The conversation decides what runs; picking its model again brings a stored selection that fell behind up to date.
+  // Until that conversation has loaded, `model` is only a fallback and proves nothing.
+  const runningModel = (destination === "own" ? ownThread : destination === "chat" ? chatThread : undefined)?.modelSelection;
+  const savedNote = savedModelNote(task.modelSelection, runningModel, modelData, t);
+  const repickModel = runningModel && savedNote ? () => void action("model", async () => {
+    await saveRoutineModel(task, runningModel);
+    announce(`Model set to ${nameOf(runningModel)}.`);
+  }) : undefined;
   // The sheet owns this step: it stays open, with the pick, until the move really worked.
   const moveOut = async (selection: ModelSelection, recovering = false) => {
     if (busy.current) throw new Error("Another change is already in progress.");
     busy.current = true;
     setPending("move"); setError(""); setRecoveryError("");
-    if (recovering) { changingTo.current = modelKeyOf(selection); movingFromCard.current = true; }
+    if (recovering) { changingTo.current = selection; movingFromCard.current = true; }
     try {
       const saved = await setRoutineModel(task, bot, selection);
       if (recovering && saved) noteModelChanged(selection);
@@ -504,8 +704,8 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const noteModelChanged = (selection: ModelSelection) => {
     if (liveIdentity.current !== identity) return false;
     const stored = useApp.getState().tasks.find((entry) => entry.id === task.id && (entry.environmentId ?? "local") === (task.environmentId ?? "local"));
-    if (!stored || modelKeyOf(stored.modelSelection) !== modelKeyOf(selection)) return false;
-    setChangedTo(modelKeyOf(selection));
+    if (!stored || !modelSelectionsEqual(stored.modelSelection, selection)) return false;
+    setChangedTo(selection);
     return true;
   };
   // Same guard as the page's actions, with its own message: it belongs beside the failure it answers.
@@ -521,7 +721,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const tryAnotherModel = (selection: ModelSelection) => {
     if (destination === "chat") return;
     void recovery(async () => {
-      changingTo.current = modelKeyOf(selection);
+      changingTo.current = selection;
       try {
         const saved = await setRoutineModel(task, bot, selection);
         if (saved && noteModelChanged(selection)) announce(`Model set to ${nameOf(selection)}.`);
@@ -555,13 +755,16 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
         : (task.runCount ?? 0) > 0
           ? `Each run starts a new thread with this model. ${bot.name}’s chat gets a one-line summary.`
           : "Each run starts a new thread with this model.";
+  const frequentContinue = isFrequentContinueRoutine(task);
   const freshNote = mode === "fresh_session"
     ? destination === "chat"
       ? `Each run starts a fresh session instead of re-reading the whole chat. ${bot.name} keeps its memory and files, and your next message carries on from the run.`
       : "Each run starts a fresh session instead of re-reading the earlier runs."
-    : destination === "chat"
-      ? "Each run continues the conversation, re-reading the chat so far."
-      : "Each run continues the conversation, re-reading the earlier runs.";
+    : frequentContinue
+      ? "Each run re-reads the conversation. Frequent runs can use more tokens over time. Start fresh each run to limit this."
+      : destination === "chat"
+        ? "Each run continues the conversation, re-reading the chat so far."
+        : "Each run continues the conversation, re-reading the earlier runs.";
   // A routine T3 accepted with a sub-minute or non-minute interval keeps its exact seconds unit in the form instead of being rounded.
   const intervalUnits: RoutineScheduleUnit[] = (scheduleDraft?.type === "interval" && scheduleDraft.unit === "seconds") || (task.schedule.type === "interval" && task.schedule.everyMs % 60_000 !== 0) ? ["minutes", "hours", "days", "seconds"] : ["minutes", "hours", "days"];
   const weekdayNote = !scheduleDraft || scheduleDraft.type !== "fixed_time" ? "" : scheduleDraft.weekdays.length === EVERY_DAY.length ? "Every day" : scheduleDraft.weekdays.length === 0 ? "Choose at least one day." : scheduleDraft.weekdays.slice().sort((a, b) => a - b).map((day) => WEEKDAY_LONG[day]).join(", ");
@@ -580,7 +783,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     <div className="mb-5 flex flex-wrap justify-center gap-2">
       <Pill variant="soft" disabled={!!pending || savingEdit} onClick={() => void action("state", () => changeRoutineEnabled(task, !task.enabled))}>{pending === "state" ? "Saving…" : task.enabled ? "Pause" : "Resume"}</Pill>
       <Pill variant="soft" disabled={!!pending || savingEdit} onClick={() => requestClose(onEdit)}>Edit in chat</Pill>
-      {task.schedule.type !== "webhook" && <Pill disabled={!!pending || savingEdit || task.lastRunStatus === "running"} onClick={() => void runTest()}><Play size={12} fill="currentColor" />{pending === "test" || task.lastRunStatus === "running" ? "Running…" : "Test"}</Pill>}
+      {task.schedule.type !== "webhook" && <Pill disabled={!!pending || savingEdit || running} onClick={() => void runTest()}><Play size={12} fill="currentColor" />{pending === "test" || running ? "Running…" : "Test"}</Pill>}
     </div>
     {error && errorAt === "page" && <p role="alert" id="routine-error" className="mb-4 break-words text-[13px] text-danger">{error}</p>}
     {task.blockedByPolicy && <p role="status" className="mb-4 break-words rounded-2xl bg-card px-3.5 py-3 text-[13px]">This routine can’t run: {task.blockedByPolicy}</p>}
@@ -648,7 +851,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
       {destination === "chat" ? <>
         <div className="flex min-w-0 items-center gap-2"><ModelLabel environmentId={ownerEnvId} value={chatModel} wrap /></div>
         <p id="routine-destination-note" className="mt-1 text-[12px] leading-relaxed text-muted">{destinationNote}</p>
-        <ModelPicker environmentId={ownerEnvId} value={chatModel} onChange={chooseModel} trigger={(open) => <button ref={modelAction} type="button" onClick={open} disabled={running} aria-haspopup="dialog" aria-describedby={`routine-destination-note${error && errorAt === "card" ? " routine-error" : ""}`} className="mt-1 flex min-h-10 items-center text-[13px] text-fg hover:underline disabled:text-muted disabled:hover:no-underline max-sm:min-h-11">Use its own model…</button>} title="Model for this routine" note={`A model of its own means a conversation of its own. ${bot.name}’s chat keeps its model.`} confirmStep={{
+        <ModelPicker environmentId={ownerEnvId} value={chatModel} onChange={chooseModel} onRepick={repickModel} trigger={(open) => <button ref={modelAction} type="button" onClick={open} disabled={running} aria-haspopup="dialog" aria-describedby={`routine-destination-note${savedNote && " routine-saved-model"}${error && errorAt === "card" ? " routine-error" : ""}`} className="mt-1 flex min-h-10 items-center text-[13px] text-fg hover:underline disabled:text-muted disabled:hover:no-underline max-sm:min-h-11">Use its own model…</button>} title="Model for this routine" note={`${savedNote && `${savedNote} `}A model of its own means a conversation of its own. ${bot.name}’s chat keeps its model.`} confirmStep={{
           title: "Move this routine to its own conversation?",
           describe: () => <>Future runs answer in the routine’s own conversation. {bot.name}’s chat gets a one-line summary and keeps its model.</>,
           actionLabel: "Move routine",
@@ -656,8 +859,10 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
           unavailable: running ? "A run is in progress. You can move it when the run finishes." : undefined,
           onConfirm: moveOut,
         }} />
+        {savedNote && <p id="routine-saved-model" className="mt-1 break-words text-[12px] text-muted">{savedNote}</p>}
       </> : <>
-        <ModelPicker environmentId={ownerEnvId} value={model} onChange={chooseModel} triggerRef={picker} triggerClassName="min-h-11" describedBy={`routine-destination-note${error && errorAt === "card" ? " routine-error" : ""}`} title="Model for this routine" />
+        <ModelPicker environmentId={ownerEnvId} value={model} onChange={chooseModel} onRepick={repickModel} triggerRef={picker} triggerClassName="min-h-11" describedBy={`routine-destination-note${savedNote && " routine-saved-model"}${error && errorAt === "card" ? " routine-error" : ""}`} title="Model for this routine" />
+        {savedNote && <p id="routine-saved-model" className="mt-1 break-words text-[12px] text-muted">{savedNote}</p>}
         <p id="routine-destination-note" className="mt-1 text-[12px] leading-relaxed text-muted">{destinationNote}</p>
       </>}
       {destination === "own" && <div className="mt-1 flex flex-wrap items-center gap-x-4">
@@ -681,11 +886,12 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
             announce(on ? "Each run now starts a fresh session." : "Each run now continues the conversation.");
           })} />
         </div>
-        <p id="routine-fresh-note" className="mt-1 text-[12px] leading-relaxed text-muted">{freshNote}</p>
+        <p id="routine-fresh-note" className={clsx("mt-1 text-[12px] leading-relaxed", frequentContinue ? "border-l-2 border-accent pl-2.5 text-fg" : "text-muted")}>{freshNote}</p>
       </>}
       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only" ref={status} />
     </div></DetailsSection>
     <RoutineProgress bot={bot} task={task} fresh={mode === "fresh_session"} ambiguous={ambiguous} announce={announce} />
+    <RoutineHandoffsSection bot={bot} task={task} />
     {showAdvanced && (
       <DetailsSection
         title="Advanced"
@@ -704,13 +910,18 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
               primary={model ? { instanceId: model.instanceId, model: model.model } : null}
               isWebhook={isWebhook}
               gateSupported={gateSupported}
+              fallbacksSupported={nativeFallbacks || gatewayFallbacks}
+              // Only this machine's gateway can run a script, and only for its own Bots' routines (an
+              // ambiguous one is nobody's yet, so the gateway would refuse it).
+              testGate={local && !ambiguous && isLocalBot(bot, machines) ? (script, signal) => testRoutineGate(bot.slug, task.id, script, signal) : null}
+              testKey={identity}
             />
             {editorFooter()}
           </div>
         ) : (
           <div className="rounded-2xl bg-card px-3.5 py-3 text-[13px] text-muted">
             {(() => {
-              const currentAdvanced = routineAdvancedOf(task);
+              const currentAdvanced = advancedOf(task);
               const parts: string[] = [];
               if (currentAdvanced.fallbackModels.length > 0) {
                 parts.push(`${currentAdvanced.fallbackModels.length} fallback model${currentAdvanced.fallbackModels.length === 1 ? "" : "s"}`);
@@ -722,6 +933,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
               if (showFallbacks && showGate) return "No fallback models or gate script configured.";
               return showGate ? "No gate script configured." : "No fallback models configured.";
             })()}
+            {local && <RoutineFailoverLine taskId={task.id} />}
           </div>
         )}
       </DetailsSection>
@@ -783,7 +995,8 @@ function RoutineProgress({ bot, task, fresh, ambiguous, announce }: { bot: Bot; 
   const refocusClear = useRef(false);
   const readController = useRef<AbortController | null>(null);
   const questionId = useId();
-  const running = task.lastRunStatus === "running";
+  const reportedStatus = reportedRoutineRunStatus(task);
+  const running = reportedStatus === "running";
 
   useEffect(() => {
     if (ambiguous) return;
@@ -806,7 +1019,7 @@ function RoutineProgress({ bot, task, fresh, ambiguous, announce }: { bot: Bot; 
       })
       .catch(() => { if (!controller.signal.aborted) { setLoading(false); setFailed(true); } });
     return () => { controller.abort(); if (readController.current === controller) readController.current = null; };
-  }, [ambiguous, bot.slug, task.id, task.lastRunAt, task.lastRunStatus, local, revision]);
+  }, [ambiguous, bot.slug, task.id, task.lastRunAt, reportedStatus, local, revision]);
 
   // A different routine or Bot starts clean, never showing the previous one's note or confirmation.
   useEffect(() => {
@@ -952,16 +1165,30 @@ function RoutineNotifications({ bot, task }: { bot: Bot; task: ScheduledTask }) 
   </div>;
 }
 
+const ACTIVE_HISTORY_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+
 function RoutineHistory({ task, timezone, bot, local, headingRef }: { task: ScheduledTask; timezone: string; bot: Bot; local: boolean; headingRef?: React.Ref<HTMLDivElement> }) {
   const [result, setResult] = useState<Awaited<ReturnType<typeof routineHistory>> | null>(null);
   const [error, setError] = useState(""); const [revision, refresh] = useState(0);
+  const [lagRetry, setLagRetry] = useState(0);
+  const reportedStatus = reportedRoutineRunStatus(task);
+  const expectsTerminal = reportedStatus === "succeeded" || reportedStatus === "failed";
+  useEffect(() => { setLagRetry(0); }, [task.id, task.lastRunAt, reportedStatus, task.runCount, revision, local]);
   useEffect(() => {
     // This gateway's history only covers this machine's T3; another machine's routine is not asked here.
     if (!local) { setResult(null); setError(""); return; }
     const controller = new AbortController(); setError("");
     routineHistory(task.id, controller.signal).then(setResult).catch((cause: unknown) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Couldn't read history"); });
     return () => controller.abort();
-  }, [task.id, task.lastRunAt, task.lastRunStatus, task.runCount, revision, local]);
+  }, [task.id, task.lastRunAt, reportedStatus, task.runCount, revision, lagRetry, local]);
+  const latestExecution = result?.rows.filter((row) => row.source === "execution").sort((left, right) => right.at.localeCompare(left.at))[0];
+  const historyLagging = Boolean(local && expectsTerminal && latestExecution && ACTIVE_HISTORY_STATUSES.has(latestExecution.status));
+  // If the task is already terminal but history returned a lagging active execution, retry boundedly.
+  useEffect(() => {
+    if (!historyLagging || lagRetry >= 10) return;
+    const timer = window.setTimeout(() => setLagRetry((count) => count + 1), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [historyLagging, lagRetry, task.id, task.lastRunAt, reportedStatus]);
   // Opening the history also proves the newest run for the list's attention state, with the gateway's own count.
   useEffect(() => {
     if (!result || !local) return;
@@ -973,7 +1200,10 @@ function RoutineHistory({ task, timezone, bot, local, headingRef }: { task: Sche
       const current = state.routineRuns[task.id];
       // Same instant is still a new observation when the run, its outcome or its streak changed; an older one never wins.
       const newer = !current || next.at > current.at || (next.at === current.at && (next.runId !== current.runId || next.status !== current.status || next.consecutiveFailures !== current.consecutiveFailures));
-      return newer ? { routineRuns: { ...state.routineRuns, [task.id]: next } } : {};
+      if (!newer) return {};
+      const routineRunsStale = { ...state.routineRunsStale };
+      if (!ACTIVE_HISTORY_STATUSES.has(next.status)) delete routineRunsStale[task.id];
+      return { routineRuns: { ...state.routineRuns, [task.id]: next }, routineRunsStale };
     });
   }, [result, task.id, local]);
   return <DetailsSection title="History" headingRef={headingRef} headingTabIndex={-1} action={local ? <button className="min-h-9 hover:text-fg" onClick={() => refresh((r) => r + 1)}>Refresh</button> : undefined}>

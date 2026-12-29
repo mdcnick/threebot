@@ -8,7 +8,8 @@ import * as yazl from "yazl";
 import { avatarColorPatch } from "../shared/avatar-color.mts";
 import { avatarMaterial } from "../shared/avatar-material.mts";
 import { readAvatarImage, decodeAvatarImage } from "./avatar-images.mts";
-import { MANAGED_START, splitManaged } from "./bot-template.mts";
+import { decodeAvatarAnimation, readAvatarAnimation } from "./avatar-animation.mts";
+import { ownerText } from "./bot-template.mts";
 import { sanitizeInstructions } from "./instructions.mts";
 import { redactSecrets } from "../shared/secret-text.mts";
 import type { Bot } from "./main-bot.mts";
@@ -124,7 +125,7 @@ export function isSkillArchivePath(name: string): boolean {
 const omitted = ["Chats and transcripts", "Other workspace files", "Other memory files", "Credentials, Vault and token files", ".env files and private keys", ".git and node_modules"];
 const bad = (message: string) => Object.assign(new Error(message), { status: 400 });
 type Report = { included: string[]; excluded: string[]; redacted: string[]; warnings: string[] };
-export type ArchivePreview = { name: string; label: string; shape: string; color: string; material?: unknown; avatarDefinition?: unknown; avatarImage?: string; instructions: string; memory: string; skills: string[]; report: Report };
+export type ArchivePreview = { name: string; label: string; shape: string; color: string; material?: unknown; avatarDefinition?: unknown; avatarImage?: string; avatarAnimation?: string; instructions: string; memory: string; skills: string[]; report: Report };
 
 /** Only explicit, portable fields travel; arbitrary Bot metadata may contain credentials or IDs. */
 function portableBot(bot: Bot) {
@@ -160,11 +161,22 @@ export async function exportBotArchive(bot: Bot, { managed = [], sharedSkills: e
     files.set(name, Buffer.from(cleaned.text));
     if (cleaned.redacted) report.redacted.push(name);
   };
-  addText(".bot/bot.json", JSON.stringify(portableBot(bot), null, 2));
+  // Each value on its own, so masking one can't break the JSON around it.
+  let identityRedacted = false;
+  files.set(".bot/bot.json", Buffer.from(JSON.stringify(portableBot(bot), (key, value: unknown) => {
+    if (typeof value !== "string") return value;
+    const cleaned = redactArchiveText(value);
+    if (cleaned.redacted) { identityRedacted = true; return cleaned.text; }
+    // Its name can be what gives a value away (`"password": "…"`).
+    if (!redactArchiveText(JSON.stringify({ [key]: value })).redacted) return value;
+    identityRedacted = true;
+    return "[REDACTED]";
+  }, 2)));
+  if (identityRedacted) report.redacted.push(".bot/bot.json");
   const instructionPath = bot.adopted ? ".bot/INSTRUCTIONS.md" : "AGENTS.md";
   const sourceInstructions = (await readLocalFile(bot.workspaceRoot, instructionPath))?.toString("utf8") ?? "";
-  const parts = splitManaged(sourceInstructions);
-  const instructions = bot.adopted || !parts ? sourceInstructions : (sourceInstructions.slice(0, sourceInstructions.indexOf(MANAGED_START)) + parts.custom).replace(/^\n+/u, "");
+  // A Bot's own AGENTS.md: only the owner's text, above the block (or below it in an older file).
+  const instructions = bot.adopted ? sourceInstructions : ownerText(sourceInstructions) ?? sourceInstructions;
   if (instructions.length > 12000) throw bad("Instructions exceed the supported import limit.");
   addText("AGENTS.md", instructions);
   const memoryPath = bot.adopted ? ".bot/memory/MEMORY.md" : "memory/MEMORY.md";
@@ -175,6 +187,10 @@ export async function exportBotArchive(bot: Bot, { managed = [], sharedSkills: e
   if (bot.avatarImage) {
     try { files.set("avatar.png", await readAvatarImage(bot, bot.avatarImage)); }
     catch { exclude("avatar.png (unavailable)"); }
+  }
+  if (bot.avatarAnimation) {
+    try { files.set("avatar.webp", await readAvatarAnimation(bot, bot.avatarAnimation)); }
+    catch { exclude("avatar.webp (unavailable)"); }
   }
   let seen = 0, scannedBytes = 0;
   const managedHashes = new Map(managed.map((entry) => [entry.path, entry.sha256]));
@@ -260,27 +276,21 @@ export async function validateBotArchive(bytes: Buffer): Promise<{ preview: Arch
   }
   for (const name of files.keys()) {
     if (name === SKILLS_MANIFEST_PATH || name.endsWith(".tmp")) throw bad(`Unsupported ZIP entry: ${name}`);
-    if (!["threebot-export.json", ".bot/bot.json", "AGENTS.md", "memory/MEMORY.md", "avatar.png"].includes(name) && !isSkillArchivePath(name)) throw bad(`Unsupported ZIP entry: ${name}`);
+    if (!["threebot-export.json", ".bot/bot.json", "AGENTS.md", "memory/MEMORY.md", "avatar.png", "avatar.webp"].includes(name) && !isSkillArchivePath(name)) throw bad(`Unsupported ZIP entry: ${name}`);
   }
   const rawInstructions = required("AGENTS.md").toString("utf8"), instructions = sanitizeInstructions(rawInstructions), memory = required("memory/MEMORY.md").toString("utf8");
   if (instructions.length > 12000 || memory.length > 1024 * 1024) throw bad("Instructions or memory exceed the supported limit.");
   const avatar = files.get("avatar.png");
   const avatarImage = avatar ? `data:image/png;base64,${avatar.toString("base64")}` : undefined;
   if (avatarImage) await decodeAvatarImage(avatarImage);
+  // Archives written before animations existed simply have no avatar.webp; one without a still keeps neither.
+  const animation = files.get("avatar.webp");
+  const avatarAnimation = animation && avatarImage ? `data:image/webp;base64,${animation.toString("base64")}` : undefined;
+  if (avatarAnimation) await decodeAvatarAnimation(avatarAnimation);
   const skillRoots: readonly string[] = [...SKILL_ROOTS, CANONICAL_SKILL_ROOT];
   const skills = [...new Set([...files.keys()].flatMap(name => skillRoots.flatMap(root => name.startsWith(`${root}/`) ? [`${root}/${name.slice(root.length + 1).split("/")[0]}`] : [])))].sort();
   const report: Report = { included: [...files.keys()].sort(), excluded: Array.isArray(manifest?.report?.excluded) ? manifest.report.excluded.filter((x: unknown) => typeof x === "string").slice(0, 5000) : [], redacted: Array.isArray(manifest?.report?.redacted) ? manifest.report.redacted.filter((x: unknown) => typeof x === "string").slice(0, 5000) : [], warnings: ["Archive contents are untrusted. Review instructions and skills before using this Bot."] };
   if (rawInstructions !== instructions) report.warnings.push("Some unsafe instruction markers or control characters were removed.");
-  return { preview: { name: bot.name.trim(), label: bot.label, shape: appearance.shape as string, color: appearance.color, ...(bot.material !== undefined ? { material: avatarMaterial(bot.material) } : {}), avatarDefinition: appearance.avatarDefinition, avatarImage, instructions, memory, skills, report }, files };
+  return { preview: { name: bot.name.trim(), label: bot.label, shape: appearance.shape as string, color: appearance.color, ...(bot.material !== undefined ? { material: avatarMaterial(bot.material) } : {}), avatarDefinition: appearance.avatarDefinition, avatarImage, ...(avatarAnimation ? { avatarAnimation } : {}), instructions, memory, skills, report }, files };
 }
 
-/** Retry transient Windows sharing violations when installing an imported file. */
-export async function archiveRename(from: string, to: string) {
-  for (let attempt = 0; ; attempt++) {
-    try { await fs.rename(from, to); return; }
-    catch (e) {
-      if (process.platform !== "win32" || attempt >= 5 || !["EPERM", "EACCES", "EBUSY"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
-      await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)));
-    }
-  }
-}

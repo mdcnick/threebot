@@ -14,14 +14,34 @@ public struct OriginStore {
 
     public func load() -> GatewayOrigin? {
         guard let text = defaults.string(forKey: OriginStore.key) else { return nil }
-        return try? GatewayOrigin.parse(text, allowInsecureLoopback: allowInsecureLoopback)
+        return decode(text)
+    }
+
+    private func decode(_ text: String) -> GatewayOrigin? {
+        if text.contains("#") { return try? .pairing(text) }
+        return try? .parse(text, allowInsecureLoopback: allowInsecureLoopback)
+    }
+
+    private static let historyKey = "recentGatewayOrigins"
+
+    public var saved: [GatewayOrigin] {
+        let history = defaults.stringArray(forKey: Self.historyKey) ?? []
+        return history.compactMap(decode)
+    }
+
+    public func forget(_ origin: GatewayOrigin) {
+        defaults.set(saved.filter { $0 != origin }.map(\.pairingAddress), forKey: Self.historyKey)
+        if load() == origin { clear() }
     }
 
     /// The last address saved, valid or not, to prefill setup.
     public var lastEntered: String? { defaults.string(forKey: OriginStore.key) }
 
     public func save(_ origin: GatewayOrigin) {
-        defaults.set(origin.url.absoluteString, forKey: OriginStore.key)
+        let previous = saved.isEmpty ? [load()].compactMap { $0 } : saved
+        let recent = [origin] + previous.filter { $0.url != origin.url }.prefix(15)
+        defaults.set(recent.map(\.pairingAddress), forKey: Self.historyKey)
+        defaults.set(origin.pairingAddress, forKey: OriginStore.key)
     }
 
     public func clear() {

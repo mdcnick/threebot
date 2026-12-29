@@ -8,6 +8,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { Bot } from "./main-bot.mts";
+import { singleFlight } from "./single-flight.mts";
 
 export type RoutineAlertKind = "finished" | "failed" | "waiting";
 export type RoutineAlerts = Record<RoutineAlertKind, boolean>;
@@ -114,7 +115,8 @@ export function createRoutinePrefs({ file, log = (line: string) => console.error
   let state: RoutinePrefsState | null = null;
   let writes: Promise<void> = Promise.resolve();
 
-  async function load(): Promise<RoutinePrefsState> {
+  const load = singleFlight(readState);
+  async function readState(): Promise<RoutinePrefsState> {
     if (state) return state;
     try {
       const parsed = JSON.parse(await fs.readFile(file, "utf8")) as Partial<RoutinePrefsState>;

@@ -109,7 +109,7 @@ export function BotMap({ narrow, onBack }: { narrow: boolean; onBack: () => void
       onPointerDown={(event) => { pointer.current = event.pointerType; }}
       onClick={() => { if (pointer.current === "mouse" || selected === bot.slug) select(bot.slug); else setSelected(bot.slug); }}>
       <span data-map-avatar={bot.slug} className="grid place-items-center rounded-full border border-line bg-chat p-1" style={active === bot ? { borderColor: botColor(bot.color) } : undefined}>
-        <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={leads.includes(bot) ? 46 : 36} role={botRole(bot)} still />
+        <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={leads.includes(bot) ? 46 : 36} role={botRole(bot)} still />
       </span>
       <span className="text-xs leading-4">{bot.name}</span>
       <span className="text-[11px] text-muted">{count.out} out · {count.in} in</span>

@@ -10,13 +10,6 @@ import { BOT_TEMPLATES, type BotTemplate } from "./botTemplates.ts";
 
 export type WizardStep = "connect-t3" | "account" | "bot" | "celebrate";
 export const WIZARD_STEPS: readonly WizardStep[] = ["connect-t3", "account", "bot", "celebrate"];
-export const WIZARD_STEP_TITLES: Record<WizardStep, string> = {
-  "connect-t3": "Connect T3 Code",
-  account: "Connect an AI account",
-  bot: "Create your first Bot",
-  celebrate: "You're all set",
-};
-
 /** What this run can skip: T3 Code already answers; an AI account is already ready. */
 export type StepSkips = boolean | { t3Ready: boolean; accountReady?: boolean };
 const skipsOf = (skips: StepSkips) => typeof skips === "boolean" ? { t3Ready: skips, accountReady: false } : { accountReady: false, ...skips };
@@ -136,6 +129,3 @@ export function accentTint(color: string, strength = 0.12): string {
   const percent = Math.round(Math.min(0.4, Math.max(0, strength)) * 100);
   return `color-mix(in srgb, ${colorHex(color)} ${percent}%, var(--bg-app))`;
 }
-
-/** The Bot's first words on the celebration screen. */
-export const greeting = (name: string) => `Hi! I'm ${name.trim() || "your Bot"}. I'm ready when you are. Pick something to start with, or just say hello.`;

@@ -1,6 +1,6 @@
 // A T3 thread group's heading in Work and on a Bot's thread card, with the group's actions, and the
 // part of a member row that says where it runs. Loaded only when a group is on screen.
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Ellipsis, Layers } from "lucide-react";
 import { useApp } from "../store";
 import { toast } from "../store/uiSlice";
@@ -13,6 +13,18 @@ import { MachineBadge } from "./MachineBadge";
 
 export type GroupRow = { key: string; title: string };
 
+// Track in-flight group actions by group id outside the component tree so collapsing BotThreadsCard
+// (or switching views) never resets the busy lock while commands are still pending.
+const inFlightGroups = new Set<string>();
+const inFlightListeners = new Set<() => void>();
+const subscribeInFlight = (listener: () => void) => {
+  inFlightListeners.add(listener);
+  return () => { inFlightListeners.delete(listener); };
+};
+const notifyInFlight = () => {
+  for (const listener of inFlightListeners) listener();
+};
+
 /**
  * `rows` are the threads listed under this heading: Settle and Remove act on them. Rename and Ungroup
  * act on every loaded member of the group, on every machine, as T3 Code's group menu does.
@@ -20,10 +32,21 @@ export type GroupRow = { key: string; title: string };
 export function ThreadGroupHeading({ group, rows, settle }: { group: ThreadGroup; rows: GroupRow[]; settle: string[] }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const busy = useSyncExternalStore(subscribeInFlight, () => inFlightGroups.has(group.id));
+  useEffect(() => {
+    if (!menu) return;
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest(".app-menu")) return;
+      setMenu(null);
+    };
+    window.addEventListener("scroll", onScroll, true);
+    return () => window.removeEventListener("scroll", onScroll, true);
+  }, [menu]);
   const run = async (action: () => Promise<void>) => {
-    setBusy(true);
-    try { await action(); return true; } catch (error) { toast(error instanceof Error ? error.message : String(error)); return false; } finally { setBusy(false); }
+    if (inFlightGroups.has(group.id)) return false;
+    inFlightGroups.add(group.id);
+    notifyInFlight();
+    try { await action(); return true; } catch (error) { toast(error instanceof Error ? error.message : String(error)); return false; } finally { inFlightGroups.delete(group.id); notifyInFlight(); }
   };
   const items: MenuItem[] = [
     { label: "Rename group", onSelect: () => setRenaming(true) },

@@ -15,7 +15,7 @@ const bundle = await buildOnce({
          export { modelSwitches } from ${JSON.stringify(`${src}lib/transcript.ts`)};
          export { isProjectEnrichment } from ${JSON.stringify(`${src}lib/threadFamily.ts`)};
          export { queuedSender } from ${JSON.stringify(`${src}lib/runtimeApi.ts`)};
-         export { bringBackSideChat, closeSideChat, saveFallbackModel, startSideChat, toast, useApp } from ${JSON.stringify(`${src}store.ts`)};
+         export { bringBackSideChat, closeSideChat, deleteSideChat, openSideChat, saveFallbackModel, startSideChat, toast, useApp } from ${JSON.stringify(`${src}store.ts`)};
          export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};`
       : undefined,
   }],
@@ -25,17 +25,25 @@ const bundle = await buildOnce({
 const entry = entryChunk(bundle);
 assert.ok(entry, "test bundle has an entry point");
 // Server-side stand-ins: the side-chat code reads only these members of the browser globals.
-globalThis.localStorage = { getItem: () => null, setItem: () => {} } as Partial<Storage> as Storage;
+const storage = new Map<string, string>();
+globalThis.localStorage = {
+  get length() { return storage.size; },
+  key: (index: number) => Array.from(storage.keys())[index] ?? null,
+  getItem: (key: string) => storage.get(key) ?? null,
+  setItem: (key: string, value: string) => { storage.set(key, String(value)); },
+  removeItem: (key: string) => { storage.delete(key); },
+} as Partial<Storage> as Storage;
 globalThis.window ??= { setTimeout, clearTimeout } as Partial<typeof globalThis.window> as typeof globalThis.window;
 const app = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
-const { bringBackRun, canStartSideChat, closeSideChat, isProjectEnrichment, modelSwitches, parseSideCommand, queuedSender, saveFallbackModel, sideChatSignal, sideChatTitle, sideChatsOf, startSideChat, t3, threadBusy, useApp } = app;
+const { bringBackRun, canStartSideChat, closeSideChat, deleteSideChat, isProjectEnrichment, openSideChat, modelSwitches, parseSideCommand, queuedSender, saveFallbackModel, sideChatSignal, sideChatTitle, sideChatsOf, startSideChat, t3, threadBusy, useApp } = app;
 
 const thread = (patch = {}) => ({ id: "t", title: "Side", status: "idle", activeRunId: null, pendingRuntimeRequest: null, archivedAt: null, updatedAt: "2026-11-02T10:00:00Z", lastVisitedAt: null, latestRunCompletedAt: null, lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "t" }, ...patch });
 const side = (patch = {}) => thread({ lineage: { parentThreadId: "main", relationshipToParent: "fork", rootThreadId: "main", sideChat: true }, ...patch });
 
 beforeEach(() => {
   mock.restoreAll();
-  useApp.setState({ runtimeFeatures: { sideChats: true }, threads: { main: thread({ id: "main" }) }, bots: { roka: { slug: "roka", mainThreadId: "main" } }, sideChat: null });
+  storage.clear();
+  useApp.setState({ runtimeFeatures: { sideChats: true }, selected: null, selectedThreadId: null, page: null, selectedRoom: null, exchangeBotSlug: null, deletingSideChats: {}, pendingSideChatForks: {}, threads: { main: thread({ id: "main" }) }, bots: { roka: { slug: "roka", mainThreadId: "main" } }, historicalBots: {}, sideChat: null });
 });
 
 test("/side and /btw open a side chat, and nothing else does", () => {
@@ -125,13 +133,301 @@ test("an old server never gets a fork", async () => {
   assert.equal(dispatch.mock.callCount(), 0);
 });
 
-test("closing only ever removes an unused side chat", async () => {
+test("tab switches keep empty side chats alive while open; closing cleans up only those without a local draft", async () => {
   const sent = [];
-  mock.method(t3, "dispatch", async (command) => { sent.push(command); return { sequence: 1 }; });
-  useApp.setState((s) => ({ threads: { ...s.threads, x: side({ id: "x" }) }, sideChat: { parentThreadId: "main", threadId: "x" } }));
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") useApp.setState((s) => ({ threads: { ...s.threads, [command.targetThreadId]: side({ id: command.targetThreadId }) } }));
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({ threads: { ...s.threads, x: side({ id: "x" }), y: side({ id: "y" }) }, sideChat: { parentThreadId: "main", threadId: "x" } }));
+  assert.equal(await startSideChat({ slug: "roka", mainThreadId: "main" }, "main"), true);
+  const fork = sent.find((command) => command.type === "thread.fork");
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: fork.targetThreadId });
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), [], "starting a second tab does not eagerly delete the first");
+
+  openSideChat("main", "y");
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "y" });
+  openSideChat("main", "x");
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "x" });
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), [], "switching back and forth never dispatches delete");
+
+  // Save a local draft on x so closing the sheet preserves x while cleaning up the abandoned empty tabs.
+  storage.set("bot.draft.x", "half-written note");
   closeSideChat();
   assert.equal(useApp.getState().sideChat, null);
-  assert.deepEqual(sent.filter((command) => command.type === "thread.delete").map((command) => command.onlyIfUnused), [true]);
+  const deleted = sent.filter((command) => command.type === "thread.delete");
+  assert.ok(deleted.every((command) => command.onlyIfUnused === true));
+  assert.deepEqual(deleted.map((command) => command.threadId).sort(), [fork.targetThreadId, "y"].sort());
+});
+
+test("a slow fork does not overwrite or delete a newer selection in another conversation", async () => {
+  const sent = [];
+  let finishFork!: () => void;
+  let forkedId = "";
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") {
+      forkedId = command.targetThreadId;
+      await new Promise<void>((resolve) => { finishFork = resolve; });
+      useApp.setState((s) => ({ threads: { ...s.threads, [forkedId]: side({ id: forkedId }) } }));
+    }
+    return { sequence: 1 };
+  });
+  useApp.setState({
+    selected: "roka",
+    threads: {
+      main: thread({ id: "main" }),
+      adaMain: thread({ id: "adaMain" }),
+      adaSide: thread({ id: "adaSide", lineage: { parentThreadId: "adaMain", relationshipToParent: "fork", rootThreadId: "adaMain", sideChat: true } }),
+    },
+    bots: { roka: { slug: "roka", mainThreadId: "main" }, ada: { slug: "ada", mainThreadId: "adaMain" } },
+  });
+  const pending = startSideChat({ slug: "roka", mainThreadId: "main" }, "main");
+  await new Promise((resolve) => setImmediate(resolve));
+  // User navigates to Ada and opens Ada's side chat while Roka's fork is still in flight.
+  useApp.setState({ selected: "ada" });
+  openSideChat("adaMain", "adaSide");
+
+  finishFork();
+  assert.equal(await pending, false);
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "adaMain", threadId: "adaSide" });
+  const deleted = sent.filter((command) => command.type === "thread.delete");
+  assert.deepEqual(deleted.map((command) => [command.threadId, command.onlyIfUnused]), [[forkedId, true]]);
+});
+
+test("an archived Bot or archived parent thread cannot start a side chat", async () => {
+  const dispatch = mock.method(t3, "dispatch", async () => ({ sequence: 1 }));
+  assert.equal(await startSideChat({ slug: "roka", mainThreadId: "older-main" }, "main"), false);
+  assert.equal(await startSideChat({ slug: "ghost", mainThreadId: "main" }, "main"), false);
+  useApp.setState({ threads: { main: thread({ id: "main", archivedAt: "2026-11-02T10:00:00Z" }) } });
+  assert.equal(await startSideChat({ slug: "roka", mainThreadId: "main" }, "main"), false);
+  assert.equal(dispatch.mock.callCount(), 0);
+});
+
+test("deleting the active side chat switches to a surviving sibling and closes only when none remain", async () => {
+  mock.method(t3, "dispatch", async () => ({ sequence: 1 }));
+  useApp.setState((s) => ({
+    threads: { ...s.threads, a: side({ id: "a", updatedAt: "2026-11-02T11:00:00Z" }), b: side({ id: "b", updatedAt: "2026-11-02T10:00:00Z" }) },
+    sideChat: { parentThreadId: "main", threadId: "a" },
+  }));
+  await deleteSideChat("a");
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "b" });
+  useApp.setState((s) => { const threads = { ...s.threads }; delete threads.a; return { threads }; });
+  await deleteSideChat("b");
+  assert.equal(useApp.getState().sideChat, null);
+});
+
+test("in-flight cleanup delete hides the side chat from listing and blocks reopening until it settles", async () => {
+  let resolveDelete!: () => void;
+  mock.method(t3, "dispatch", async (command) => {
+    if (command.type === "thread.delete") await new Promise<void>((resolve) => { resolveDelete = resolve; });
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({
+    threads: { ...s.threads, x: side({ id: "x" }), y: side({ id: "y" }) },
+    sideChat: { parentThreadId: "main", threadId: "x" },
+  }));
+  closeSideChat();
+  assert.equal(useApp.getState().sideChat, null);
+  assert.equal(useApp.getState().deletingSideChats.x, true);
+  assert.deepEqual(sideChatsOf(useApp.getState().threads, "main", useApp.getState().deletingSideChats).map((chat) => chat.id), ["y"]);
+  // Attempting to reopen x while its cleanup delete is in flight is rejected.
+  openSideChat("main", "x");
+  assert.equal(useApp.getState().sideChat, null);
+
+  resolveDelete();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(useApp.getState().deletingSideChats.x, undefined);
+});
+
+test("slow fork never discards a side chat the user already opened or started drafting in", async () => {
+  const sent = [];
+  let finishFork!: () => void;
+  let forkedId = "";
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") {
+      forkedId = command.targetThreadId;
+      useApp.setState((s) => ({ threads: { ...s.threads, [forkedId]: side({ id: forkedId }) } }));
+      await new Promise<void>((resolve) => { finishFork = resolve; });
+    }
+    return { sequence: 1 };
+  });
+  useApp.setState({ selected: "roka" });
+  const pending = startSideChat({ slug: "roka", mainThreadId: "main" }, "main");
+  await new Promise((resolve) => setImmediate(resolve));
+  // User sees the arrived side chat and opens that exact tab before startSideChat finishes.
+  openSideChat("main", forkedId);
+  finishFork();
+  assert.equal(await pending, true);
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: forkedId });
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), [], "never discards the tab the user already opened");
+});
+
+test("persisted attachment-only drafts prevent cleanup delete on sheet close", async () => {
+  const sent = [];
+  mock.method(t3, "dispatch", async (command) => { sent.push(command); return { sequence: 1 }; });
+  useApp.setState((s) => ({
+    threads: { ...s.threads, x: side({ id: "x" }), y: side({ id: "y" }) },
+    sideChat: { parentThreadId: "main", threadId: "x" },
+  }));
+  storage.set(
+    `bot.draft.state.${JSON.stringify(["roka", "x"])}`,
+    JSON.stringify({
+      pendingCount: 0,
+      attachments: [{ type: "file", id: "att-1", name: "spec.pdf", mimeType: "application/pdf", sizeBytes: 1024 }],
+      failed: [],
+      inFlight: null,
+      retryMessageId: null,
+      replyTo: null,
+      fresh: false,
+    }),
+  );
+  openSideChat("main", "y");
+  closeSideChat();
+  const deleted = sent.filter((command) => command.type === "thread.delete");
+  assert.deepEqual(deleted.map((command) => [command.threadId, command.onlyIfUnused]), [["y", true]]);
+});
+
+test("/side returns true once the message is sent even if the user navigated away in the meantime", async () => {
+  const sent = [];
+  let finishSend!: () => void;
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") useApp.setState((s) => ({ threads: { ...s.threads, [command.targetThreadId]: side({ id: command.targetThreadId }) } }));
+    if (command.type === "message.dispatch") await new Promise<void>((resolve) => { finishSend = resolve; });
+    return { sequence: 1 };
+  });
+  useApp.setState({
+    selected: "roka",
+    threads: { main: thread({ id: "main" }), adaMain: thread({ id: "adaMain" }) },
+    bots: { roka: { slug: "roka", mainThreadId: "main" }, ada: { slug: "ada", mainThreadId: "adaMain" } },
+  });
+  const pending = startSideChat({ slug: "roka", mainThreadId: "main" }, "main", "why clamp?");
+  await new Promise((resolve) => setImmediate(resolve));
+  useApp.setState({ selected: "ada" });
+  finishSend();
+  assert.equal(await pending, true, "returns true so ChatComposer does not restore an already-sent /side command");
+  assert.equal(useApp.getState().sideChat, null, "does not overwrite navigation to Ada");
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), [], "does not discard the sent side chat");
+});
+
+test("overlapping deletes refcount deletingSideChats so an earlier settle never clears a pending delete", async () => {
+  const resolvers: (() => void)[] = [];
+  mock.method(t3, "dispatch", async (command) => {
+    if (command.type === "thread.delete") await new Promise<void>((resolve) => { resolvers.push(resolve); });
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({
+    threads: { ...s.threads, x: side({ id: "x" }) },
+    sideChat: { parentThreadId: "main", threadId: "x" },
+  }));
+  // Cleanup delete #1 starts on close.
+  closeSideChat();
+  assert.equal(useApp.getState().deletingSideChats.x, true);
+  // Explicit delete #2 overlaps with cleanup delete #1.
+  const explicit = deleteSideChat("x");
+  assert.equal(resolvers.length, 2);
+
+  // First delete settles: guard must stay active until the second delete also settles.
+  resolvers[0]!();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(useApp.getState().deletingSideChats.x, true, "still guarded while second delete is pending");
+  openSideChat("main", "x");
+  assert.equal(useApp.getState().sideChat, null);
+
+  // Second delete settles: now the guard clears.
+  resolvers[1]!();
+  await explicit;
+  assert.equal(useApp.getState().deletingSideChats.x, undefined);
+});
+
+test("slow fork stays intact when user opens it and switches to a sibling tab on the same parent", async () => {
+  const sent = [];
+  let finishFork!: () => void;
+  let forkedId = "";
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") {
+      forkedId = command.targetThreadId;
+      useApp.setState((s) => ({ threads: { ...s.threads, [forkedId]: side({ id: forkedId }) } }));
+      await new Promise<void>((resolve) => { finishFork = resolve; });
+    }
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({
+    selected: "roka",
+    threads: { ...s.threads, sibling: side({ id: "sibling" }) },
+  }));
+  const pending = startSideChat({ slug: "roka", mainThreadId: "main" }, "main");
+  await new Promise((resolve) => setImmediate(resolve));
+  // User opens the arrived fork and then switches to a sibling tab in the same parent's sheet.
+  openSideChat("main", forkedId);
+  openSideChat("main", "sibling");
+  finishFork();
+  await pending;
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "sibling" });
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), [], "never discards while sheet stays on same parent");
+  // Closing the sheet later cleans up the abandoned empty fork normally.
+  closeSideChat();
+  assert.ok(sent.some((command) => command.type === "thread.delete" && command.threadId === forkedId && command.onlyIfUnused === true));
+});
+
+test("slow fork is discarded when user navigated away even if stale sideChat still points to old parent", async () => {
+  const sent = [];
+  let finishFork!: () => void;
+  let forkedId = "";
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") {
+      forkedId = command.targetThreadId;
+      await new Promise<void>((resolve) => { finishFork = resolve; });
+      useApp.setState((s) => ({ threads: { ...s.threads, [forkedId]: side({ id: forkedId }) } }));
+    }
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({
+    selected: "roka",
+    threads: { ...s.threads, existing: side({ id: "existing" }), adaMain: thread({ id: "adaMain" }) },
+    bots: { roka: { slug: "roka", mainThreadId: "main" }, ada: { slug: "ada", mainThreadId: "adaMain" } },
+    sideChat: { parentThreadId: "main", threadId: "existing" },
+  }));
+  const pending = startSideChat({ slug: "roka", mainThreadId: "main" }, "main");
+  await new Promise((resolve) => setImmediate(resolve));
+  // User navigates to Ada (selectThread preserves the previous sideChat state pointing to main).
+  useApp.setState({ selected: "ada", selectedThreadId: null });
+  finishFork();
+  assert.equal(await pending, false);
+  const deleted = sent.filter((command) => command.type === "thread.delete");
+  assert.deepEqual(deleted.map((command) => [command.threadId, command.onlyIfUnused]), [[forkedId, true]]);
+});
+
+test("fork RPC rejection does not delete a fork shell the user already opened or switched from on the active parent", async () => {
+  const sent = [];
+  let failFork!: (error: Error) => void;
+  let forkedId = "";
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") {
+      forkedId = command.targetThreadId;
+      useApp.setState((s) => ({ threads: { ...s.threads, [forkedId]: side({ id: forkedId }) } }));
+      await new Promise<void>((_resolve, reject) => { failFork = reject; });
+    }
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({
+    selected: "roka",
+    threads: { ...s.threads, sibling: side({ id: "sibling" }) },
+  }));
+  const pending = startSideChat({ slug: "roka", mainThreadId: "main" }, "main");
+  await new Promise((resolve) => setImmediate(resolve));
+  // User opens the arrived fork and switches to a sibling on the active parent before the fork RPC rejects.
+  openSideChat("main", forkedId);
+  openSideChat("main", "sibling");
+  failFork(new Error("RPC timed out after arrival"));
+  assert.equal(await pending, false);
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), [], "never deletes in catch when user is using the active parent sheet");
 });
 
 test("T3's project-only snapshot never replaces the thread roster", () => {
@@ -179,4 +475,7 @@ test("queued messages say who sent them, and yours stay plain", () => {
   assert.deepEqual(queuedSender(message({ senderThreadId: "x", text: "From Ada: done" }), names), { kind: "agent", label: "Ada", text: "done" });
   assert.equal(queuedSender(message({ senderThreadId: "x" }), names).label, "Another thread");
   assert.deepEqual(queuedSender(message({ createdBy: "agent", creationSource: "server" }), names), { kind: "server", label: "T3 Code", text: "hello" });
+  // #555: a message this thread queued to itself names this chat, not the Bot that owns it nor "Another thread".
+  assert.deepEqual(queuedSender(message({ senderThreadId: "b1", text: "From Roka: keep going" }), names, "b1"), { kind: "agent", label: "This chat", text: "keep going" });
+  assert.deepEqual(queuedSender(message({ senderThreadId: "b1", text: "From Roka: done" }), names, "other"), { kind: "agent", label: "Roka", text: "done" });
 });

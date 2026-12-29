@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-14T00:00:00Z",
+  "note": "Aggregate opt-in telemetry only: daily token, output and turn sums per AI lab and OS and CPU percentages, for complete UTC days that at least 3 installs reported. No install IDs, install counts, model names, versions, prompts or IPs.",
+  "firstDay": null,
+  "latestDay": null,
+  "labs": [
+    "Anthropic",
+    "OpenAI",
+    "Google",
+    "Z.ai (GLM)",
+    "DeepSeek",
+    "xAI / Other"
+  ],
+  "days": [],
+  "platformDays": []
+}

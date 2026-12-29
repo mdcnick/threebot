@@ -1,15 +1,18 @@
 /* Full-screen image viewer: always dark, flat, like the app's dark theme. */
 .image-viewer {
-  position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column;
+  position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; box-sizing: border-box;
   background: #000000f2; color: #f5f5f7; outline: none;
   padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
   animation: image-viewer-in 140ms ease-out;
+}
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .image-viewer { top: var(--app-top, 0px); bottom: auto; height: var(--app-height, 100dvh); }
 }
 @keyframes image-viewer-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .image-viewer { animation: none; } }
 .image-viewer-bar {
   position: relative; z-index: 2; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; min-height: 64px;
-  padding: 8px 8px 8px max(16px, env(safe-area-inset-left, 0px));
+  padding: 8px 8px 8px 16px;
 }
 .image-viewer-count { flex: 1; min-width: 0; overflow: hidden; font-size: 13px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; color: #f5f5f7b3; }
 .image-viewer-group { display: flex; align-items: center; gap: 2px; padding: 0 2px; border-radius: 999px; background: #ffffff0f; }
@@ -24,7 +27,7 @@
 .image-viewer-status { position: relative; z-index: 2; margin: 0; padding: 0 20px 4px; text-align: center; font-size: 13px; line-height: 18px; color: #f5f5f7d9; }
 .image-viewer-status[data-copy="error"] { color: #ffb4b4; }
 @media (max-width: 520px) {
-  .image-viewer-bar { flex-wrap: wrap; gap: 2px; padding-right: max(4px, env(safe-area-inset-right, 0px)); }
+  .image-viewer-bar { flex-wrap: wrap; gap: 2px; padding-right: 4px; }
   .image-viewer-count { flex: 1 1 100%; font-size: 12px; }
   .image-viewer-button { width: 44px; height: 44px; }
   .image-viewer-group { gap: 0; padding: 0; }
@@ -43,8 +46,8 @@
 .image-viewer-image[data-gesturing] { transition: none; }
 .image-viewer-stage[data-zoomed] .image-viewer-image[data-gesturing] { cursor: grabbing; }
 .image-viewer-nav { position: absolute; top: 50%; translate: 0 -50%; width: 44px; height: 44px; }
-.image-viewer-nav[data-side="prev"] { left: max(12px, env(safe-area-inset-left, 0px)); }
-.image-viewer-nav[data-side="next"] { right: max(12px, env(safe-area-inset-right, 0px)); }
+.image-viewer-nav[data-side="prev"] { left: 12px; }
+.image-viewer-nav[data-side="next"] { right: 12px; }
 /* Touch devices keep a one-tap way through the gallery; swiping still works too. */
 @media (hover: none) and (pointer: coarse) { .image-viewer-nav { background: #00000073; } }
 .image-viewer-note { max-width: 320px; text-align: center; font-size: 14px; color: #f5f5f7b3; }

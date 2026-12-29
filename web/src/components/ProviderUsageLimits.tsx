@@ -1,36 +1,46 @@
 // Settings → Models reads the same cached dashboard as Usage, which supplies its providers directly.
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { useFormat, useT, type TranslateFn } from "../i18n";
+import { useFormat, useT } from "../i18n";
 import { currentT3Features, noteFeature } from "../lib/t3Extensions";
 import {
   consumeProviderResetCredit,
   countdownParts,
+  describeQuotaWindow,
   formatCountdown,
-  groupProviderLimits,
+  groupProviderLimitsByAccount,
   inferDriverForLab,
   loadNormalizedProviderLimits,
-  resetsInPart,
   subscribeUsageDashboardInvalidation,
-  usageDisplayPercent,
-  usageLevel,
   type ParsedProviderLimit,
-  type ProviderLimitGroup,
+  type ProviderAccountLimitWindow,
+  type QuotaWindowDescription,
   type ResetCreditResult,
   type UsageLabFilter,
 } from "../lib/usageApi";
-import { levelLabel, resetLabel } from "../lib/usageLabels";
+import { percentLeftText, quotaAriaText, quotaStatusText, quotaVisibleText, resetLabel } from "../lib/usageLabels";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Pill } from "./ui";
 
 export { formatCountdown };
 
-function cardTitle(card: ProviderLimitGroup, t: TranslateFn): string {
-  if (card.kind === "session") return t("settings.usage.sessionLimits");
-  if (card.kind === "weekly") return t("settings.usage.weeklyLimits");
-  if (card.kind === "provider" && card.providerName) return t("settings.usage.providerLimits", { provider: card.providerName });
-  return card.title;
-}
+const quotaMeterValue = (description: QuotaWindowDescription): number =>
+  description.isSubOnePercent ? 1 : description.remainingPercent;
+
+const quotaWarn = (description: QuotaWindowDescription): boolean =>
+  !description.stale && (description.level === "low" || description.exhausted);
+
+const quotaFillColor = (description: QuotaWindowDescription): string =>
+  description.stale
+    ? "var(--fg-faint)"
+    : description.exhausted
+      ? "var(--danger)"
+      : description.level === "low"
+        ? "var(--usage-warn)"
+        : "var(--accent)";
+
+const quotaStatusColor = (description: QuotaWindowDescription): string =>
+  description.exhausted ? "var(--danger)" : "var(--usage-warn)";
 
 export type ProviderUsageLimitsProps = {
   /** Pre-normalized providers from `UsageDashboardResponse`. When supplied, performs zero network fetches. */
@@ -64,6 +74,7 @@ export function ProviderUsageLimits({
   const [, setTick] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [groupOpenOverrides, setGroupOpenOverrides] = useState<Record<string, boolean>>({});
   const resettingOwnRef = useRef(false);
   const [creditUnsupported, setCreditUnsupported] = useState(
     () => currentT3Features().consumeResetCredit === "unsupported",
@@ -171,7 +182,7 @@ export function ProviderUsageLimits({
   const currentNow = now();
 
   const creditControl = (provider: ParsedProviderLimit) =>
-    resetCreditUnsupported ? (
+    resetCreditUnsupported || provider.resetCreditReadOnly ? (
       <span>{t("settings.usage.resetCredits", { count: provider.resetCredits ?? 0 })}</span>
     ) : (
       <Pill
@@ -197,11 +208,11 @@ export function ProviderUsageLimits({
           return (
             <div key={provider.id} data-limit={provider.id} className="space-y-2">
               {provider.windows.map((win) => {
-                const pct = usageDisplayPercent(win.usedPercent);
-                const level = usageLevel(win.usedPercent);
-                const warn = level !== "ok";
-                const status = levelLabel(level, t);
-                const resetMs = win.resetsAt ? Date.parse(win.resetsAt) - currentNow : null;
+                const description = describeQuotaWindow(win, currentNow);
+                if (!description) return null;
+                const warn = quotaWarn(description);
+                const status = quotaStatusText(description, t);
+                const resetMs = !description.stale && win.resetsAt ? Date.parse(win.resetsAt) - currentNow : null;
                 const resetParts = resetMs === null ? [] : countdownParts(resetMs);
                 return (
                   <div key={`${provider.id}-${win.id}`} data-limit-window={`${provider.id}:${win.id}`}>
@@ -214,10 +225,10 @@ export function ProviderUsageLimits({
                           <span className="usage-line-window">· {win.label}</span>
                         </span>
                       </span>
-                      <span className="usage-line-stats" data-usage-summary="true" data-usage-level={level}>
-                        <span>{t("settings.usage.percentUsed", { percent: pct })}</span>
+                      <span className="usage-line-stats" data-usage-summary="true" data-usage-level={description.level} data-usage-stale={description.stale ? "true" : "false"}>
+                        <span>{description.stale ? quotaVisibleText(description, t) : percentLeftText(description, t)}</span>
                         {status && (
-                          <span data-usage-warning="true" className="font-medium" style={{ color: "var(--usage-warn)" }}>
+                          <span data-usage-warning="true" className="font-medium" style={{ color: quotaStatusColor(description) }}>
                             {status}
                           </span>
                         )}
@@ -234,15 +245,17 @@ export function ProviderUsageLimits({
                       aria-label={`${provider.name} ${win.label}`}
                       aria-valuemin={0}
                       aria-valuemax={100}
-                      aria-valuenow={pct}
+                      aria-valuenow={quotaMeterValue(description)}
+                      aria-valuetext={quotaAriaText(description, t)}
                       data-usage-warning={warn ? "true" : "false"}
-                      data-usage-level={level}
+                      data-usage-level={description.level}
+                      data-usage-stale={description.stale ? "true" : "false"}
                     >
                       <div
                         className="h-full rounded-full transition-all duration-200"
                         style={{
-                          width: `${Math.min(100, Math.max(pct > 0 ? 2 : 0, pct))}%`,
-                          backgroundColor: warn ? "var(--usage-warn)" : "var(--accent)",
+                          width: `${description.fillPercent}%`,
+                          backgroundColor: quotaFillColor(description),
                         }}
                       />
                     </div>
@@ -274,105 +287,139 @@ export function ProviderUsageLimits({
   }
 
   // ---------- Full grouped mode (Settings → Usage) ----------
-  const cards = groupProviderLimits(visibleProviders);
-  const notes = visibleProviders.filter(
-    (p) => p.unavailable || !p.windows.length || (p.resetCredits !== null && p.resetCredits > 0) || p.externalUrl,
-  );
+  const groups = groupProviderLimitsByAccount(visibleProviders, currentNow);
+  const collapsible = visibleProviders.length >= 5;
   const checkedAt = visibleProviders
     .map((p) => p.checkedAt)
     .filter((at): at is string => Boolean(at && Number.isFinite(Date.parse(at))))
     .sort()[0] ?? null;
 
+  const renderWindow = (provider: ParsedProviderLimit, entry: ProviderAccountLimitWindow) => {
+    const { window: win, description } = entry;
+    const warn = quotaWarn(description);
+    const status = quotaStatusText(description, t);
+    const resetMs = !description.stale && win.resetsAt ? Date.parse(win.resetsAt) - currentNow : null;
+    const resetParts = resetMs === null ? [] : countdownParts(resetMs);
+    return (
+      <div key={`${provider.id}:${win.id}`} className="usage-prov-row" data-limit-row={`${provider.id}:${win.id}`} data-limit-window={`${provider.id}:${win.id}`}>
+        <div className="usage-line-head">
+          <span className="usage-line-who" title={`${provider.name} · ${win.label}`}>
+            <span className="usage-line-label">
+              <span className="usage-line-window-name">{win.label}</span>
+            </span>
+          </span>
+          <span className="usage-line-stats" data-usage-summary="true" data-usage-level={description.level} data-usage-stale={description.stale ? "true" : "false"}>
+            <span>{description.stale ? quotaVisibleText(description, t) : percentLeftText(description, t)}</span>
+            {status && (
+              <span data-usage-warning="true" data-usage-level={description.level} className="font-medium" style={{ color: quotaStatusColor(description) }}>
+                {status}
+              </span>
+            )}
+            {resetMs !== null && win.resetsAt && (
+              <span data-usage-reset="true" title={formatDate(win.resetsAt, { dateStyle: "medium", timeStyle: "short" })}>
+                {resetLabel(resetParts, formatNumber, t)}
+              </span>
+            )}
+          </span>
+        </div>
+        <div
+          className={clsx("usage-bar", warn && "usage-bar-warn", description.stale && "usage-bar-stale")}
+          role="meter"
+          aria-label={`${provider.name} ${win.label}`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={quotaMeterValue(description)}
+          aria-valuetext={quotaAriaText(description, t)}
+          data-usage-warning={warn ? "true" : "false"}
+          data-usage-level={description.level}
+          data-usage-stale={description.stale ? "true" : "false"}
+        >
+          <i style={{ width: `${description.fillPercent}%`, backgroundColor: quotaFillColor(description) }} />
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div data-provider-limits="full">
-      {cards.length > 0 ? (
-        <div className="usage-cards">
-          {cards.map((card) => (
-            <section className="usage-card" key={card.title} data-limit-card={card.title}>
-              <h3>{cardTitle(card, t)}</h3>
-              {card.rows.map((row, index) => {
-                const pct = usageDisplayPercent(row.usedPercent);
-                const level = usageLevel(row.usedPercent);
-                const warn = level !== "ok";
-                const status = levelLabel(level, t);
-                const reset = row.resetsAt ? resetsInPart(row.resetsAt, currentNow) : null;
-                return (
-                  <div
-                    className="usage-prov"
-                    key={`${row.providerId}:${row.windowId}:${index}`}
-                    data-limit-row={`${row.providerId}:${row.windowId}`}
-                  >
-                    <div className="usage-tile" aria-hidden="true">
-                      <ProviderInstanceIcon driver={row.driver} displayName={row.provider} iconClassName="size-4" />
-                    </div>
-                    <div className="usage-who">
-                      <div className="usage-name flex items-center gap-1.5" title={row.provider}>
-                        <span className="usage-name-text">{row.provider}</span>
-                        {status && (
-                          <span
-                            data-usage-warning="true"
-                            data-usage-level={level}
-                            className="shrink-0 text-[11.5px] font-medium"
-                            style={{ color: "var(--usage-warn)" }}
-                          >
-                            {status}
-                          </span>
-                        )}
-                      </div>
-                      {row.resetsAt && (
-                        <div className="usage-reset" title={formatDate(row.resetsAt, { dateStyle: "medium", timeStyle: "short" })}>
-                          {resetLabel(reset, formatNumber, t)}
+      {groups.length > 0 ? (
+        <div className="usage-cards usage-provider-groups">
+          {groups.map((group, groupIndex) => {
+            const defaultOpen = groupIndex === 0 || group.needsAttention;
+            const open = groupOpenOverrides[group.driver] ?? defaultOpen;
+            const shown = !collapsible || open;
+            const contentId = `usage-provider-group-${group.driver.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+            const summary = collapsible ? (
+              <span className="usage-group-summary">
+                {t("settings.usage.accountsCount", { count: group.accountCount })}
+                {group.needsAttention && <> · {t("settings.usage.needsAttention")}</>}
+              </span>
+            ) : null;
+            const heading = collapsible ? (
+              <h3 className="usage-group-heading">
+                <button
+                  type="button"
+                  className="usage-group-toggle"
+                  data-provider-group-toggle={group.driver}
+                  aria-expanded={open}
+                  aria-controls={contentId}
+                  onClick={() => setGroupOpenOverrides((prev) => ({ ...prev, [group.driver]: !open }))}
+                >
+                  <span className="usage-group-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
+                  <span>{group.providerName}</span>
+                </button>
+                {summary}
+              </h3>
+            ) : (
+              <h3>{group.providerName}</h3>
+            );
+            return (
+              <section className="usage-card usage-provider-group" key={group.driver} data-provider-group={group.driver} data-needs-attention={group.needsAttention ? "true" : "false"}>
+                {heading}
+                <div id={contentId} className="usage-provider-accounts" hidden={!shown}>
+                    {group.accounts.map(({ provider, windows }) => {
+                      const driver = provider.driver || inferDriverForLab(provider.lab);
+                      const hasCredit = provider.resetCredits !== null && provider.resetCredits > 0;
+                      return (
+                        <div key={provider.id} className="usage-provider-account" data-limit-account={provider.id}>
+                          <div className="usage-account-head">
+                            <span className="usage-tile" aria-hidden="true">
+                              <ProviderInstanceIcon driver={driver} displayName={provider.name} iconClassName="size-4" />
+                            </span>
+                            <span className="usage-account-who">
+                              <span className="usage-account-name" title={provider.name}>{provider.name}</span>
+                              {provider.checkedAt && (
+                                <span className="usage-account-updated">
+                                  {t("settings.usage.updatedAt", { time: formatDate(provider.checkedAt, { dateStyle: "medium", timeStyle: "short" }) })}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          {windows.map((entry) => renderWindow(provider, entry))}
+                          <div data-provider-note={provider.id} className="usage-account-note">
+                            {provider.unavailable && <span>{t("settings.usage.noLimitsReported")}</span>}
+                            {!provider.unavailable && windows.length === 0 && <span>{t("settings.usage.noWindows")}</span>}
+                            {hasCredit && creditControl(provider)}
+                            {provider.externalUrl && (
+                              <a href={provider.externalUrl} target="_blank" rel="noreferrer">
+                                {t("settings.usage.manageUsage")} ↗
+                              </a>
+                            )}
+                          </div>
                         </div>
-                      )}
-                    </div>
-                    <div
-                      className={clsx("usage-bar", warn && "usage-bar-warn")}
-                      role="meter"
-                      aria-label={`${row.provider} ${cardTitle(card, t)}`}
-                      aria-valuenow={pct}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      data-usage-warning={warn ? "true" : "false"}
-                      data-usage-level={level}
-                    >
-                      <i style={{ width: `${Math.min(100, Math.max(pct > 0 ? 1 : 0, pct))}%` }} />
-                    </div>
-                    <div className="usage-pct">{pct}%</div>
-                  </div>
-                );
-              })}
-            </section>
-          ))}
+                      );
+                    })}
+                </div>
+              </section>
+            );
+          })}
         </div>
       ) : (
         visibleProviders.length === 0 && <p className="usage-empty">{t("settings.usage.noProviderLimits")}</p>
       )}
 
-      {(notes.length > 0 || checkedAt || message) && (
+      {(checkedAt || message) && (
         <div className="usage-notes" data-usage-notes="true">
-          {notes.map((provider) => {
-            const hasCredit = provider.resetCredits !== null && provider.resetCredits > 0;
-            return (
-              <div
-                key={provider.id}
-                data-provider-note={provider.id}
-                className="my-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5"
-              >
-                <span className="font-medium text-fg">{provider.name}</span>
-                {(!provider.windows.length || provider.unavailable) && (
-                  <span>
-                    {provider.unavailable ? t("settings.usage.noLimitsReported") : t("settings.usage.noWindows")}
-                  </span>
-                )}
-                {hasCredit && creditControl(provider)}
-                {provider.externalUrl && (
-                  <a href={provider.externalUrl} target="_blank" rel="noreferrer">
-                    {t("settings.usage.manageUsage")} ↗
-                  </a>
-                )}
-              </div>
-            );
-          })}
           {checkedAt && <p>{t("settings.usage.updatedAt", { time: formatDate(checkedAt, { dateStyle: "medium", timeStyle: "short" }) })}</p>}
           {message && <p role="status" className="text-fg">{message}</p>}
         </div>

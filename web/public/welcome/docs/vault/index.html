@@ -1,0 +1,330 @@
+<!doctype html>
+<!-- generated-by: scripts/sync-docs.mts -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Vault: How Bots Use Logins &amp; API Tokens — Threebot Docs</title>
+<meta name="description" content="Step by step: how a Bot signs in with a saved login, uses an API token without seeing it, and asks for a new password, token or key through the Vault." />
+<meta name="theme-color" content="#0b0a12" />
+<meta name="color-scheme" content="dark" />
+<link rel="canonical" href="https://threebot.dev/docs/vault/" />
+<link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
+<link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
+<meta property="og:title" content="Vault: How Bots Use Logins &amp; API Tokens — Threebot Docs" />
+<meta property="og:description" content="Step by step: how a Bot signs in with a saved login, uses an API token without seeing it, and asks for a new password, token or key through the Vault." />
+<meta property="og:type" content="article" />
+<meta property="og:url" content="https://threebot.dev/docs/vault/" />
+<meta property="og:image" content="https://threebot.dev/welcome/img/og.png?v=2" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" href="/welcome/img/favicon-32.png" type="image/png" sizes="32x32" />
+<link rel="apple-touch-icon" href="/welcome/img/apple-touch-icon.png" />
+<link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://threebot.dev/docs/vault/#article",
+      "headline": "Vault: how Bots sign in and use API tokens",
+      "description": "Step by step: how a Bot signs in with a saved login, uses an API token without seeing it, and asks for a new password, token or key through the Vault.",
+      "url": "https://threebot.dev/docs/vault/",
+      "mainEntityOfPage": "https://threebot.dev/docs/vault/",
+      "inLanguage": "en",
+      "articleSection": "Self-Hosting & Security",
+      "isAccessibleForFree": true,
+      "image": "https://threebot.dev/welcome/img/og.png?v=2",
+      "author": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Threebot",
+        "url": "https://threebot.dev/"
+      },
+      "about": {
+        "@id": "https://threebot.dev/#app"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Threebot",
+          "item": "https://threebot.dev/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://threebot.dev/docs/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Vault: how Bots sign in and use API tokens",
+          "item": "https://threebot.dev/docs/vault/"
+        }
+      ]
+    }
+  ]
+}
+</script>
+<style>
+@font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
+:root {
+  --bg: #0b0a12; --side: #0e0c17; --chat: #131122; --raise: #1a1729; --elev: #211d33;
+  --fg: #f2f0fb; --muted: #f2f0fbb8; --faint: #f2f0fb6e; --line: #f2f0fb14; --line-strong: #f2f0fb26;
+  --pill: #f2f0fb; --pill-fg: #121020; --pill-soft: #f2f0fb1f; --card: #f2f0fb0a;
+  --violet: #A97EFE; --done: #00C972; --wrap: 1120px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 76px; background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 400 16.5px/1.65 "Rubik", -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; text-decoration: none; }
+h1, h2, h3, h4, p, ul, ol, pre, table { margin: 0; }
+img { display: block; max-width: 100%; height: auto; }
+.wrap { width: min(var(--wrap), 100% - 32px); margin-inline: auto; }
+
+/* Nav */
+.nav { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); border-bottom: 1px solid var(--line); }
+.nav .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+.brand { display: inline-flex; align-items: center; gap: 9px; margin-right: auto; font-size: 18px; font-weight: 500; letter-spacing: -.01em; }
+.brand img { width: 26px; height: 26px; }
+.nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
+.nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
+.nav .links { display: flex; align-items: center; gap: 24px; }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
+.btn.soft { background: var(--pill-soft); color: var(--fg); }
+.btn.sm { height: 34px; padding-inline: 14px; }
+
+/* Layout */
+.layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 56px; padding: 48px 0 80px; align-items: start; }
+.toc { position: sticky; top: 84px; display: grid; gap: 6px; padding-right: 12px; max-height: calc(100vh - 104px); overflow-y: auto; }
+.toc-title { margin-bottom: 6px; font-size: 12px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.toc a { font-size: 14px; color: var(--muted); padding: 4px 0; transition: color .15s; }
+.toc a.sub { padding-left: 12px; font-size: 13px; color: var(--faint); }
+.toc a:hover, .toc a[aria-current="page"] { color: var(--fg); }
+.toc-sep { height: 1px; background: var(--line); margin: 10px 0; }
+
+/* Article */
+article { min-width: 0; max-width: 780px; }
+.eyebrow { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+h1 { font-size: clamp(34px, 4.4vw, 48px); line-height: 1.08; font-weight: 500; letter-spacing: -.03em; }
+.lede { margin-top: 16px; font-size: 19px; line-height: 1.55; color: var(--muted); }
+.meta-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+
+section { margin-top: 52px; padding-top: 32px; border-top: 1px solid var(--line); }
+.guide-body { margin-top: 36px; padding-top: 28px; border-top: 1px solid var(--line); }
+h2 { font-size: clamp(24px, 2.8vw, 30px); line-height: 1.18; font-weight: 500; letter-spacing: -.022em; margin-top: 36px; margin-bottom: 14px; }
+section h2:first-child, .guide-body h2:first-child { margin-top: 0; }
+h3 { font-size: 18px; line-height: 1.35; font-weight: 500; margin-top: 24px; margin-bottom: 8px; }
+h4 { font-size: 16px; line-height: 1.35; font-weight: 500; margin-top: 18px; margin-bottom: 6px; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 32px 0; }
+article p { color: var(--muted); }
+article p + p, article ul + p, article ol + p, article pre + p, article .table-wrap + p, article .callout + p { margin-top: 14px; }
+article strong, article b { color: var(--fg); font-weight: 500; }
+article a:not(.btn):not(.guide-card) { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+article a:not(.btn):not(.guide-card):hover { text-decoration-color: var(--violet); }
+article ul, article ol { margin-top: 14px; padding-left: 20px; display: grid; gap: 10px; color: var(--muted); }
+article li::marker { color: var(--violet); }
+.sub-item { margin-top: 6px; padding-left: 12px; color: var(--muted); }
+
+/* Code & callout */
+code { font: 400 13.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 2px 6px; border-radius: 6px; background: var(--raise); color: var(--fg); }
+pre { margin-top: 14px; padding: 16px 18px; border-radius: 14px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); overflow-x: auto; }
+pre code { padding: 0; background: none; font-size: 13.5px; line-height: 1.55; color: var(--fg); }
+.callout { margin-top: 18px; padding: 16px 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+.callout p { font-size: 15px; }
+
+/* Tables */
+.table-wrap { margin-top: 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14.5px; text-align: left; }
+th, td { padding: 12px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font-weight: 500; color: var(--fg); background: var(--card); white-space: nowrap; }
+td { color: var(--muted); }
+td:first-child { color: var(--fg); font-weight: 500; }
+
+/* Guide cards */
+.guide-group { margin-top: 24px; }
+.guide-group-title { font-size: 12px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); margin-bottom: 10px; }
+.guide-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.guide-card { display: grid; gap: 6px; padding: 18px 20px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .15s, background .15s; }
+.guide-card:hover { background: var(--raise); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.guide-card-title { font-size: 16px; font-weight: 500; color: var(--fg); }
+.guide-card-summary { font-size: 14px; line-height: 1.5; color: var(--muted); }
+.guide-card-slug { font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--violet); }
+
+/* FAQ cards */
+.faq-list { display: grid; gap: 18px; margin-top: 18px; }
+.faq-item { padding: 20px 22px; border-radius: 18px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+.faq-item h3 { margin-top: 0; margin-bottom: 8px; font-size: 17px; }
+.faq-item p { font-size: 15.5px; }
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; padding: 28px 0 44px; border-top: 1px solid var(--line); font-size: 13px; color: var(--faint); }
+footer a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 880px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 28px; padding-top: 32px; }
+  .toc { position: static; max-height: none; padding: 16px 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+}
+@media (max-width: 760px) {
+  html { scroll-padding-top: 112px; }
+  .nav .wrap { flex-wrap: wrap; height: auto; column-gap: 12px; row-gap: 0; }
+  .nav .brand { height: 56px; }
+  .nav .links { order: 9; flex: 1 0 100%; gap: 4px; margin: 0 -4px; padding: 0 0 9px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .nav .links::-webkit-scrollbar { display: none; }
+  .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
+}
+</style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/welcome/img/mark.webp" width="26" height="26" alt="" />Threebot</a>
+    <div class="links">
+      <a href="/#how">How it works</a>
+      <a href="/catalog/">Catalog</a>
+      <a href="/stats/">Stats</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/vs/grok-bot/" class="opt">vs Grok Bot</a>
+      <a href="/vs/openclaw/" class="opt">vs OpenClaw</a>
+      <a href="/hermes/" class="opt">For Hermes</a>
+      <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
+    </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
+    <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
+  </div>
+</nav>
+
+<main class="wrap layout">
+  <aside class="toc" aria-label="On this page">
+    <div class="toc-title">On this page</div>
+    <a href="#the-rules">The rules</a>
+    <a href="#signing-in-to-a-website">Signing in to a website</a>
+    <a href="#using-an-api-token">Using an API token</a>
+    <a href="#generating-a-password-for-a-new-website-account">Generating a password for a new website account</a>
+    <a href="#asking-for-a-new-password-token-or-key">Asking for a new password, token or key</a>
+    <a class="sub" href="#if-you-paste-a-secret-into-chat">If you paste a secret into chat</a>
+    <a href="#contact-info">Contact info</a>
+    <a href="#pulling-logins-from-1password-optional">Pulling logins from 1Password (optional)</a>
+    <a href="#new-accounts-in-apple-passwords-optional">New accounts in Apple Passwords (optional)</a>
+    <div class="toc-sep"></div>
+    <div class="toc-title">All guides</div>
+    <a href="/docs/">Documentation Hub</a>
+    <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
+    <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
+    <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
+    <a href="/docs/mobile-android/">Mobile Setup — Android</a>
+    <a href="/docs/remote-connections/">Remote connections: phone access, linked machines and node sync</a>
+    <a href="/docs/routines/">Routines</a>
+    <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
+    <a href="/docs/themes/">Themes &amp; Customizability</a>
+    <a href="/docs/bot-avatars/">Bot avatars: shapes, colours and drawn avatars</a>
+    <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
+    <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
+    <a href="/docs/harnesses/">Harnesses</a>
+    <a href="/docs/connected-apps/">Connected apps: Executor and Google OAuth setup</a>
+    <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</a>
+    <a href="/docs/self-hosting/">Self-hosting</a>
+    <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>
+    <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing Guide</a>
+    <a href="/docs/vault/" aria-current="page">Vault: how Bots sign in and use API tokens</a>
+    <a href="/docs/troubleshooting/">Troubleshooting</a>
+    <a href="/docs/architecture/">Architecture</a>
+    <a href="/docs/packaging-decision/">Packaging decision: standalone companion app</a>
+    <a href="/docs/external-memory/">External memory: opt-in retain</a>
+  </aside>
+
+  <article id="top">
+    <div class="eyebrow">Self-Hosting &amp; Security · Threebot Docs</div>
+    <h1>Vault: how Bots sign in and use API tokens</h1>
+    <p class="lede">Step by step: how a Bot signs in with a saved login, uses an API token without seeing it, and asks for a new password, token or key through the Vault.</p>
+    <div class="meta-links">
+      <a class="btn soft" href="/docs/">All docs</a>
+      <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/vault.md" rel="noopener">View Markdown</a>
+      <a class="btn soft" href="/llms.txt">llms.txt</a>
+    </div>
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
+
+    <div class="guide-body">
+<p>The Vault holds your saved logins, API tokens and contact info, shared by all your Bots. You see and edit it in <strong>Settings › Vault</strong>. Bots use it through the <code>vault_*</code> tools on the gateway&#39;s <code>bot</code> MCP server, always passing their main thread id. The rules every Bot follows are in its <code>AGENTS.md</code>; this guide is the full walkthrough behind them.</p>
+<h2 id="the-rules">The rules</h2>
+<ul><li>Passwords, tokens and keys go only through the Vault. A Bot never asks for one in chat, never writes one into memory, files, open tasks or messages, and never keeps one only in T3&#39;s secret store.</li><li>A Bot never reads a website password: not from files, environment variables, the vault file or its key, the page (it never reads a password field back), or screenshots.</li><li>A login fills only on its saved website and that site&#39;s subdomains. A fill refused for another domain means the page may be a lookalike: the Bot stops and asks you whether it&#39;s the same service, and doesn&#39;t work around it.</li><li>If you decline to give a secret, the Bot doesn&#39;t ask again in chat or any other way; it says what is blocked and carries on without it.</li></ul>
+<h2 id="signing-in-to-a-website">Signing in to a website</h2>
+<ol><li>Call <code>vault_list</code>. It shows each login&#39;s id, website, username, hints (when to use it) and whether it&#39;s an API token, never the secret.</li><li>Open the site&#39;s sign-in page in the Bot&#39;s browser tab.</li><li>Type the username, or call <code>vault_fill_username</code> with the login id.</li><li>Click into the password field itself. Never fill into a search box, chat box or any field that isn&#39;t the site&#39;s password field.</li><li>Call <code>vault_fill_password</code> with the login id. The gateway types the password into the focused field; the Bot only gets &quot;filled&quot;.</li><li>Submit, and take a fresh snapshot of the page.</li></ol>
+<p>Single sign-on, 2FA codes, passkeys and CAPTCHAs still need you: the Bot leaves its tab on that page and asks you to <strong>Take over</strong>.</p>
+<h2 id="using-an-api-token">Using an API token</h2>
+<p>For a login saved with <code>apiToken: true</code>:</p>
+<ol><li>Call <code>vault_secret_file</code> with the login id. It returns the path of a file holding the token.</li><li>Read that file inside the command that needs it, for example:<pre><code> TOKEN=&quot;$(cat &lt;file&gt;)&quot; &amp;&amp; curl -H &quot;Authorization: Bearer $TOKEN&quot; https://api.example.com/…</code></pre></li></ol>
+<ol><li>Never print the token. The file is deleted after an hour, so call <code>vault_secret_file</code> again whenever the token is needed, and remember the login id (not the file&#39;s path).</li></ol>
+<h2 id="generating-a-password-for-a-new-website-account">Generating a password for a new website account</h2>
+<p>In <strong>Settings › Vault › New item › Login</strong>, enter one HTTPS website and a username. Leave the password blank and choose <strong>Generate password</strong>. Adjust the length (12–64 characters) or clear <strong>Allowed symbols</strong> for letters and digits only. Choose <strong>Generate and save</strong> (<strong>Save</strong> on mobile). This creates the login in Vault. You still need to register on the website.</p>
+<p>If you authorize a Bot to create an account, it checks <code>vault_list</code> and any pending registration first. For a new login it can call <code>vault_generate_login</code> with the signup site&#39;s HTTPS origin and username. The default is 20 characters with uppercase letters, lowercase letters, digits and punctuation. For site-specific rules, set <code>length</code> and <code>symbols</code> (allowed ASCII punctuation, or an empty string for none).</p>
+<p>The gateway generates the password and saves it encrypted. The Bot gets the login id and site, then uses <code>vault_fill_password</code> for each password field and checks the registration result separately. No secret card is needed. A matching site and username, including a saved website alias, stops generation. If the response is lost, check Vault before continuing. A saved login alone does not prove registration succeeded.</p>
+<h2 id="asking-for-a-new-password-token-or-key">Asking for a new password, token or key</h2>
+<p>When nothing saved fits, the Bot saves a new login. This is the only way it asks for a secret:</p>
+<ol><li><strong>Username or email.</strong> It isn&#39;t secret: the Bot asks for it in chat, or in the same card as the secret (step 2).</li><li><strong>Ask with T3&#39;s <code>request_secret</code></strong>, with <code>delivery: &quot;file&quot;</code>, a label like &quot;Home Assistant access token&quot; or &quot;GitHub password&quot;, and a reason that says where to get it.<div class="sub-item">• If the value comes from a sign-in or settings page and the tool takes a <code>url</code>, the Bot puts that page there; the card shows it as a button.</div><div class="sub-item">• If the tool takes <code>fields</code>, the Bot can ask for the username or email in the same card: one field with <code>secret: false</code> for it, and one for the password, token or key. It returns <code>files</code> by field name.</div><div class="sub-item">• You get a secure card in the app and in T3 Code.</div></li><li><strong>Save it right away</strong> with <code>vault_save_login</code>: the website, the secret&#39;s file, the username, a short title and hints, and <code>apiToken: true</code> for API tokens and keys (false for website passwords). With <code>fields</code>, the Bot reads the username from its own file (it isn&#39;t secret), then deletes that file. It never reads the secret&#39;s file itself. It gets back a loginId and fills or uses the login from there.</li></ol>
+<h3 id="if-you-paste-a-secret-into-chat">If you paste a secret into chat</h3>
+<p>The Bot doesn&#39;t ask again. It calls <code>request_secret</code> with <code>value</code> set to exactly what you pasted and <code>delivery: &quot;file&quot;</code> (no card is shown), saves the file it returns with <code>vault_save_login</code> as in step 3, and suggests you change the secret if it was sensitive. It never repeats it in a reply.</p>
+<h2 id="contact-info">Contact info</h2>
+<p>Names, emails, phone numbers and addresses in the Vault are there for Bots to type into forms. When a Bot needs details that aren&#39;t saved, it asks in chat, then saves them with <code>vault_save_contact</code>.</p>
+<h2 id="pulling-logins-from-1password-optional">Pulling logins from 1Password (optional)</h2>
+<p>Off until you connect an account, and it makes no network call until you press <strong>List vaults</strong> or <strong>Pull</strong>. <strong>Settings › Vault › New item › Pull from 1Password…</strong> reads one vault through 1Password&#39;s own <code>op</code> command-line tool (<a href="https://developer.1password.com/docs/cli/get-started/" rel="noopener">install it first</a>) using a service-account token you paste in. Threebot then stores the logins in this Vault, like any other login.</p>
+<p>It is a read, not a live connection: nothing is written back to 1Password, no Bot ever contacts 1Password, and filling a password still comes from <code>vault.enc</code>. Service accounts can&#39;t read Personal, Private or Employee vaults, so connect a vault made for this.</p>
+<p>What a pull does:</p>
+<ul><li>Saves <code>Login</code>, <code>Password</code> and <code>API Credential</code> items as Vault logins (title, every URL in the item with the primary one first, username, password, notes as hints). Notes, cards, documents and other categories are counted and skipped.</li><li>Matches an item already saved for the same site and username, updating its password, websites and hints. A password cleared in 1Password clears here too, so what you see in 1Password is what a Bot types.</li><li>Leaves <strong>Bots can read this</strong> off on every item, API credentials included. An API credential becomes readable only if you turn that on for it in the Vault afterwards.</li><li>Never deletes anything: an item you remove in 1Password stays in the Vault until you remove it here. Deleting the token (<strong>Disconnect</strong>) keeps the logins it pulled.</li></ul>
+<p>The token is a credential: it lives in the same encrypted <code>vault.enc</code> as the logins, is never shown again in the app, never appears in <code>vault_list</code>, a CSV export or a Bot&#39;s context, and is passed to <code>op</code> through its environment rather than its arguments. Disconnecting wipes it.</p>
+<p>A pull reads the vault item by item, and a service account has hourly and daily read limits, so pull when you need to rather than on a schedule. Threebot runs one pull at a time. See <a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#1password-vault-source-opt-in" rel="noopener">PRIVACY.md</a> for what leaves this machine.</p>
+<h2 id="new-accounts-in-apple-passwords-optional">New accounts in Apple Passwords (optional)</h2>
+<p>Turn on <strong>Collect new accounts for Apple Passwords</strong> in <strong>Settings › Vault</strong>. From then on, each new login joins a waiting list, whether a Bot generated it, a Bot saved it from a secret card or you added it. Logins you already had, CSV imports and 1Password pulls don&#39;t join.</p>
+<p>To move them over, choose <strong>Download</strong>, then in Apple Passwords choose <strong>File › Import Passwords from File</strong> (available in the Passwords app on macOS). Choose <strong>I imported them</strong> to clear the list, and delete the file: it holds those passwords in plain text. Anything saved in the meantime keeps waiting. API tokens and logins without a website, username or password are listed with the reason they can&#39;t be imported.</p>
+<p>Nothing comes back from Apple Passwords. Apple offers apps no way to save a password there directly, so the import stays manual. It also doesn&#39;t replace entries you already have, so change an existing password in Apple Passwords yourself.</p>
+    </div>
+  </article>
+</main>
+
+<footer class="wrap">
+  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
+  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
+</footer>
+<script src="/welcome/img/install-box.js" defer></script>
+<script src="/welcome/img/count.js" defer></script>
+</body>
+</html>

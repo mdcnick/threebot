@@ -158,7 +158,7 @@ function PendingLinkRequest({ item, threadId, title }: { item: TurnItem; threadI
             </form>
           )}
         </div>
-        {error && <p role="alert" className="px-2.5 pt-2 text-[12.5px] text-danger">{error}</p>}
+        {error && <p role="alert" className="px-2.5 pt-2 text-[12.5px] text-danger-text">{error}</p>}
         <div className="flex flex-wrap items-center gap-2 px-1.5 pt-2 pb-1">
           {newLink
             ? <Pill type="submit" form={formId} disabled={response.disabled || (links === null && !fixedUrl) || !address.trim() || !hasCode}>{t("cards.link.linkAction")}</Pill>
@@ -245,7 +245,7 @@ function PendingHandoffRequest({ item, threadId }: { item: TurnItem; threadId: s
           )}
           {options !== null && list.length === 0 && <p className="text-[12.5px] text-muted">{loadError ? t("cards.handoff.askMachinesError") : t("cards.handoff.linkFirstHint")}</p>}
         </div>
-        {error && <p role="alert" className="px-2.5 pt-2 text-[12.5px] text-danger">{error}</p>}
+        {error && <p role="alert" className="px-2.5 pt-2 text-[12.5px] text-danger-text">{error}</p>}
         <div className="flex flex-wrap items-center gap-2 px-1.5 pt-2 pb-1">
           <Pill onClick={move} disabled={response.disabled || !target || (needsProject && !projectId)}>{t("common.move")}</Pill>
           <OpenInT3 threadId={threadId} className="px-1.5" />
@@ -310,7 +310,7 @@ function PendingFeedbackRequest({ item, threadId }: { item: TurnItem; threadId: 
             </>
           ) : <p className="text-[13px] text-muted">{t("cards.feedback.reviewInT3")}</p>}
         </div>
-        {error && <p role="alert" className="px-2.5 pt-2 text-[12.5px] text-danger">{error}</p>}
+        {error && <p role="alert" className="px-2.5 pt-2 text-[12.5px] text-danger-text">{error}</p>}
         <div className="flex flex-wrap items-center gap-2 px-1.5 pt-2 pb-1">
           <Pill onClick={() => void answer("send")} disabled={response.disabled || !preview}>{t("common.send")}</Pill>
           {!preview && <OpenInT3 threadId={threadId} className="px-1.5" />}

@@ -4,15 +4,15 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Self-hosting — Threebot Docs</title>
-<meta name="description" content="Threebot is one Node process next to a T3 Code server. It keeps everything in THREEBOT_HOME (default ~/.threebot)." />
+<title>Self-Hosting Threebot: Install, Services &amp; VPS — Threebot Docs</title>
+<meta name="description" content="Install, run and update Threebot next to T3 Code: background services, a Linux VPS or Docker setup, phone access, backups and keeping it off the public internet." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
 <link rel="canonical" href="https://threebot.dev/docs/self-hosting/" />
 <link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
 <link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
-<meta property="og:title" content="Self-hosting — Threebot Docs" />
-<meta property="og:description" content="Threebot is one Node process next to a T3 Code server. It keeps everything in THREEBOT_HOME (default ~/.threebot)." />
+<meta property="og:title" content="Self-Hosting Threebot: Install, Services &amp; VPS — Threebot Docs" />
+<meta property="og:description" content="Install, run and update Threebot next to T3 Code: background services, a Linux VPS or Docker setup, phone access, backups and keeping it off the public internet." />
 <meta property="og:type" content="article" />
 <meta property="og:url" content="https://threebot.dev/docs/self-hosting/" />
 <meta property="og:image" content="https://threebot.dev/welcome/img/og.png?v=2" />
@@ -20,6 +20,72 @@
 <link rel="icon" href="/welcome/img/favicon-32.png" type="image/png" sizes="32x32" />
 <link rel="apple-touch-icon" href="/welcome/img/apple-touch-icon.png" />
 <link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://threebot.dev/docs/self-hosting/#article",
+      "headline": "Self-hosting",
+      "description": "Install, run and update Threebot next to T3 Code: background services, a Linux VPS or Docker setup, phone access, backups and keeping it off the public internet.",
+      "url": "https://threebot.dev/docs/self-hosting/",
+      "mainEntityOfPage": "https://threebot.dev/docs/self-hosting/",
+      "inLanguage": "en",
+      "articleSection": "Self-Hosting & Security",
+      "isAccessibleForFree": true,
+      "image": "https://threebot.dev/welcome/img/og.png?v=2",
+      "author": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Threebot",
+        "url": "https://threebot.dev/"
+      },
+      "about": {
+        "@id": "https://threebot.dev/#app"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Threebot",
+          "item": "https://threebot.dev/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://threebot.dev/docs/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Self-hosting",
+          "item": "https://threebot.dev/docs/self-hosting/"
+        }
+      ]
+    }
+  ]
+}
+</script>
 <style>
 @font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
 :root {
@@ -45,7 +111,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -130,6 +197,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
 }
 </style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
 </head>
 <body>
 <nav class="nav" aria-label="Main">
@@ -138,6 +206,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="links">
       <a href="/#how">How it works</a>
       <a href="/catalog/">Catalog</a>
+      <a href="/stats/">Stats</a>
       <a href="/roadmap/">Roadmap</a>
       <a href="/docs/" aria-current="page">Docs</a>
       <a href="/vs/grok-bot/" class="opt">vs Grok Bot</a>
@@ -145,6 +214,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -153,6 +223,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   <aside class="toc" aria-label="On this page">
     <div class="toc-title">On this page</div>
     <a href="#install-run-and-update">Install, run and update</a>
+    <a href="#linux-vps-quick-start-ubuntu-debian-docker-caddy">Linux VPS quick start (Ubuntu / Debian / Docker / Caddy)</a>
     <a href="#keep-a-bot-running-from-a-checkout">Keep a Bot running from a checkout</a>
     <a href="#reaching-it-from-your-phone">Reaching it from your phone</a>
     <a href="#connected-apps">Connected apps</a>
@@ -172,18 +243,25 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
+    <a href="/docs/remote-connections/">Remote connections: phone access, linked machines and node sync</a>
     <a href="/docs/routines/">Routines</a>
     <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
     <a href="/docs/themes/">Themes &amp; Customizability</a>
+    <a href="/docs/bot-avatars/">Bot avatars: shapes, colours and drawn avatars</a>
     <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
     <a href="/docs/harnesses/">Harnesses</a>
+    <a href="/docs/connected-apps/">Connected apps: Executor and Google OAuth setup</a>
+    <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</a>
     <a href="/docs/self-hosting/" aria-current="page">Self-hosting</a>
     <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>
     <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing Guide</a>
+    <a href="/docs/vault/">Vault: how Bots sign in and use API tokens</a>
     <a href="/docs/troubleshooting/">Troubleshooting</a>
     <a href="/docs/architecture/">Architecture</a>
     <a href="/docs/packaging-decision/">Packaging decision: standalone companion app</a>
@@ -199,6 +277,19 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/self-hosting.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
 
     <div class="guide-body">
 <h2 id="install-run-and-update">Install, run and update</h2>
@@ -206,16 +297,32 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <pre><code class="language-sh">curl -fsSL https://raw.githubusercontent.com/swk-tools/threebot/main/install.sh | sh
 threebot up            # token from T3 Code, background service, address
 threebot status        # version, service, remote access
+threebot doctor        # memory, disk, Node, service, linger, T3 Code, remote access, with fixes
 threebot update        # newest release; rolls back if it doesn&#39;t start
 threebot rollback      # the version before the last update</code></pre>
-<ul><li><strong>Releases &amp; dual-channel updates (Stable &amp; Nightly):</strong> Releases are GitHub release assets: <code>threebot-&lt;version&gt;.tar.gz</code> and <code>SHA256SUMS</code>. Pushing a <code>v&lt;version&gt;</code> tag that matches <code>package.json</code> builds and publishes them (<code>.github/workflows/release.yml</code>). Tags with a <code>-</code> are <strong>Nightly / preview</strong> builds. Switch between <strong>Stable</strong> and <strong>Nightly</strong> anytime in <strong>Settings → Updates</strong> or via <code>threebot update --preview</code> (and back to Stable with <code>threebot update</code>). Every update checks <code>SHA256SUMS</code>, keeps the prior version under <code>runtime/previous</code>, and rolls back automatically if <code>/api/health</code> fails to come up.</li><li><strong>Release notes</strong> follow T3 Code&#39;s format, and the app shows them in Settings → Updates, in the update button&#39;s popover, and in the in-app <strong>What&#39;s new</strong> dialog: a header (<code>**v0.1.7** · 23 changes from 4 contributors</code>, bots not counted), 1–7 curated highlights, <code>### Plus N more changes.</code>, and GitHub&#39;s &quot;What&#39;s Changed&quot; list under a &quot;Full changelog&quot; fold.<div class="sub-item">• <strong>Required per stable release:</strong> Before tagging a stable release <code>v&lt;version&gt;</code>, check in <code>release-notes/v&lt;version&gt;.md</code> in the release prep PR with 1–7 bullets in <code>- **Label.** One sentence.</code> format (append <code>(#12, #14)</code> to map a bullet to the PRs it covers so they are excluded from <code>Plus N more</code>; add <code>(beta)</code> where it applies). On stable <code>vX.Y.Z</code> tags, <code>.github/workflows/release.yml</code> validates <code>release-notes/$GITHUB_REF_NAME.md</code> immediately and compiles the full GitHub Release body via <code>scripts/release-notes.mts</code> (prerelease/nightly tags with <code>-</code> keep <code>--generate-notes</code>).</div><div class="sub-item">• To validate a highlights file locally or rebuild/edit release notes manually:</div><pre><code># Validate release-notes/v0.1.42.md before tagging
+<ul><li><strong>Releases &amp; dual-channel updates (Stable &amp; Nightly):</strong> Releases are GitHub release assets: <code>threebot-&lt;version&gt;.tar.gz</code> and <code>SHA256SUMS</code>. Pushing a <code>v&lt;version&gt;</code> tag that matches <code>package.json</code> builds and publishes them (<code>.github/workflows/release.yml</code>). Tags with a <code>-</code> are <strong>Nightly / preview</strong> builds. Switch between <strong>Stable</strong> and <strong>Nightly</strong> anytime in <strong>Settings → Updates</strong> or via <code>threebot update --preview</code> (and back to Stable with <code>threebot update</code>). Every update checks <code>SHA256SUMS</code>, keeps the prior version under <code>runtime/previous</code>, and rolls back automatically if <code>/api/health</code> fails to come up.</li><li><strong>Release notes</strong> follow T3 Code&#39;s format, and the app shows them in Settings → Updates, in the update button&#39;s popover, and in the in-app <strong>What&#39;s new</strong> dialog: a header (<code>**v0.1.7** · 23 changes from 4 contributors</code>, bots not counted), 1–7 curated highlights, <code>### Plus N more changes.</code>, and GitHub&#39;s &quot;What&#39;s Changed&quot; list under a &quot;Full changelog&quot; fold.<div class="sub-item">• <strong>Required per stable release:</strong> Before tagging a stable release <code>v&lt;version&gt;</code>, check in <code>release-notes/v&lt;version&gt;.md</code> in the release prep PR with 1–7 bullets in <code>- **Label.** One sentence.</code> format (append <code>(#12, #14)</code> to map a bullet to the PRs it covers so they are excluded from <code>Plus N more</code>; add <code>(beta)</code> where it applies). On stable <code>vX.Y.Z</code> tags, <code>.github/workflows/release.yml</code> validates <code>release-notes/$GITHUB_REF_NAME.md</code> immediately and compiles the full GitHub Release body via <code>scripts/release-notes.mts</code> (prerelease/nightly tags with <code>-</code> keep <code>--generate-notes</code>).</div><div class="sub-item">• <strong>The website follows the notes:</strong> in the same PR, run <code>node scripts/sync-docs.mts</code>. It adds the release to <a href="https://threebot.dev/roadmap/" rel="noopener">threebot.dev/roadmap</a> and the home page&#39;s recently shipped list, and sets the site&#39;s fallback version from <code>package.json</code>; CI (<code>server/docs-registry.test.mts</code>) fails until it has run. The row uses the first highlight&#39;s label and first sentence. Optional HTML comments under the title date the row and replace that text, and never appear in the release body: <code>&lt;!-- date: YYYY-MM-DD --&gt;</code>, <code>&lt;!-- headline: Short title --&gt;</code>, <code>&lt;!-- summary: One sentence. --&gt;</code>. Merging the release prep PR publishes threebot.dev right away, so the new row links to a release page that appears only once the tag&#39;s release workflow publishes it (usually a few minutes later); tag right after merging. If two PRs that each ran the sync merge back to back, run it again on <code>main</code>.</div><div class="sub-item">• To validate a highlights file locally or rebuild/edit release notes manually:</div><pre><code># Validate release-notes/v0.1.42.md before tagging
 node scripts/release-notes.mts --check-highlights release-notes/v0.1.42.md
 
 # Preview or backfill a GitHub release manually
 node scripts/release-notes.mts v0.1.41 v0.1.42 --highlights release-notes/v0.1.42.md --require-highlights --out notes.md
-gh release edit v0.1.42 --notes-file notes.md</code></pre> It asks GitHub (through <code>gh</code>) for the generated notes between the two tags and for each PR&#39;s author. Pass <code>--auto-previous</code> with a single <code>&lt;new tag&gt;</code> to resolve the previous stable release automatically, <code>--target &lt;ref&gt;</code> when the new tag isn&#39;t pushed yet, and <code>--repo owner/name</code> for another repository.</li><li><strong>Layout:</strong> <code>~/.threebot/runtime/versions/&lt;version&gt;</code> holds each installed version, <code>runtime/current</code> links to the one running, and <code>runtime/previous</code> to the one before. <code>~/.local/bin/threebot</code> runs <code>current</code>.</li><li><strong>Service:</strong> launchd agent <code>tools.threebot.gateway</code> on macOS, systemd user unit <code>threebot.service</code> on Linux. Both run <code>threebot serve</code>, which reads <code>~/.threebot/.env</code>. Logs are in <code>~/.threebot/logs/</code>. On a headless Linux server, run <code>loginctl enable-linger $USER</code> so it keeps running after you log out. On Linux, <code>t3 service protect</code> (T3 Code 0.1.6 or newer) also keeps the T3 server alive when a Bot&#39;s commands fill the machine&#39;s memory.</li><li><strong>Standalone headless setup (Linux VPS, Docker, no systemd):</strong><div class="sub-item">• If T3 Code is not yet installed, <code>threebot up</code> (and the in-app Setup Guide) can automatically install T3 Code&#39;s official standalone release (<code>https://t3.codes/install.sh</code> / <code>install.ps1</code> into <code>~/.t3/runtime/versions/</code>), start <code>t3 serve</code>, and issue a session token.</div><div class="sub-item">• On systemd Linux servers, run <code>sudo loginctl enable-linger $USER</code> so both <code>t3</code> and <code>threebot.service</code> survive SSH logout, and run <code>t3 service protect</code> (T3 Code 0.1.6+) so runaway Bot builds don&#39;t OOM-kill T3.</div><div class="sub-item">• On minimal Linux VPS, containers, or WSL <strong>without systemd</strong>, run <code>threebot up --no-service</code> to write <code>~/.threebot/.env</code> and <code>~/.threebot/t3-token</code> without touching systemd, then run <code>threebot serve</code> alongside <code>t3 serve --no-browser</code> under your supervisor (<code>tmux</code>, <code>supervisord</code>, <code>s6</code>, <code>pm2</code>, or Docker).</div><div class="sub-item">• For a gateway that connects exclusively to remote paired T3 machines with no local <code>t3 serve</code>, set <code>THREEBOT_REMOTE_ONLY=1</code> and configure linked routes.</div></li><li><strong>Security hardening:</strong> Threebot issues scoped, revocable per-Bot MCP tokens (<code>tb_mcp_...</code> via <code>server/mcp-token-broker.mts</code>), avoids mutating global provider configs (<code>~/.claude/CLAUDE.md</code>, <code>~/.codex/AGENTS.md</code>) by default unless <code>THREEBOT_ALLOW_GLOBAL_CONFIG=1</code> is set, restricts <code>/mcp/bot</code> strictly to loopback callers with no proxy/forwarding headers, and supports dedicated OS-user or Docker isolation (<code>THREEBOT_SANDBOX_MODE=user|docker</code>). See <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing</a> for details.</li><li><strong>Always-current local docs:</strong> The running Threebot build bundles its matching Markdown docs offline at <code>GET /api/docs</code> (and <code>GET /api/docs/:slug</code>), and exposes them to every Bot via the read-only <code>threebot_docs</code> MCP tool. See <a href="/docs/troubleshooting/">Troubleshooting</a> when diagnosing setup or runtime issues.</li><li><strong>Installer settings:</strong> <code>THREEBOT_VERSION</code>, <code>THREEBOT_HOME</code>, <code>THREEBOT_INSTALL_BIN_DIR</code> and <code>THREEBOT_RELEASE_BASE_URL</code> (a mirror holding <code>v&lt;version&gt;/</code> folders).</li></ul>
+gh release edit v0.1.42 --notes-file notes.md</code></pre> It asks GitHub (through <code>gh</code>) for the generated notes between the two tags and for each PR&#39;s author. Pass <code>--auto-previous</code> with a single <code>&lt;new tag&gt;</code> to resolve the previous stable release automatically, <code>--target &lt;ref&gt;</code> when the new tag isn&#39;t pushed yet, and <code>--repo owner/name</code> for another repository.</li><li><strong>Layout:</strong> <code>~/.threebot/runtime/versions/&lt;version&gt;</code> holds each installed version, <code>runtime/current</code> links to the one running, and <code>runtime/previous</code> to the one before. <code>~/.local/bin/threebot</code> runs <code>current</code>.</li><li><strong>Service:</strong> launchd agent <code>tools.threebot.gateway</code> on macOS, systemd user unit <code>threebot.service</code> on Linux (root gets a system unit, below). Both run <code>threebot serve</code>, which reads <code>~/.threebot/.env</code>. Logs are in <code>~/.threebot/logs/</code>; the gateway keeps <code>gateway.log</code>, <code>update.log</code> and <code>t3-serve.log</code> to 10 MiB each plus three rotated copies. On Linux, <code>threebot up</code> turns on systemd linger for you so the service keeps running after you log out, and prints the <code>sudo loginctl enable-linger</code> command when the system doesn&#39;t allow it. <code>t3 service protect</code> (T3 Code 0.1.6 or newer) also keeps the T3 server alive when a Bot&#39;s commands fill the machine&#39;s memory.</li><li><strong>Standalone headless setup (Linux VPS, Docker, no systemd):</strong><div class="sub-item">• If T3 Code is not yet installed, <code>threebot up</code> (and the in-app Setup Guide) can automatically install T3 Code&#39;s official standalone release (<code>https://t3.codes/install.sh</code> / <code>install.ps1</code> into <code>~/.t3/runtime/versions/</code>), start <code>t3 serve</code>, and issue a session token.</div><div class="sub-item">• On systemd Linux servers, <code>threebot up</code> enables linger so both <code>t3</code> and <code>threebot.service</code> survive SSH logout (if it can&#39;t, run the <code>sudo loginctl enable-linger &lt;user&gt;</code> it prints), and <code>t3 service protect</code> (T3 Code 0.1.6+) keeps runaway Bot builds from OOM-killing T3.</div><div class="sub-item">• On minimal Linux VPS, containers, or WSL <strong>without systemd</strong>, run <code>threebot up --no-service</code> to write <code>~/.threebot/.env</code> and <code>~/.threebot/t3-token</code> without touching systemd, then run <code>threebot serve</code> alongside <code>t3 serve --no-browser</code> under your supervisor (<code>tmux</code>, <code>supervisord</code>, <code>s6</code>, <code>pm2</code>, or Docker).</div><div class="sub-item">• For a gateway that connects exclusively to remote paired T3 machines with no local <code>t3 serve</code>, set <code>THREEBOT_REMOTE_ONLY=1</code> and configure linked routes.</div></li><li><strong>Security hardening:</strong> Threebot gives each Bot its own revocable MCP token (<code>server/bot-token.mts</code>), avoids mutating global provider configs (<code>~/.claude/CLAUDE.md</code>, <code>~/.codex/AGENTS.md</code>) by default unless <code>THREEBOT_ALLOW_GLOBAL_CONFIG=1</code> is set, restricts <code>/mcp/bot</code> strictly to loopback callers with no proxy/forwarding headers. Bots are not sandboxed: they run as the user that runs T3 Code. See <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing</a> for what does isolate them.</li><li><strong>Always-current local docs:</strong> The running Threebot build bundles its matching Markdown docs offline at <code>GET /api/docs</code> (and <code>GET /api/docs/:slug</code>), and exposes them to every Bot via the read-only <code>threebot_docs</code> MCP tool. See <a href="/docs/troubleshooting/">Troubleshooting</a> when diagnosing setup or runtime issues.</li><li><strong>Installer settings:</strong> <code>THREEBOT_VERSION</code>, <code>THREEBOT_HOME</code>, <code>THREEBOT_INSTALL_BIN_DIR</code> and <code>THREEBOT_RELEASE_BASE_URL</code> (a mirror holding <code>v&lt;version&gt;/</code> folders).</li></ul>
+<h2 id="linux-vps-quick-start-ubuntu-debian-docker-caddy">Linux VPS quick start (Ubuntu / Debian / Docker / Caddy)</h2>
+<p>Most people run Threebot on a small always-on Linux server. On a fresh Ubuntu 22.04+ or Debian 12+ VPS with 2 GiB of RAM or more:</p>
+<pre><code class="language-sh"># Node.js 22.18+ (here: Node 24 from NodeSource)
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - &amp;&amp; sudo apt-get install -y nodejs git
+curl -fsSL https://raw.githubusercontent.com/swk-tools/threebot/main/install.sh | sh
+threebot up --tunnel     # installs T3 Code, starts both, asks for a password, prints an HTTPS link + QR code
+threebot doctor          # checks the server and prints a fix for anything wrong</code></pre>
+<p><code>threebot up --tunnel</code> opens a Cloudflare quick tunnel and prints its <code>https://*.trycloudflare.com</code> link with a QR code in your SSH terminal, so you can open Threebot on your phone right away. The link changes when Threebot restarts; for a fixed address use Tailscale (<code>threebot tailscale on</code>), a named tunnel with <a href="/docs/cloudflare-access/">Cloudflare Access</a>, or your own domain behind Caddy (below). Without <code>--tunnel</code> or <code>--tailscale</code>, <code>threebot up</code> prints the exact <code>ssh -L 3780:127.0.0.1:3780 &lt;user&gt;@&lt;host&gt;</code> command to open it from your computer instead.</p>
+<ul><li><strong>Keep it running after you log out.</strong> Without linger, systemd stops your user services, Threebot&#39;s and T3 Code&#39;s, the moment your last SSH session closes. <code>threebot up</code> and <code>threebot service install</code> turn it on for you; when polkit refuses, they print <code>sudo loginctl enable-linger &lt;user&gt;</code> in a warning. <code>threebot doctor</code> shows <code>Linger: yes/no</code>.</li><li><strong>Logged in as root?</strong> A fresh VPS often only has root, and root&#39;s <code>systemctl --user</code> usually has no session bus. As root, <code>threebot up</code> installs a system unit, <code>/etc/systemd/system/threebot.service</code> (<code>WantedBy=multi-user.target</code>), and <code>threebot service status|restart|uninstall</code> manage it. Pass <code>--system</code> or <code>--user</code> to choose explicitly. Under <code>sudo</code> from another account it stops and asks you to choose, so a user install never turns into a root one by accident. A dedicated non-root user (<code>adduser threebot</code>) is still the safer choice.</li><li><strong>Unattended restarts.</strong> The unit sets <code>StartLimitIntervalSec=0</code>, so a boot-time race or a port clash never leaves the service permanently stopped, and <code>TimeoutStopSec=20</code>: on stop, the gateway and everything it started get SIGTERM together and 20 seconds to close.</li><li><strong>2–4 GiB of RAM.</strong> Add swap: it&#39;s the difference between a slow build and an OOM kill. <code>threebot doctor</code> warns at 2 GiB or less with no swap and prints these commands:<pre><code>sudo fallocate -l 2G /swapfile &amp;&amp; sudo chmod 600 /swapfile
+sudo mkswap /swapfile &amp;&amp; sudo swapon /swapfile
+echo &#39;/swapfile none swap sw 0 0&#39; | sudo tee -a /etc/fstab</code></pre> On a host with 4 GiB or less, the service runs the gateway with a heap cap (<code>--max-old-space-size=384</code> at 2 GiB or less, <code>512</code> up to 4 GiB), so V8 collects garbage before it grows into memory the Bots&#39; tools need. Set <code>THREEBOT_MAX_OLD_SPACE_MB</code> (<code>0</code> turns it off), or <code>--max-old-space-size</code> in <code>NODE_OPTIONS</code>, before <code>threebot up</code> to choose another cap. Each active Bot on Antigravity or Pi also runs a small stdio MCP bridge; it is plain JavaScript on <code>node:http</code>, about 55–60 MB of RSS each on Linux.</li><li><strong>Docker.</strong> <a href="https://github.com/swk-tools/threebot/tree/main/deploy/docker" rel="noopener"><code>deploy/docker/</code></a> runs Threebot and T3 Code in one container as an unprivileged user, with all state in one named volume, a healthcheck on <code>/api/health</code>, and the port published on the host&#39;s loopback only. It requires a password:<pre><code>git clone https://github.com/swk-tools/threebot &amp;&amp; cd threebot
+export THREEBOT_PASSWORD=&#39;a long passphrase&#39;
+docker compose -f deploy/docker/docker-compose.yml up -d --build
+docker compose -f deploy/docker/docker-compose.yml exec threebot npm install -g @anthropic-ai/claude-code
+docker compose -f deploy/docker/docker-compose.yml exec threebot claude auth login</code></pre> AI tools installed with <code>npm install -g</code> land in the volume, so they survive rebuilds. Update Threebot by pulling and rebuilding (<code>git pull</code> and the same <code>up -d --build</code>); <code>threebot update</code> doesn&#39;t apply inside the image. Behind a reverse proxy on the host, every request reaches the container from Docker&#39;s bridge address, so the sign-in lockout counts all clients as one; use a long password.</li><li><strong>Your own domain (Caddy or nginx).</strong> Keep <code>HOST=127.0.0.1</code>, set a password with <code>threebot password</code>, and put a reverse proxy on the same server in front of <code>127.0.0.1:3780</code>. <a href="https://github.com/swk-tools/threebot/blob/main/deploy/reverse-proxy/Caddyfile" rel="noopener"><code>deploy/reverse-proxy/Caddyfile</code></a> gets a certificate automatically; <a href="https://github.com/swk-tools/threebot/blob/main/deploy/reverse-proxy/nginx.conf" rel="noopener"><code>nginx.conf</code></a> works with certbot. Both pass WebSocket upgrades, keep the original <code>Host</code> and set <code>X-Forwarded-For</code> and <code>X-Forwarded-Proto</code>. Threebot only trusts <code>X-Forwarded-For</code> from a proxy on the same machine. Set <code>APP_URL=https://your-domain</code> in <code>~/.threebot/.env</code> so the links Bots share are absolute.</li></ul>
 <h2 id="keep-a-bot-running-from-a-checkout">Keep a Bot running from a checkout</h2>
-<p>Bots only run while T3 Code and the gateway do, so run both as services on a machine that stays on. <code>node server/cli.mjs up</code> installs the same service for a checkout. Or write your own; a systemd user unit for the gateway:</p>
+<p>Bots only run while T3 Code and the gateway do, so run both as services on a machine that stays on (<a href="/docs/home-server-routines/">a Mac mini, home server or TrueNAS</a> works well). <code>node server/cli.mjs up</code> installs the same service for a checkout. Or write your own; a systemd user unit for the gateway:</p>
 <pre><code class="language-ini">[Unit]
 Description=Threebot
 
@@ -227,11 +334,12 @@ Restart=on-failure
 [Install]
 WantedBy=default.target</code></pre>
 <h2 id="reaching-it-from-your-phone">Reaching it from your phone</h2>
+<p>For a plain-English comparison of remote access, T3 machine linking and Threebot node sync, with step-by-step walkthroughs, see <a href="/docs/remote-connections/">Remote connections</a>.</p>
 <p><strong>Settings → Remote access</strong> sets these up in one click, and so do <code>threebot tailscale on</code> and <code>threebot tunnel on</code>:</p>
 <ul><li><strong>Tailscale.</strong> Threebot opens its Tailscale listener on <code>PORT + 1</code> and runs <code>tailscale serve --bg --https=&lt;port&gt;</code> on the first free port of 443, 8443, 8444, 8445 and 9443, leaving routes it didn&#39;t make alone. Only the Tailscale user this machine is signed in as gets in. Your tailnet needs <a href="https://login.tailscale.com/admin/dns" rel="noopener">HTTPS certificates</a> turned on. Turning it off removes only Threebot&#39;s route.</li><li><strong>Shared failover URL (Tailscale Service).</strong> With Tailscale on, the same pane can also host a <a href="https://tailscale.com/kb/1552/tailscale-services" rel="noopener">Tailscale Service</a>, <code>svc:threebot</code>, at <code>https://threebot.&lt;tailnet&gt;.ts.net</code>. Turn it on on every machine that runs Threebot and that one address opens whichever is up. Threebot runs <code>tailscale serve --service=svc:threebot --https=443</code> to the same listener, so the same users get in, and <code>tailscale serve clear svc:threebot</code> when you turn it off; it never touches a Service route it didn&#39;t make. Tailscale&#39;s own rules apply: it needs Tailscale 1.86 or later, the machine has to be <a href="https://tailscale.com/kb/1068/tags" rel="noopener">tagged</a> (a machine signed in as a person can&#39;t host a Service), the Service has to exist in the <a href="https://login.tailscale.com/admin/services" rel="noopener">admin console</a> with <code>tcp:443</code>, and an admin (or <code>autoApprovers.services</code>) has to approve each host. A tagged machine has no Tailscale user of its own, so set <code>TAILNET_PORT</code> and <code>TAILNET_USERS</code> in <code>.env</code> there (below). Tailscale moves traffic when a host goes offline or stops hosting; it does not check that Threebot itself is answering.</li><li><strong>Cloudflare quick tunnel.</strong> <code>cloudflared tunnel --protocol http2 --url http://127.0.0.1:&lt;PORT&gt;</code> gives a public <code>https://*.trycloudflare.com</code> link, with no account. It only starts once the app has a password, and the link changes each time Threebot restarts. If <code>cloudflared</code> isn&#39;t installed, Threebot downloads the same pinned version T3 Code uses, checked against its SHA-256, into <code>~/.threebot/tools/</code>. For a fixed address on your own domain, use a named tunnel with Cloudflare Access instead (below).</li></ul>
 <p>The password set in the app is stored as an scrypt hash in <code>access.json</code>; <code>BOT_PASSWORD</code> in <code>.env</code> takes its place if set. Changing it signs every other device out.</p>
 <p>Five wrong passwords lock that client out of signing in for 15 minutes. The client is the address that connected, or, when the connection comes from this machine (<code>cloudflared</code>, <code>tailscale serve</code>, or another proxy on the same host), the last address in its <code>X-Forwarded-For</code> header. A proxy on another machine is not trusted, so everyone behind it shares one lockout; run the proxy on the same host, or have it add <code>X-Forwarded-For</code> and connect from loopback. A browser that has signed in before keeps a <code>bot_device</code> cookie, and its attempts are counted on its own, so someone sharing its address cannot lock it out.</p>
-<p>The default is <code>HOST=127.0.0.1</code> with no sign-in, which is only safe on your own machine. Anyone who reaches an unprotected gateway can drive your agents. Pick one before exposing it:</p>
+<p>The default is <code>HOST=127.0.0.1</code> with no sign-in, which is only safe on your own machine. Anyone who reaches an unprotected gateway can drive your agents. Without a password it answers only to IP addresses, <code>localhost</code> and this machine&#39;s own name, so a website can&#39;t reach it by pointing its own domain at <code>127.0.0.1</code> (DNS rebinding). If you open it without a password under another name, list that name in <code>ALLOWED_HOSTS</code>. Pick one before exposing it:</p>
 <ul><li><strong>A private network.</strong> Serve it over Tailscale or similar, so only your devices can reach it.</li><li><strong>Cloudflare Access, for example with Google sign-in.</strong> Put a Cloudflare Tunnel in front, and set <code>CF_ACCESS_TEAM_DOMAIN</code>, <code>CF_ACCESS_AUD</code> and <code>CF_ACCESS_EMAILS</code>. The gateway checks the Access token on every request. <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a> walks through it.</li><li><strong>A password.</strong> Set <code>BOT_PASSWORD</code>, and use HTTPS in front of it.</li></ul>
 <p>Installing the app and receiving notifications on a phone need HTTPS. For the phone side step by step, see <a href="/docs/phone-access/">Use T3 Code from your phone</a>.</p>
 <h2 id="connected-apps">Connected apps</h2>
@@ -264,9 +372,10 @@ npm run setup</code></pre>
 TAILNET_PORT=3781
 TAILNET_USERS=you@example.com</code></pre>
 <pre><code class="language-sh">tailscale serve --bg --https=8443 http://127.0.0.1:3781</code></pre>
-<p>Only <code>tailscale serve</code> should reach that port, so the gateway always binds it to <code>127.0.0.1</code>, whatever <code>HOST</code> says. It sets the signed-in user on each request, and the gateway accepts no other login there. Then open <code>https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net:8443</code>.</p>
+<p>Only <code>tailscale serve</code> should reach that port, so the gateway always binds it to <code>127.0.0.1</code>, whatever <code>HOST</code> says. It sets the signed-in user on each request, and the gateway accepts no other login there — and only for requests addressed to an IP address, <code>localhost</code> or a <code>*.ts.net</code> name with a non-local <code>X-Forwarded-For</code> peer (and on Linux, a loopback socket owned by <code>tailscaled</code>&#39;s UID, default <code>0</code>, overridable via <code>TAILNET_PROXY_UID</code>). If a Threebot password is set (<code>BOT_PASSWORD</code> or in Settings), the Tailscale listener also requires a signed-in password session so no local process can bypass the password. Then open <code>https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net:8443</code>.</p>
 <p>If a public host also points at the gateway, <code>PUBLIC_LANDING_ONLY=true</code> reduces that port to the landing page. Bots keep their local tool server.</p>
 <p>If you serve the app from another address, list it in <code>ALLOWED_ORIGINS</code>. The gateway refuses WebSockets and changes that come from any other site.</p>
+<p>For <strong>Settings → Machines → Threebot node sync &amp; failover</strong>, use the primary node’s own Tailscale or other private HTTPS address. If you deliberately pair across public HTTPS, set <code>THREEBOT_CLUSTER_PEER_ORIGINS</code> to the other node’s exact HTTPS origin on each node before pairing. Separate multiple origins with commas.</p>
 <h2 id="user-profiles">User profiles</h2>
 <p>User profiles are a beta feature. Turn them on in <strong>Settings → Labs → User profiles</strong> on the computer running Threebot. Until then nothing changes: there is no profile switcher, no other gateway runs, and Threebot doesn&#39;t read or write <code>profiles.json</code>. Turning it off again stops the other profiles and keeps their data.</p>
 <p>Each profile has its own Bots, rooms, settings, Vault, sign-in and browser storage, its own Threebot gateway and its own T3 Code environment. It never gets the default profile&#39;s T3 Code token, Vault or sessions, and it only opens on this computer: remote access links always open the default profile. To add one, open the profile menu, choose <strong>Add profile</strong>, and enter a name and the T3 Code environment&#39;s URL and access token. You can also give its secrets directory for Bot login secret cards. Or, when the <code>t3</code> command is already installed on this machine, choose <strong>Managed local T3 Code (automatic)</strong>: Threebot provisions an isolated T3 Code environment for the profile (under <code>profiles/&lt;id&gt;/t3-data</code>), issues its token, and supervises its <code>t3 serve</code> process alongside the profile&#39;s gateway — stopping when the profile is archived or Threebot shuts down, and restarting with backoff if it exits. Managed environments bind only to <code>127.0.0.1</code> on reserved ports and are cleaned up if setup fails partway. The automatic option is only offered when an existing <code>t3</code> binary is found; Threebot never downloads or installs T3 Code from the Add profile form. Without one, connect an existing environment manually as described below.</p>
@@ -303,8 +412,9 @@ threebot service restart</code></pre>
 
 <footer class="wrap">
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
-  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
+  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/install-box.js" defer></script>
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

@@ -103,6 +103,24 @@ test("unread ink and the working spinner coexist without hiding each other", asy
   assert.ok(row.querySelector('[data-dot="unread"]'));
 });
 
+test("a pinned Main Bot keeps its face, star and unread dot while receiving a turn", async () => {
+  thread = baseThread({ status: "running", activityRunStatus: "running", activeRunId: "run" });
+  useApp.setState({
+    bots: { alpha: bot({ primary: true }) },
+    threads: { main: thread },
+    threadData: { main: { loaded: true, runs: {}, items: {} } },
+  });
+  try {
+    await render();
+    const pinned = host.querySelector('.pinned-bot[data-working="true"]');
+    assert.ok(pinned);
+    assert.match(pinned.getAttribute("aria-label"), /main bot, unread, working/);
+    assert.equal(pinned.querySelector("[data-avatar-state]")?.dataset.avatarState, "working");
+    assert.ok(pinned.querySelector('[data-avatar-state] [data-role="Main Bot"]'));
+    assert.ok(pinned.querySelector('[data-dot="unread"]'));
+  } finally { await act(async () => useApp.setState({ threadData: {} })); }
+});
+
 test("a routine's quiet pass shows no ink on the row", async () => {
   thread = baseThread({ latestRunId: "run-quiet" });
   useApp.setState({ threads: { main: thread }, quietRuns: { main: "run-quiet" } });

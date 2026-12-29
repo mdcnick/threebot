@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 
 const isDate = (date: Date) => !Number.isNaN(date.getTime());
-const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+// By number: a long transcript asks this for every row on every streamed frame, and formatting two dates costs far more.
+const sameDay = (a: Date, b: Date) => a.getDate() === b.getDate() && a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear();
 
 function formatters(timeZone: string, locale: string) {
   return {

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { validatePing } from "../src/schema.ts";
-import worker, { prune, stats, storePing, type D1Database, type D1PreparedStatement, type D1Result } from "../src/worker.ts";
+import worker, { LABS, PUBLIC_MIN_INSTALLS, labOf, percentages, prune, publicStats, stats, storePing, type D1Database, type D1PreparedStatement, type D1Result } from "../src/worker.ts";
 
 const ID = "3f6c2a51-8d1e-4b7a-9c0f-2e5d7a1b4c93";
 const ping = (extra: Record<string, unknown> = {}) => ({
@@ -112,4 +112,123 @@ test("the daily prune drops rows older than 400 days and keeps the rest", async 
   const days = (table: string) => (db.sqlite.prepare(`SELECT day FROM ${table} ORDER BY day`).all() as { day: string }[]).map((r) => r.day);
   assert.deepEqual(days("pings"), ["2026-11-07"]);
   assert.deepEqual(days("tokens"), ["2026-11-07"]);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// GET /v1/public: the aggregate threebot.dev/stats/ publishes.
+// ---------------------------------------------------------------------------------------------------
+
+const uuid = (n: number) => `${n.toString(16).padStart(8, "0")}-1c2d-4e3f-8a9b-0c1d2e3f4a5b`;
+const usage = (turns: number, inputTokens: number, outputTokens: number) => ({ turns, inputTokens, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens });
+async function seed(db: D1Database, day: string, n: number, extra: (i: number) => Record<string, unknown>) {
+  for (let i = 0; i < n; i++) {
+    const result = validatePing(ping({ installId: uuid(i + 1), ...extra(i) }));
+    assert.ok(result.ok, result.ok ? "" : result.error);
+    await storePing(db, result.ping, day);
+  }
+}
+
+test("labOf groups raw model ids into the six public labs", () => {
+  const cases: Record<string, string> = {
+    "claude-opus-5-5": "Anthropic", "anthropic/claude-sonnet-4.5": "Anthropic", "haiku-4": "Anthropic",
+    "gpt-5.5": "OpenAI", "gpt-5-codex": "OpenAI", "openai/gpt-oss-120b": "OpenAI", "o3": "OpenAI", "o4-mini": "OpenAI", "o1-preview": "OpenAI",
+    "gemini-3-pro": "Google", "google/gemma-3": "Google",
+    "glm-4.6": "Z.ai (GLM)", "zhipu-chat": "Z.ai (GLM)", "z.ai/coder": "Z.ai (GLM)", "z-ai/coder": "Z.ai (GLM)",
+    "deepseek-v3.2": "DeepSeek",
+    "grok-code-fast-1": "xAI / Other", "llama-3.1-405b": "xAI / Other", "qwen3-coder": "xAI / Other", "kimi-k2-0905": "xAI / Other", "mistral-large": "xAI / Other", "minimax-m2": "xAI / Other", "other": "xAI / Other",
+    "foo3": "xAI / Other", "AIDC-AI/Marco-o1": "xAI / Other", "stepfun/step-o1": "xAI / Other", "openai/o3-mini": "OpenAI",
+  };
+  for (const [model, lab] of Object.entries(cases)) assert.equal(labOf(model), lab, model);
+});
+
+test("percentages have two decimals and always add up to 100", () => {
+  assert.deepEqual(percentages({ a: 1, b: 1, c: 1 }, ["a", "b", "c"]), { a: 33.34, b: 33.33, c: 33.33 });
+  assert.deepEqual(percentages({ a: 4, b: 3, c: 1 }, ["a", "b", "c"]), { a: 50, b: 37.5, c: 12.5 });
+  assert.deepEqual(percentages({ a: 0, b: 0 }, ["a", "b"]), { a: 0, b: 0 });
+  for (const counts of [[7, 11, 13], [1, 2, 3, 4, 5, 6, 7], [999, 1, 1]]) {
+    const keys = counts.map((_, i) => `k${i}`);
+    const out = percentages(Object.fromEntries(keys.map((k, i) => [k, counts[i]])), keys);
+    assert.equal(Math.round(Object.values(out).reduce((a, b) => a + b, 0) * 100), 10_000, counts.join());
+    for (const v of Object.values(out)) assert.equal(Number(v.toFixed(2)), v);
+  }
+});
+
+test("GET /v1/public publishes lab sums and platform percentages, cached for threebot.dev", async () => {
+  const db = fakeD1();
+  const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  // Yesterday, 4 installs: all on Claude, 3 on GPT, 1 on DeepSeek, 2 on Grok.
+  await seed(db, yesterday, 4, (i) => ({
+    os: ["darwin", "linux", "win32", "linux"][i], arch: ["arm64", "x64", "x64", "arm64"][i],
+    tokens: {
+      "claude-opus-5-5": usage(10, 1000, 100),
+      ...(i < 3 ? { "gpt-5.5": usage(5, 500, 50) } : {}),
+      ...(i === 0 ? { "deepseek-v3.2": usage(2, 200, 20) } : {}),
+      ...(i >= 2 ? { "grok-code-fast-1": usage(1, 100, 10) } : {}),
+    },
+  }));
+  // Today is still in progress, so none of it is published.
+  await seed(db, today, 3, (i) => ({ installId: uuid(20 + i) }));
+  const response = await worker.fetch(new Request("https://collector.example/v1/public"), { DB: db });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "application/json");
+  assert.equal(response.headers.get("cache-control"), "public, max-age=900");
+  assert.equal(response.headers.get("access-control-allow-origin"), "https://threebot.dev");
+  const text = await response.text();
+  const body = JSON.parse(text);
+  assert.deepEqual(Object.keys(body), ["schema", "generatedAt", "note", "firstDay", "latestDay", "labs", "days", "platformDays"]);
+  assert.equal(body.schema, 1);
+  assert.match(body.generatedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  assert.deepEqual(body.labs, [...LABS]);
+  assert.equal(body.firstDay, yesterday); assert.equal(body.latestDay, yesterday);
+  assert.equal(body.days.length, 1);
+  const [day] = body.days;
+  for (const metric of ["tokens", "output", "turns"]) assert.deepEqual(Object.keys(day[metric]), [...LABS], metric);
+  assert.equal(day.tokens.Anthropic, 4 * 1100);
+  assert.equal(day.tokens.OpenAI, 3 * 550);
+  assert.equal(day.output.OpenAI, 3 * 50);
+  assert.equal(day.turns.Anthropic, 40);
+  // The threshold is per day, not per lab: labs are coarse enough to publish once the day has 3 installs.
+  assert.equal(day.tokens.DeepSeek, 220);
+  assert.equal(day.tokens["xAI / Other"], 2 * 110);
+  assert.equal(day.turns["xAI / Other"], 2);
+  assert.equal(day.tokens.Google, 0);
+  assert.deepEqual(body.platformDays, [{ day: yesterday, os: { macOS: 25, Linux: 50, Windows: 25 }, arch: { x64: 50, arm64: 50 } }]);
+  // Nothing identifying: no install IDs, raw model ids, versions or install counts.
+  assert.doesNotMatch(text, /install_?id|"installs"|claude-opus|gpt-5|deepseek-v|grok-code|0\.1\.5|22\.18|nightly/i);
+  for (let i = 1; i <= 4; i++) assert.ok(!text.includes(uuid(i)), `install ${i}`);
+  assert.equal((await worker.fetch(new Request("https://collector.example/v1/public", { method: "POST" }), { DB: db })).status, 405);
+});
+
+test("GET /v1/public leaves out days with fewer installs than the threshold", async () => {
+  const db = fakeD1();
+  assert.equal(PUBLIC_MIN_INSTALLS, 3);
+  // Day 1: two installs only: nothing about it is published.
+  await seed(db, "2026-12-01", 2, () => ({}));
+  // Day 2: three installs (one also on Gemini): published whole.
+  await seed(db, "2026-12-02", 3, (i) => ({ tokens: { "claude-opus-5-5": usage(1, 10, 1), ...(i === 0 ? { "gemini-3-pro": usage(9, 900, 90) } : {}) } }));
+  // Day 3: three installs, but only two on a named OS: the platform shares for it are left out.
+  await seed(db, "2026-12-03", 3, (i) => ({ os: i === 0 ? "freebsd" : "linux" }));
+  const body = await publicStats(db, "2026-12-04", Date.parse("2026-12-04T12:00:00Z"));
+  assert.equal(body.generatedAt, "2026-12-04T12:00:00Z");
+  assert.deepEqual(body.days.map((d) => d.day), ["2026-12-02", "2026-12-03"]);
+  assert.equal(body.days[0].tokens.Google, 990);
+  assert.equal(body.days[0].tokens["xAI / Other"], 0);
+  assert.equal(body.days[0].tokens.Anthropic, 33);
+  // Day 4: only two installs sent tokens, though three pinged: no lab sums for it, but platform shares.
+  await seed(db, "2026-12-04", 3, (i) => (i === 2 ? { tokens: undefined } : {}));
+  // Day 5: one install with usage and two with none: rows without turns or tokens don't count toward the threshold.
+  await seed(db, "2026-12-05", 3, (i) => (i ? { tokens: { "claude-opus-5-5": usage(0, 0, 0) } } : {}));
+  const later = await publicStats(db, "2026-12-06");
+  assert.ok(!later.days.some((d) => d.day === "2026-12-04" || d.day === "2026-12-05"));
+  assert.ok(later.platformDays.some((d) => d.day === "2026-12-04"));
+  assert.ok(!(await publicStats(db, "2026-12-04")).days.some((d) => d.day === "2026-12-04"), "the day in progress is left out");
+  assert.deepEqual(body.platformDays.map((d) => d.day), ["2026-12-02"]);
+  assert.equal(body.firstDay, "2026-12-02"); assert.equal(body.latestDay, "2026-12-03");
+  // Older than 90 days is out of range; an empty database answers with empty lists.
+  const empty = await publicStats(fakeD1(), "2026-12-03");
+  assert.deepEqual([empty.days, empty.platformDays, empty.firstDay, empty.latestDay], [[], [], null, null]);
+  const old = fakeD1();
+  await seed(old, "2026-08-01", 3, () => ({}));
+  assert.deepEqual((await publicStats(old, "2026-12-03")).days, []);
 });

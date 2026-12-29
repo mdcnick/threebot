@@ -31,7 +31,6 @@ const {
   h,
   renderToStaticMarkup,
   ProviderInstanceIcon,
-  PROVIDER_ICON_BY_DRIVER,
   providerInstanceInitials,
 } = await import(pathToFileURL(file).href);
 after(async () => {
@@ -45,25 +44,6 @@ test("providerInstanceInitials extracts two-letter uppercase abbreviations clean
   assert.equal(providerInstanceInitials("Codex (hub)"), "CH");
   assert.equal(providerInstanceInitials("'Grok'"), "GR");
   assert.equal(providerInstanceInitials("A"), "A");
-});
-
-test("PROVIDER_ICON_BY_DRIVER defines icons for all built-in T3 Code drivers", () => {
-  const expectedDrivers = [
-    "codex",
-    "claudeAgent",
-    "acpRegistry",
-    "antigravity",
-    "pi",
-    "cursor",
-    "opencode",
-    "grok",
-    "muse",
-    "kiro",
-    "fx",
-  ];
-  for (const driver of expectedDrivers) {
-    assert.ok(PROVIDER_ICON_BY_DRIVER[driver], `Driver ${driver} must have an icon defined in PROVIDER_ICON_BY_DRIVER`);
-  }
 });
 
 test("every built-in T3 driver renders an SVG icon and avoids the initials fallback", () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, test } from "node:test";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -173,6 +173,41 @@ test("code, GFM, Bot references and caller navigation survive the math extension
   assert.deepEqual([...document.querySelectorAll(".md-code-block pre")].map((pre) => pre.textContent), ["const value = '$x$ \\(x\\)';\n", "x^2\n"]);
   await click(document.querySelector('[data-link="bot:beta"]'));
   assert.equal(clicked, "bot:beta");
+});
+
+test("code, preview and table actions keep usable targets in both table layouts", async () => {
+  const style = document.createElement("style");
+  style.textContent = await readFile(join(src, "styles/chat.css"), "utf8") + "\n" +
+    await readFile(join(src, "components/HtmlRender.css"), "utf8");
+  host.className = "md";
+  document.body.append(style);
+  await render([
+    "```html\n<p>Sample</p>\n```",
+    "```js\nconsole.log(42)\n```",
+    "| Item |\n| --- |\n| Alpha |",
+    "| Item |\n| --- |\n| A |\n| B |\n| C |\n| D |",
+  ].join("\n\n"));
+  await waitFor(() => host.querySelector(".code-block-preview-tabs"));
+  const actions = [...host.querySelectorAll('.code-block-preview-tab, .code-copy-button, [aria-label="Copy table as PNG"]')];
+  assert.equal(actions.length, 6);
+  for (const action of actions) {
+    assert.ok(parseFloat(getComputedStyle(action).minHeight) >= 30, action.outerHTML);
+  }
+
+  // jsdom has no pointer hardware. Apply the coarse-pointer declarations to the same controls.
+  const touch = document.createElement("style");
+  touch.textContent = Array.from(style.sheet!.cssRules)
+    .filter((rule): rule is CSSMediaRule => rule instanceof window.CSSMediaRule)
+    .filter((rule) => /pointer:\s*coarse/.test(rule.conditionText))
+    .flatMap((rule) => Array.from(rule.cssRules, (child) => child.cssText)).join("\n");
+  document.body.append(touch);
+  for (const action of actions) {
+    assert.ok(parseFloat(getComputedStyle(action).minHeight) >= 40, action.outerHTML);
+  }
+  const copy = host.querySelector(".code-block-preview-code .code-copy-button");
+  await click(copy);
+  assert.equal(copy.getAttribute("aria-label"), "Copied");
+  assert.deepEqual(copied, ["<p>Sample</p>"]);
 });
 
 test("only a table that overflows becomes a focusable group with a visible hint", async () => {

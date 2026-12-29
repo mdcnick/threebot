@@ -11,6 +11,8 @@ export type BrowserTab = {
   status: "Idle" | "Loading" | "Success" | "LoadFailed";
   error: string | null;
   download: { id: string; fileName: string } | null;
+  /** The page zoom T3 applies to the tab (snapshot zoomFactor, 1 when not reported). */
+  zoomFactor: number;
 };
 export type BrowserIndex = { serverEpoch: string; revision: number; tabs: BrowserTab[] };
 export type BrowserState =
@@ -42,6 +44,7 @@ export function parseBrowserTab(value: unknown): BrowserTab {
     status, url: status === "Idle" ? "" : string(nav.url), title: status === "Idle" ? "" : string(nav.title),
     error: status === "LoadFailed" ? string(nav.description) : null,
     download: download ? { id: string(download.id), fileName: string(download.fileName) } : null,
+    zoomFactor: typeof tab.zoomFactor === "number" && Number.isFinite(tab.zoomFactor) && tab.zoomFactor > 0 ? tab.zoomFactor : 1,
   };
 }
 export function parseBrowserIndex(value: unknown): BrowserIndex {
@@ -143,9 +146,20 @@ export function watchBrowser(threadKey: string, emit: (state: BrowserState) => v
   return { refresh: async () => { if (streamFailure) start(); else await refresh(); }, dispose: () => { stopped = true; generation++; stream?.cancel(); reconnect(); connection(); } };
 }
 
-export function browserStreamUrl(threadKey: string, tabId: string, interactive: boolean) {
+export function browserStreamUrl(
+  threadKey: string,
+  tabId: string,
+  interactive: boolean,
+  cap?: { maxWidth: number; maxHeight: number } | null,
+) {
   const target = threadTarget(threadKey);
-  const query = new URLSearchParams({ threadId: target.threadId, tabId, maxWidth: "1600", maxHeight: "1000", quality: "70", interactive: String(interactive) });
+  const query = new URLSearchParams({
+    threadId: target.threadId,
+    tabId,
+    maxWidth: String(cap ? Math.max(1, Math.round(cap.maxWidth)) : 1600),
+    maxHeight: String(cap ? Math.max(1, Math.round(cap.maxHeight)) : 1000),
+    interactive: String(interactive),
+  });
   return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${environmentPrefix(target.environmentId)}/api/preview-stream/ws?${query}`;
 }
 export async function openBrowser(threadKey: string, profileId?: string) {
@@ -159,10 +173,3 @@ export async function openBrowser(threadKey: string, profileId?: string) {
 export async function closeBrowser(threadKey: string, tabId: string) {
   await threadClient(threadKey).call("preview.close", { threadId: threadTarget(threadKey).threadId, tabId });
 }
-export function profileLabel(profileId: string | null) {
-  return profileId === null ? "Profile not reported" : profileId === "default" ? "Default profile" : profileId === "incognito" ? "Incognito" : `Profile: ${profileId}`;
-}
-
-// v0.1.5 has no UI RPC or stream message for recording. Do not guess an RPC,
-// impersonate an agent MCP session, or build a second recording backend.
-export const BROWSER_TEACH_LIMITATION = "Browser demonstrations require a Bot running with T3’s recording tools. Recording from this view is not available on this runtime. A recording is a demonstration; creating a reusable skill is a separate step.";

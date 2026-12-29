@@ -2,6 +2,9 @@
 // this module only reads it, decides what the defaults mean, and writes one field at a time.
 import type { Bot, ScheduledTask, ThreadShell } from "./types";
 
+/** The id prefix of a conversation Threebot started for a routine of its own. */
+export const ROUTINE_THREAD_PREFIX = "threebot-routine:";
+
 export type RoutineAlertKind = "finished" | "failed" | "waiting";
 export type RoutineAlerts = Record<RoutineAlertKind, boolean>;
 export type RoutineRecord = { bot?: string; alerts?: Partial<RoutineAlerts> };

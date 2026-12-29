@@ -40,7 +40,9 @@ and https://support.apple.com/en-us/104996.
 ## Architecture and files
 
 Use `macos/Package.swift`, targeting macOS 14, with a single executable product
-named `ThreebotMac`. `macos/Sources/ThreebotMac/main.swift` owns NSApplication,
+named `ThreebotMac`. `macos/Sources/ThreebotMacCore` holds the notification rules
+with no UI, tested by `swift test` in `macos/`; `script/prepare_apple.sh` copies
+it into the Xcode project's sources. `macos/Sources/ThreebotMac/main.swift` owns NSApplication,
 one NSWindow and its WKWebView. AppKit is sufficient; do not add a SwiftUI layer
 or third-party dependencies.
 
@@ -66,6 +68,10 @@ Give the bundle the identifier `tools.swk.threebot` and an ad-hoc signature. Use
   All gateway cookies, HTTP APIs and WebSockets use the same site.
 - Provide standard Edit menu shortcuts, Reload, Zoom In, Zoom Out, Actual Size,
   and a native Window menu. Zoom is optional display scaling, not a redesign.
+  Threebot > Settings... (Cmd+,) opens the page's Settings through a
+  `threebot:settings` window event. A document-start script sets
+  `window.__threebotDesktop` on the gateway's own origin only, so the page's
+  keyboard shortcuts treat the window as an installed app.
 - Keep same-origin navigation inside the webview. Open user-activated external
   http/https and mailto links in the default browser. Handle target=_blank
   same-origin links and blob downloads without losing the main app window.
@@ -99,6 +105,43 @@ same tag. A click brings the window forward and runs the page's `onclick`, or
 opens the notification's same-origin URL as the service worker would.
 Permission is re-read when the app becomes active. `enablePushNotifications`
 treats granted permission as enabled when the Push API is missing.
+
+Notices match the iPhone notification service where WKWebView supports it:
+each Bot stacks under `bot:<slug>` (derived from the link, matching APNs
+`thread-id`), and `room:<id>` is wired for when the web fallback emits room
+notices (today room alerts travel over Web Push/APNs). Routine titles like
+`"Bambi · Print Watchdog"` split into title `"Bambi"` and subtitle `"Print Watchdog"`.
+
+The page's `icon` is accepted only for same-origin `/api/bots/<slug>/avatar.png`
+(slug matching `[a-z0-9][a-z0-9-]{0,62}`, with an optional `?v=<version>` query
+token matching `[A-Za-z0-9_-]{1,32}`), fetched with the web view's cookies
+under one 2-second deadline (512 KB cap, no redirects), and cached per gateway
+under `Caches/ThreebotMac/NotificationAvatars/<origin hash>/` as `<slug>.png`
+or `<slug>.<hex version>.png` (lowercase hex so case-sensitive base64url tokens
+stay distinct on case-insensitive APFS; 1-hour refresh; when `?v=` is supplied,
+version changes miss immediately and prune older cached files for that slug on a
+serial queue; today's web fallback sends unversioned `/api/bots/<slug>/avatar.png`
+and uses the 1-hour refresh until the web side passes `?v=`; fresh cache hits
+skip the cookie lookup; 401/403/404 and redirects clear cached files for that
+slug; stale copies are reused only on transient refresh errors for up to 24
+hours). PNGs are checked for `1...512` header
+bounds, an IEND tail, and ImageIO decode before caching; failed cache writes
+leave any existing file intact. Each notice gets its own temporary copy as a
+`UNNotificationAttachment` (stale `<UUID>.png` files swept after 10 minutes).
+Slow, missing, or rejected attachments fall back to text-only delivery while
+still eligible. Attachment-based avatars are used instead of `INSendMessageIntent`
+because `com.apple.developer.usernotifications.communication` causes macOS to
+kill profile-free `distribute.sh` builds (both `--local` ad-hoc and Developer ID)
+at launch (measured exit 137 on macOS 27.2).
+
+`NotificationTracker` in `ThreebotMacCore` coordinates same-tag replacements
+while an avatar loads: OS request identifiers include the gateway `originHash`,
+WebKit's `shown` map drops replaced/cancelled/failed ids in lockstep with native
+promotion so clicking a visible earlier notice still fires `onclick`, clicking a
+notice validates `originHash` before mutating tracker state and queues cold-launch
+clicks until `launch()` resolves the saved server, server switches clear both
+pending and delivered requests, and document reloads flush remaining pending
+notices text-only.
 
 Verified on macOS 15.7 with an ad-hoc signed bundle opened from Finder: macOS
 asked for permission, then showed both the page and service worker

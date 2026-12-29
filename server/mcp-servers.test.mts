@@ -453,3 +453,146 @@ test("a Bot's own list never shows the bot or executor servers Threebot writes f
   await mcp.saveProject('project-main', 'work', { url: 'https://work.test/mcp' });
   assert.deepEqual(Object.keys(t3.settings.projectSettingsOverrides['project-main'].mcpServers).sort(), ['bot', 'docs', 'executor', 'work']);
 });
+
+test("the my-browser server Threebot writes stays out of the list, one of the user's with that name doesn't", async () => {
+  const entry = (url: string) => ({ 'my-browser': { enabled: true, transport: { type: 'http', url, headers: [] } } });
+  const t3 = fakeT3({ projectSettingsOverrides: {
+    ours: { mcpServers: entry('http://127.0.0.1:3000/mcp/browser') },
+    theirs: { mcpServers: entry('http://127.0.0.1:3792/mcp') },
+  } });
+  const list = await createMcpServers({ rpc: t3.rpc, mcpTool: async () => ({}) }).list();
+  assert.deepEqual(Object.keys(list.projects.ours ?? {}), []);
+  assert.deepEqual(Object.keys(list.projects.theirs!), ['my-browser']);
+});
+
+test('per-project gatewayServers forwards projectId, requires matching echo, and rejects invalid ids', async () => {
+  const sent: { env?: string | null; tag: string; payload: any }[] = [];
+  let reply: any = {};
+  const call = async (env: string | null | undefined, tag: string, payload: any) => {
+    sent.push({ env, tag, payload });
+    return reply;
+  };
+  const mcp = createMcpServers({
+    rpc: (tag, payload) => call('local', tag, payload),
+    envRpc: call,
+    mcpTool: async () => ({}),
+  });
+
+  // Matching projectId echoed by T3 -> returns project rows + projectId.
+  reply = { enabled: true, projectId: 'project-alpha', servers: [{ name: 'work', signIn: 'signed-out', icon: PNG_ICON }] };
+  assert.deepEqual(await mcp.gatewayServers('env-nas', 'project-alpha'), {
+    supported: true,
+    enabled: true,
+    projectId: 'project-alpha',
+    servers: [{ name: 'work', signIn: 'signed-out', icon: PNG_ICON }],
+  });
+  assert.deepEqual(sent.at(-1), { env: 'env-nas', tag: 'mcpGateway.servers', payload: { projectId: 'project-alpha' } });
+
+  // Older T3 ignores projectId and omits it from response -> must NOT confuse environment servers with project rows.
+  reply = { enabled: true, servers: [{ name: 'docs', signIn: 'signed-in' }] };
+  assert.deepEqual(await mcp.gatewayServers(undefined, 'project-alpha'), { supported: false, servers: [] });
+
+  // Mismatched projectId echoed by T3 -> rejected as unsupported.
+  reply = { enabled: true, projectId: 'project-beta', servers: [{ name: 'work', signIn: 'signed-in' }] };
+  assert.deepEqual(await mcp.gatewayServers(undefined, 'project-alpha'), { supported: false, servers: [] });
+
+  // Without projectId -> omits projectId in payload and returns environment servers without requiring echo.
+  reply = { enabled: true, servers: [{ name: 'docs', signIn: 'signed-in' }] };
+  assert.deepEqual(await mcp.gatewayServers(undefined), { supported: true, enabled: true, servers: [{ name: 'docs', signIn: 'signed-in' }] });
+  assert.deepEqual(sent.at(-1), { env: 'local', tag: 'mcpGateway.servers', payload: {} });
+  assert.equal(Object.hasOwn(sent.at(-1)!.payload, 'projectId'), false);
+
+  // Invalid projectId is refused before RPC.
+  const countBefore = sent.length;
+  for (const bad of ['', '../escape', 'bad/id', 'has space', 'x'.repeat(257), 123 as any, null as any]) {
+    await assert.rejects(mcp.gatewayServers(undefined, bad), { status: 400, message: /Invalid project/ });
+  }
+  assert.equal(sent.length, countBefore, 'invalid projectId must never reach T3 RPC');
+
+  // Route forwards ?projectId and ?environmentId and rejects bad ?projectId with 400.
+  const responses: { status: number; body: any }[] = [];
+  const routes = createMcpRoutes({
+    mcp,
+    events: { emit: () => {} } as any,
+    send: (_res, status, body) => { responses.push({ status, body }); },
+    readBody: async () => ({}),
+    requireJson: () => {},
+  });
+  reply = { enabled: true, projectId: 'project-alpha', servers: [{ name: 'work', signIn: 'signed-in' }] };
+  await routes.handle({ method: 'GET', headers: {} } as any, {} as any, new URL('http://x/api/mcp/gateway?environmentId=env-nas&projectId=project-alpha'));
+  assert.deepEqual(responses.at(-1), { status: 200, body: { supported: true, enabled: true, projectId: 'project-alpha', servers: [{ name: 'work', signIn: 'signed-in' }] } });
+  await routes.handle({ method: 'GET', headers: {} } as any, {} as any, new URL('http://x/api/mcp/gateway?projectId=bad%2Fid'));
+  assert.equal(responses.at(-1)!.status, 400);
+  await routes.handle({ method: 'GET', headers: {} } as any, {} as any, new URL('http://x/api/mcp/gateway?projectId='));
+  assert.equal(responses.at(-1)!.status, 400);
+});
+
+test('gatewaySignIn forwards projectId when given, omits it when not, and rejects invalid ids', async () => {
+  const sent: { env?: string | null; tag: string; payload: any }[] = [];
+  const call = async (env: string | null | undefined, tag: string, payload: any) => {
+    sent.push({ env, tag, payload });
+    if (tag === 'mcpGateway.signIn.start') return { authorizationUrl: 'https://auth.test/approve' };
+    if (tag === 'mcpGateway.signIn.complete') return { signedInAt: '2026-12-16T00:00:00Z' };
+    return {};
+  };
+  const mcp = createMcpServers({
+    rpc: (tag, payload) => call('local', tag, payload),
+    envRpc: call,
+    mcpTool: async () => ({}),
+  });
+
+  // With projectId: forwarded on start, complete, and signOut.
+  await mcp.gatewaySignIn('start', { name: 'work', projectId: 'project-alpha' });
+  await mcp.gatewaySignIn('complete', { name: 'work', projectId: 'project-alpha', callbackUrl: 'http://localhost:1234/cb?code=1' });
+  await mcp.gatewaySignIn('signOut', { name: 'work', projectId: 'project-alpha' });
+  assert.deepEqual(sent.map((c) => [c.tag, c.payload]), [
+    ['mcpGateway.signIn.start', { server: 'work', name: 'work', projectId: 'project-alpha' }],
+    ['mcpGateway.signIn.complete', { server: 'work', name: 'work', projectId: 'project-alpha', callbackUrl: 'http://localhost:1234/cb?code=1' }],
+    ['mcpGateway.signOut', { server: 'work', name: 'work', projectId: 'project-alpha' }],
+  ]);
+
+  // Without projectId: key is omitted from RPC payload.
+  sent.length = 0;
+  await mcp.gatewaySignIn('start', { name: 'docs' });
+  await mcp.gatewaySignIn('complete', { name: 'docs', callbackUrl: 'http://localhost:1234/cb?code=2' });
+  await mcp.gatewaySignIn('signOut', { name: 'docs' });
+  for (const callEntry of sent) {
+    assert.equal(Object.hasOwn(callEntry.payload, 'projectId'), false, `${callEntry.tag} must omit projectId when not given`);
+  }
+
+  // Invalid projectId is rejected before RPC.
+  sent.length = 0;
+  for (const step of ['start', 'complete', 'signOut'] as const) {
+    for (const bad of ['', '../x', 'a/b', 'x'.repeat(257), 42, null]) {
+      await assert.rejects(
+        mcp.gatewaySignIn(step, { name: 'work', projectId: bad, callbackUrl: 'http://localhost:1234/cb?code=3' }),
+        { status: 400, message: /Invalid project/ },
+      );
+    }
+  }
+  assert.equal(sent.length, 0, 'invalid projectId must never reach T3 RPC');
+
+  // Routes forward projectId from body and reject bad projectId with 400.
+  const responses: { status: number; body: any }[] = [];
+  let reqBody: any = {};
+  const routes = createMcpRoutes({
+    mcp,
+    events: { emit: () => {} } as any,
+    send: (_res, status, body) => { responses.push({ status, body }); },
+    readBody: async () => reqBody,
+    requireJson: () => {},
+  });
+  reqBody = { name: 'work', projectId: 'project-alpha', callbackUrl: 'http://localhost:1234/cb?code=4' };
+  for (const seg of ['start', 'complete', 'sign-out']) {
+    await routes.handle({ method: 'POST', headers: {} } as any, {} as any, new URL(`http://x/api/mcp/gateway/${seg}?environmentId=env-nas`));
+    assert.equal(responses.at(-1)!.status, 200);
+  }
+  assert.deepEqual(sent.map((c) => [c.env, c.tag, c.payload.projectId]), [
+    ['env-nas', 'mcpGateway.signIn.start', 'project-alpha'],
+    ['env-nas', 'mcpGateway.signIn.complete', 'project-alpha'],
+    ['env-nas', 'mcpGateway.signOut', 'project-alpha'],
+  ]);
+  reqBody = { name: 'work', projectId: 'bad/project' };
+  await routes.handle({ method: 'POST', headers: {} } as any, {} as any, new URL('http://x/api/mcp/gateway/start'));
+  assert.equal(responses.at(-1)!.status, 400);
+});

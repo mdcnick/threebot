@@ -87,3 +87,32 @@ test("messageFileLinks ignores links inside multi-backtick outer code blocks con
   const links = messageFileLinks(text, resolve);
   assert.deepEqual(links.map((l) => l.path), ["library/real.pdf"]);
 });
+
+test("a shared probe goes on while any of its callers still wants the size", async () => {
+  for (const [first, second, expected] of [[false, false, null], [false, true, 7], [true, false, 7]] as const) {
+    fileSizeCache.clear();
+    let release: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let probes = 0;
+    const probe = async (wanted: () => boolean) => { probes++; await held; return wanted() ? 7 : null; };
+    let live = true;
+    const sizes = [cachedFileSize("library/shared.pdf", probe, () => live || first), cachedFileSize("library/shared.pdf", probe, () => live || second)];
+    live = false;
+    release();
+    assert.deepEqual(await Promise.all(sizes), [expected, expected], `${first}, ${second}`);
+    assert.equal(probes, 1);
+    // An abandoned probe is forgotten, so a later card asks again.
+    assert.equal(await cachedFileSize("library/shared.pdf", async () => 8), expected ?? 8);
+  }
+  fileSizeCache.clear();
+});
+
+test("fileSizeFromHead asks no second time once its signed URL is no longer allowed", async () => {
+  const original = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = ((_url: string, init?: RequestInit) => { requests.push(init?.method ?? "GET"); return Promise.resolve(new Response(null, { status: 200 })); }) as typeof fetch;
+  try {
+    assert.equal(await fileSizeFromHead("/t3/assets/report", () => false), null);
+    assert.deepEqual(requests, ["HEAD"]);
+  } finally { globalThis.fetch = original; }
+});

@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { homeDir, installedRuntime, packageRoot } from "./release.mts";
+import { singleFlight } from "./single-flight.mts";
 
 /** Bump when the payload's shape changes; the collector refuses schemas it doesn't know. */
 export const TELEMETRY_SCHEMA = 1;
@@ -77,6 +78,23 @@ export function bucket(count: number): Bucket {
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,6}(?:[-+][0-9A-Za-z.-]{1,48})?$/;
 /** A version string, or "other" for anything that doesn't look like one (so free text never leaves). */
 export const cleanVersion = (value: unknown): string => typeof value === "string" && VERSION.test(value) ? value : "other";
+/**
+ * The T3 Code version for the ping: the first source that answers with something version-shaped. The gateway
+ * asks T3's own config (needs a working token), then its unauthenticated descriptor (T3 runs but the token
+ * is missing, rejected or slow), then the installed `t3 --version` (T3 is installed but stopped). So `null`
+ * means no T3 Code was found on this machine, not merely that it was down when the daily ping went out.
+ */
+export async function detectT3Version(sources: ReadonlyArray<() => unknown>): Promise<string | null> {
+  for (const source of sources) {
+    try {
+      const value = await source();
+      if (typeof value === "string" && VERSION.test(value)) return value;
+    } catch {
+      // Try the next source.
+    }
+  }
+  return null;
+}
 const OS = new Set(["linux", "darwin", "win32", "freebsd", "openbsd", "android"]);
 const ARCH = new Set(["x64", "arm64", "arm", "ia32", "riscv64", "ppc64", "s390x", "loong64"]);
 const INSTALL_TYPES = new Set<InstallType>(["exe", "runtime", "source"]);
@@ -203,7 +221,9 @@ export function createTelemetry({ file, collect, endpoint = process.env.THREEBOT
   let inflight: AbortController | null = null;
   const blockedBy = envOptOut(env);
 
-  async function read(): Promise<TelemetryState> {
+  // Concurrent first reads share one, so two can't each make their own install id.
+  const read = singleFlight(readState);
+  async function readState(): Promise<TelemetryState> {
     if (state) return state;
     const saved = JSON.parse(await fs.readFile(file, "utf8").catch(() => "{}") || "{}") ?? {};
     state = {

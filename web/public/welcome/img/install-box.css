@@ -1,0 +1,48 @@
+/* The inline install box on threebot.dev's docs, comparison, catalog, roadmap and stats pages
+   (markup: scripts/sync-docs.mts INSTALL_BOX_HTML; behaviour: install-box.js). Self-contained colours,
+   so it looks the same on every page's stylesheet. Without JavaScript both commands show, with no tabs. */
+.ib { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 26px; max-width: 760px; padding: 16px 18px; border-radius: 18px; background: #131122; box-shadow: inset 0 0 0 1px #f2f0fb1f; color: #f2f0fb; font-size: 14px; line-height: 1.5; text-align: left; }
+.ib-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.ib-title { margin: 0; font-size: 15.5px; font-weight: 500; letter-spacing: -.005em; color: #f2f0fb; }
+.ib-sub { flex: 1 1 220px; margin: 0; font-size: 13.5px; color: #f2f0fbb8; }
+.ib-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: #f2f0fb0f; box-shadow: inset 0 0 0 1px #f2f0fb14; }
+.ib-tabs[hidden] { display: none; }
+.ib-tabs button { height: 28px; padding: 0 12px; border: 0; border-radius: 999px; background: none; color: #f2f0fbb8; font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.ib-tabs button:hover { color: #f2f0fb; }
+.ib-tabs button[aria-selected="true"] { background: #f2f0fb; color: #121020; }
+.ib-cmd { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
+.ib-cmd[hidden] { display: none; }
+.ib-cmd small { font-size: 12px; color: #f2f0fb8c; }
+.ib.tabbed .ib-cmd small { display: none; }
+.ib-line { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 44px; padding: 6px 6px 6px 14px; border-radius: 12px; background: #0b0a12; box-shadow: inset 0 0 0 1px #f2f0fb14; }
+.ib-ps { flex: none; color: #A97EFE; font: 400 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; user-select: none; }
+.ib .ib-line code { flex: 1; min-width: 0; padding: 0; overflow-x: auto; background: none; color: #f2f0fb; font: 400 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; scrollbar-width: none; }
+.ib .ib-line code::-webkit-scrollbar { display: none; }
+.ib-copy { flex: none; height: 32px; min-width: 72px; padding: 0 14px; border: 0; border-radius: 999px; background: #f2f0fb; color: #121020; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; transition: background .15s, color .15s; }
+.ib-copy[hidden] { display: none; }
+.ib-copy.done { background: #00C972; color: #04130b; }
+.ib-foot { margin: 0; font-size: 13px; color: #f2f0fb8c; }
+.ib .ib-foot a { color: #f2f0fbd9; text-decoration: underline; text-decoration-color: #f2f0fb40; text-underline-offset: 3px; }
+.ib .ib-foot a:hover { text-decoration-color: #A97EFE; }
+.ib button:focus-visible, .ib a:focus-visible { outline: 2px solid #A97EFE; outline-offset: 2px; }
+@media (max-width: 520px) {
+  .ib { padding: 14px; }
+  .ib-line { padding-left: 12px; }
+}
+
+/* The header's "Quick install" pill (markup: scripts/sync-docs.mts quickInstallLink): a link to this box. */
+.qi { margin-left: 4px; white-space: nowrap; }
+.qi-short { display: none; }
+@media (max-width: 960px) {
+  .qi-long { display: none; }
+  .qi-short { display: inline; }
+}
+/* Arriving from the pill (or any #install-box link) marks the box for a moment. */
+.ib:target { animation: ib-arrive 1.6s ease-out 1; }
+@keyframes ib-arrive {
+  0%, 35% { box-shadow: inset 0 0 0 1px #f2f0fb1f, 0 0 0 3px #A97EFE73; }
+  100% { box-shadow: inset 0 0 0 1px #f2f0fb1f, 0 0 0 3px #A97EFE00; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ib:target { animation: none; box-shadow: inset 0 0 0 1px #A97EFE73; }
+}
