@@ -114,8 +114,10 @@ export async function writeTextAtomic(file: string, content: string, mode?: numb
         await fs.rename(temp, file);
         break;
       } catch (error) {
-        if (process.platform !== "win32" || attempt >= 5 || !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        // Windows refuses to replace a file another process has open (a Bot or editor reading it, an
+        // antivirus scan), for as long as it keeps it open: allow a few seconds, not a few hundred ms.
+        if (process.platform !== "win32" || attempt >= 10 || !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(50 * (attempt + 1), 400)));
       }
     }
   } catch (error) {

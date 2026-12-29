@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -253,4 +253,143 @@ test('a new still without a new sheet drops the pet, decided against the stored 
   // A slow photo-only save read the Bot before this pet existed; it lands after the pet was saved.
   assert.equal((await registry.save('alpha', { avatarImage: 'y' })).avatarPetdex ?? null, null);
   assert.equal((await registry.save('alpha', { avatarImage: 'z', avatarPetdex: pet })).avatarPetdex, pet, 'a new sheet saved with its still stays');
+});
+
+test('reconcile honors synced primary: true when main-bot.json has { slug: null } from a freshly booted node (#558)', async (t) => {
+  const { registry, botsRoot, file } = await fixture(t, {});
+  // Fresh node boots with 0 bots and persists `{ slug: null }`.
+  assert.deepEqual(await registry.list(), []);
+  assert.deepEqual(JSON.parse(await readFile(path.join(botsRoot, '.botapp', 'main-bot.json'), 'utf8')), { slug: null });
+
+  // Bots arrive from a peer (with `alpha` sorting before `threebot`, and `threebot` marked primary).
+  await mkdir(path.dirname(file('alpha')), { recursive: true });
+  await mkdir(path.dirname(file('threebot')), { recursive: true });
+  await writeFile(file('alpha'), JSON.stringify({ name: 'Alpha', primary: false, createdAt: '2026-01-01T00:00:00Z' }));
+  await writeFile(file('threebot'), JSON.stringify({ name: 'Threebot', primary: true, createdAt: '2026-01-02T00:00:00Z' }));
+  registry.invalidate();
+
+  const bots = await registry.list();
+  assertMain(bots, 'threebot');
+  assert.deepEqual(JSON.parse(await readFile(path.join(botsRoot, '.botapp', 'main-bot.json'), 'utf8')), { slug: 'threebot' });
+  assert.equal(JSON.parse(await readFile(file('alpha'), 'utf8')).primary, false);
+  assert.equal(JSON.parse(await readFile(file('threebot'), 'utf8')).primary, true);
+});
+
+test('local-binding-only saves preserve updatedAt and mtime while flagging localBindingOnly, and portable/placement saves bump both (#558)', async (t) => {
+  const botsRoot = await mkdtemp(path.join(tmpdir(), 'main-bot-bindings-'));
+  t.after(() => rm(botsRoot, { recursive: true, force: true }));
+  const botFile = path.join(botsRoot, 'threebot', '.bot', 'bot.json');
+  await mkdir(path.dirname(botFile), { recursive: true });
+  const initialUpdatedAt = '2026-12-01T00:00:00.000Z';
+  await writeFile(botFile, JSON.stringify({ name: 'Threebot', primary: true, createdAt: initialUpdatedAt, updatedAt: initialUpdatedAt }, null, 2) + '\n');
+  const oldTime = new Date(1_700_000_000_000);
+  await utimes(botFile, oldTime, oldTime);
+
+  const notifications: Array<{ slug: string; localBindingOnly?: boolean }> = [];
+  const registry = createMainBotRegistry({
+    botsRoot,
+    onBotChanged: async (bot, options) => { notifications.push({ slug: bot.slug, localBindingOnly: options?.localBindingOnly }); },
+  });
+  await registry.list();
+  // Re-pin oldTime in case initial reconcile wrote main-bot.json only (bot.json shouldn't have changed).
+  assert.equal(Math.floor((await stat(botFile)).mtimeMs), oldTime.getTime());
+
+  // Provisioning writes for an unplaced local Bot preserve updatedAt and file mtime.
+  await registry.save('threebot', { projectId: 'proj-local' });
+  await registry.save('threebot', { provisioningMain: { projectId: 'proj-local', threadId: 't-local', commandId: 'cmd-1' } });
+  const saved = await registry.save('threebot', { mainThreadId: 't-local', provisioningMain: null, model: null });
+  assert.equal(saved.projectId, 'proj-local');
+  assert.equal(saved.mainThreadId, 't-local');
+  assert.equal(saved.updatedAt, initialUpdatedAt);
+  assert.equal(Math.floor((await stat(botFile)).mtimeMs), oldTime.getTime(), 'local binding writes must not bump bot.json mtime');
+  assert.equal(notifications.length, 3);
+  assert.equal(notifications.every((n) => n.localBindingOnly === true), true);
+  const rawAfterLocal = JSON.parse(await readFile(botFile, 'utf8'));
+  assert.equal(rawAfterLocal.updatedAt, initialUpdatedAt);
+  assert.equal(Object.hasOwn(rawAfterLocal, 'model'), false, 'no-op model: null is not injected into portable fields');
+
+  // A portable profile edit DOES bump updatedAt and mtime and is NOT localBindingOnly.
+  const edited = await registry.save('threebot', { label: 'Main helper' });
+  assert.notEqual(edited.updatedAt, initialUpdatedAt);
+  assert.ok(Math.floor((await stat(botFile)).mtimeMs) > oldTime.getTime());
+  assert.equal(notifications.at(-1)?.localBindingOnly, undefined);
+
+  // An explicit placement write (e.g. failover/move) is ALSO not localBindingOnly.
+  const placed = await registry.save('threebot', {
+    activeEnvironmentId: 'env-m5',
+    projectId: 'proj-m5',
+    mainThreadId: 'thread-m5',
+    placementEpoch: 1,
+  });
+  assert.equal(placed.activeEnvironmentId, 'env-m5');
+  assert.equal(notifications.at(-1)?.localBindingOnly, undefined);
+
+  // Even on an explicitly placed Bot, a purely local reservation write (provisioningMain/provisioningBrief)
+  // must not advance updatedAt or mtime.
+  const placedUpdatedAt = placed.updatedAt;
+  const placedMtime = Math.floor((await stat(botFile)).mtimeMs);
+  const reserved = await registry.save('threebot', {
+    provisioningMain: { projectId: 'proj-m5', threadId: 't-res', commandId: 'c-res' },
+  });
+  assert.equal(reserved.updatedAt, placedUpdatedAt);
+  assert.equal(Math.floor((await stat(botFile)).mtimeMs), placedMtime);
+  assert.equal(notifications.at(-1)?.localBindingOnly, true);
+});
+
+test('applyExternal serializes separate per-file synced bot.json and main-bot.json writes and recovers from corrupt selection (#558)', async (t) => {
+  const { registry, botsRoot, file } = await fixture(t, {
+    alpha: { primary: true, createdAt: '2026-01-01T00:00:00Z' },
+    threebot: { primary: false, createdAt: '2026-01-02T00:00:00Z' },
+  });
+  // Warm the cache with `alpha` as main.
+  assertMain(await registry.list(), 'alpha');
+
+  // Mirror production gateway behavior: each file lands under its own `applyExternal` call.
+  await registry.applyExternal(async () => {
+    await writeFile(file('threebot'), JSON.stringify({ name: 'threebot', primary: true, createdAt: '2026-01-02T00:00:00Z' }));
+    return true;
+  });
+  await registry.applyExternal(async () => {
+    await writeFile(path.join(botsRoot, '.botapp', 'main-bot.json'), JSON.stringify({ slug: 'threebot' }));
+    return true;
+  });
+  await registry.applyExternal(async () => {
+    await writeFile(file('alpha'), JSON.stringify({ name: 'alpha', primary: false, hidden: true, createdAt: '2026-01-01T00:00:00Z' }));
+    return true;
+  });
+  const afterSwitch = await registry.list();
+  assertMain(afterSwitch, 'threebot');
+  assert.equal(afterSwitch.find((b) => b.slug === 'alpha')?.hidden, true);
+
+  // Corrupt local main-bot.json recovers cleanly instead of throwing SyntaxError.
+  await writeFile(path.join(botsRoot, '.botapp', 'main-bot.json'), '{not-json');
+  registry.invalidate();
+  const recovered = await registry.list();
+  assertMain(recovered, 'threebot');
+  assert.deepEqual(JSON.parse(await readFile(path.join(botsRoot, '.botapp', 'main-bot.json'), 'utf8')), { slug: 'threebot' });
+});
+
+test('expectedPlacement guard rejects stale in-flight provisioning writes after a failover or move (#558)', async (t) => {
+  const { registry } = await fixture(t, {
+    ops: { primary: true, projectId: 'proj-old', createdAt: '2026-01-01T00:00:00Z' },
+  });
+  await registry.list();
+  // Failover lands while a local provisioner was launching a thread at epoch 0.
+  await registry.save('ops', {
+    activeEnvironmentId: 'env-m5',
+    projectId: 'proj-m5',
+    mainThreadId: 'thread-m5',
+    placementEpoch: 1,
+  });
+  // Stale provisioner tries to publish its old thread against epoch 0 / local: must fail with 409!
+  await assert.rejects(
+    registry.save('ops', { mainThreadId: 'thread-stale-old', provisioningMain: null }, {
+      expectedPlacement: { environmentId: 'local', epoch: 0, projectId: 'proj-old' },
+    }),
+    { status: 409 },
+  );
+  const current = await registry.get('ops');
+  assert.equal(current?.activeEnvironmentId, 'env-m5');
+  assert.equal(current?.mainThreadId, 'thread-m5');
+  assert.equal(current?.placementEpoch, 1);
 });

@@ -1,7 +1,7 @@
 // Settings → Apps: everything a Bot can use, in one place. Connected lists the MCP servers in T3 Code's
 // settings and the hosted apps (Executor) side by side; Browse is one catalog across both, with one card per
 // app (lib/apps.ts picks the source). "MCP" is named only where the user adds or edits a server by hand.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { Copy, Download, MoreHorizontal, Plus, RefreshCw, Search, X } from "lucide-react";
@@ -11,15 +11,17 @@ import { ConnectorLogo } from "./ConnectorLogo";
 import { McpGatewayBanner } from "./McpGatewayBanner";
 import { ImportWorkspaceDialog } from "./ImportWorkspaceDialog";
 import { StdioSecurityReviewModal } from "./StdioSecurityReviewModal";
+import { ManualOAuthSetupModal } from "./ManualOAuthSetupModal";
 import { ExecutorAppSheet } from "./ExecutorAppSheet";
 import { useMcpIcons } from "./McpServerIcon";
 import { CopyFromMachine, GatewaySignInDialog, MachineSwitcher, ServerEditor, ServerRow, SignInBanners, Unsupported, exceptions, useMcpList, useMcpMachines, useSignInNotices } from "./McpServers";
 import { Menu, Modal, Pill, Spinner, Switch, type MenuItem } from "./ui";
-import { saveSettings, toast, useApp, useExecutorOn } from "../store";
+import { HelpTip } from "./HelpTip";
+import { openImportedBot, openSettingsPane, refreshBots, saveSettings, toast, useApp, useExecutorOn } from "../store";
 import { useT } from "../i18n";
 import { threadKey } from "../lib/t3";
 import { asInput, botsOnMachine, gatewaySignIn, mcpApi, notifyMcpChange, serverSummary, type McpServer, type McpSignInNotice } from "../lib/mcp";
-import { connectorToMcpInput, fetchCatalog, offlineCatalogResponse, type CatalogConnector, type CatalogStdioConnector } from "../lib/catalog";
+import { connectorToMcpInput, fetchCatalog, needsManualOAuthSetup, offlineCatalogResponse, type CatalogConnector, type CatalogHttpConnector, type CatalogStdioConnector } from "../lib/catalog";
 import { executorApi, type CatalogEntry, type ExecutorApp, type ExecutorStatus } from "../lib/executor";
 import { connectedApps, mergeCatalog, sameApp, type AppSource, type MergedApp } from "../lib/apps";
 import { freeName } from "../../../shared/suggested-mcp-servers.mts";
@@ -98,13 +100,21 @@ export function AppsPane() {
   const connectors = useConnectors(browsed);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [importingAgents, setImportingAgents] = useState(false);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
+  const returnMoreFocus = useRef(false);
   const [copying, setCopying] = useState(false);
   const [reviewing, setReviewing] = useState<CatalogStdioConnector | null>(null);
+  const [settingUpOAuth, setSettingUpOAuth] = useState<CatalogHttpConnector | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const adding = useRef(false); // A second click before the first add settles is ignored.
   const [syncing, setSyncing] = useState(false);
   const [signingIn, setSigningIn] = useState<string | null>(null);
+  useEffect(() => {
+    if (importingAgents || !returnMoreFocus.current) return;
+    returnMoreFocus.current = false;
+    moreTrigger.current?.focus({ preventScroll: true });
+  }, [importingAgents]);
   const targets = useMemo(() => botsOnMachine(Object.values(bots), environmentId, localId), [bots, environmentId, localId]);
   const providers = useApp((s) => s.providers);
   const threads = useApp((s) => s.threads);
@@ -118,7 +128,7 @@ export function AppsPane() {
     return resolved.known ? resolved.driver : undefined;
   };
   // An open sheet belongs to the machine it was opened for, whether it was switched away from or went offline.
-  useEffect(() => { setEditing(null); setSigningIn(null); setReviewing(null); }, [environmentId]);
+  useEffect(() => { setEditing(null); setSigningIn(null); setReviewing(null); setSettingUpOAuth(null); }, [environmentId]);
   const hostedApps = hosted.ready ? hosted.status?.connections ?? [] : [];
   // A T3 Code that can't manage MCP servers still has the hosted apps, when Executor is set up here.
   const hostedHere = executorConfigured && !remote;
@@ -160,9 +170,10 @@ export function AppsPane() {
     } catch (e) { toast(errorText(e, "Couldn't sync your apps")); }
     finally { setSyncing(false); }
   };
-  /** An MCP connector: a local command is reviewed first; one that needs a client opens the form; any other is saved and signed in. */
+  /** An MCP connector: a local command is reviewed first, one whose OAuth client only the user can register asks for it; one that needs a client opens the form; any other is saved and signed in. */
   const connectMcp = async (connector: CatalogConnector, key: string, note: string | null) => {
     if (connector.transport === "stdio") { setReviewing(connector); return; }
+    if (needsManualOAuthSetup(connector)) { setSettingUpOAuth(connector); return; }
     const name = freeName(connector.id, names);
     if (note) { setEditing({ name: null, copy: { name, server: { enabled: true, url: connector.url } }, note }); return; }
     if (adding.current) return;
@@ -200,7 +211,7 @@ export function AppsPane() {
   };
 
   const moreItems: MenuItem[] = [
-    ...(!remote ? [{ label: t("apps.importFromAgents"), icon: <Download size={14} />, onSelect: () => setImportingAgents(true) }] : []),
+    ...(!remote ? [{ label: t("apps.importFromAgents"), icon: <Download size={14} />, onSelect: () => { returnMoreFocus.current = true; setImportingAgents(true); } }] : []),
     ...(!remote && machines.some((machine) => !machine.local && machine.route !== "none") ? [{ label: t("apps.copyFromMachine"), icon: <Copy size={14} />, onSelect: () => setCopying(true) }] : []),
     ...(!remote && directPeers.length > 0 && names.length > 0 ? [{ label: syncing ? "Syncing…" : t("apps.syncToMachines", { count: directPeers.length }), icon: <RefreshCw size={14} />, disabled: syncing, onSelect: () => void syncFleet() }] : []),
   ];
@@ -213,6 +224,7 @@ export function AppsPane() {
         {id === "connected" ? t("apps.tabConnected", { count: rows.length }) : t("apps.tabBrowse")}
       </button>)}
     </div>
+    <HelpTip topic="apps" className="ms-1" />
     {hostedOn && hosted.error && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-2xl bg-card px-3.5 py-3 text-[13px] text-danger"><span className="min-w-0 flex-1">{hosted.error}</span><Pill variant="soft" onClick={hosted.retry}>Retry</Pill></div>}
     {tab === "connected" ? <>
       {!remote && list.supported && connection === "open" && <McpGatewayBanner className="mb-3" onEnabled={() => void reload()} />}
@@ -236,7 +248,7 @@ export function AppsPane() {
       {piBots.length > 0 && <p className="mt-3 mb-3 px-1 text-[13px] leading-5 text-fg">{PI_PANE_NOTE}</p>}
       {list.supported ? <div className="flex flex-wrap items-center gap-2">
         <Pill onClick={() => setEditing({ name: null })}><Plus size={14} /> {t("apps.addCustom")}</Pill>
-        {moreItems.length > 0 && <MoreMenu label={t("apps.more")} items={moreItems} />}
+        {moreItems.length > 0 && <MoreMenu label={t("apps.more")} items={moreItems} triggerRef={moreTrigger} />}
       </div> : <Unsupported />}
       <p className="mt-4 px-1 text-[12.5px] leading-5 text-muted">{remote ? `Bots on ${remote.label} get changes when their next session starts.` : piBots.length ? PI_PANE_HINT : t("apps.nextSession")}</p>
     </> : <Browse apps={merged} busy={busy} onConnect={(item) => void connect(item)} hostedSwitch={hostedHere} />}
@@ -250,9 +262,35 @@ export function AppsPane() {
         try { await mcpApi.save(freeName(reviewing.id, names), input, environmentId); notifyMcpChange(); await reload(); toast(`Added ${reviewing.name}`); setReviewing(null); }
         finally { setBusy(null); }
       }} />}
+    {settingUpOAuth && <ManualOAuthSetupModal connector={settingUpOAuth} busy={busy === settingUpOAuth.id} onClose={() => { if (busy !== settingUpOAuth.id) setSettingUpOAuth(null); }}
+      onConfirm={async (input) => {
+        const name = freeName(settingUpOAuth.id, names);
+        setBusy(settingUpOAuth.id);
+        try {
+          await mcpApi.save(name, input, environmentId);
+          notifyMcpChange();
+          const fresh = await mcpApi.list(environmentId).catch(() => null);
+          await reload();
+          setSettingUpOAuth(null);
+          if (fresh && gatewaySignIn(fresh, name) === "signed-out") setSigningIn(name);
+          else toast(`Added ${settingUpOAuth.name}. Your Bots ask you to sign in the first time they use it.`);
+        }
+        finally { setBusy(null); }
+      }} />}
     {sheet && <ExecutorAppSheet app={sheet.app} logo={sheet.logo} description={sheet.description} twin={twinLink(sheet)} onChange={(app) => { hosted.publish(app); setSheet((current) => current && current.app.id === app.id ? { ...current, app } : current); }} onClose={() => setSheet(null)} />}
     {signingIn && <GatewaySignInDialog key={`${environmentId ?? ""}:${signingIn}`} server={signingIn} icon={icons[signingIn]} environmentId={environmentId} onClose={() => setSigningIn(null)} />}
-    {importingAgents && <ImportWorkspaceDialog initialTab="mcp" onClose={() => { setImportingAgents(false); void reload(); }} />}
+    {importingAgents && (
+      <ImportWorkspaceDialog
+        initialTab="mcp"
+        onClose={() => { setImportingAgents(false); void reload(); void refreshBots().catch(() => {}); }}
+        onOpenBot={async (slug) => {
+          const opened = await openImportedBot(slug, refreshBots);
+          if (opened) { returnMoreFocus.current = false; setImportingAgents(false); }
+          return opened;
+        }}
+        onOpenSettings={(pane) => { returnMoreFocus.current = false; setImportingAgents(false); void reload(); void refreshBots().catch(() => {}); openSettingsPane(pane); }}
+      />
+    )}
     {copying && <Modal onClose={() => setCopying(false)} title={t("apps.copyFromMachine")} className="w-[min(520px,94vw)]">
       <div className="dialog-body p-4 sm:p-5"><CopyFromMachine taken={names} onCopy={(copy) => { setCopying(false); setEditing({ name: null, copy }); }} /></div>
     </Modal>}
@@ -337,8 +375,9 @@ function HostedAppsSwitch() {
 }
 
 /** The footer's quiet extras, in one menu. */
-function MoreMenu({ label, items }: { label: string; items: MenuItem[] }) {
-  const button = useRef<HTMLButtonElement>(null);
+function MoreMenu({ label, items, triggerRef }: { label: string; items: MenuItem[]; triggerRef?: RefObject<HTMLButtonElement | null> }) {
+  const localRef = useRef<HTMLButtonElement>(null);
+  const button = triggerRef ?? localRef;
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
   const open = () => { const rect = button.current?.getBoundingClientRect(); if (rect) setPoint({ x: rect.left, y: rect.bottom + 6 }); };
   return <>

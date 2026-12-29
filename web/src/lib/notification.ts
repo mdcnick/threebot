@@ -13,10 +13,11 @@ export type NotificationPayload = {
   icon?: unknown;
   badge?: unknown;
   timestamp?: unknown;
+  renotify?: unknown;
 };
 
-/** The DOM lib in this toolchain predates `timestamp`; the browsers support it. */
-export type NotificationViewOptions = NotificationOptions & { timestamp?: number };
+/** The DOM lib in this toolchain predates `timestamp` and `renotify`; the browsers support them. */
+export type NotificationViewOptions = NotificationOptions & { timestamp?: number; renotify?: boolean };
 
 export type NotificationContent = { title: string; options: NotificationViewOptions };
 
@@ -31,6 +32,7 @@ export function notificationContent(payload: NotificationPayload): NotificationC
   };
   if (typeof payload.badge === "string" && payload.badge) options.badge = payload.badge;
   if (typeof payload.timestamp === "number" && Number.isFinite(payload.timestamp)) options.timestamp = payload.timestamp;
+  if (payload.renotify === true) options.renotify = true;
   return { title: typeof payload.title === "string" && payload.title ? payload.title : "Threebot", options };
 }
 

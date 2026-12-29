@@ -17,14 +17,16 @@ const { useApp, t3, api, boot, resetBootForTest, writeBoot, resetCacheForTest } 
 let sessionCalls = 0;
 let sessionAnswer: () => Promise<{ authenticated: boolean; passwordRequired?: boolean; accessLogin?: boolean }> = async () => ({ authenticated: true });
 let liveSettings = { userName: 'From the gateway', timezone: 'UTC', autoReview: true, theme: 'dark', sections: [], rules: { alwaysAsk: [], allowWithoutAsking: [] } };
-t3.onState = () => () => {};
+let stateListener: (state: string) => void = () => {};
+t3.onState = (fn: (state: string) => void) => { stateListener = fn; return () => {}; };
 t3.onReconnect = () => () => {};
 t3.connect = () => {};
 t3.stream = () => ({ cancel() {}, done: new Promise(() => {}), live: () => false });
 t3.call = async () => ({ providers: [] });
 api.session = () => { sessionCalls++; return sessionAnswer(); };
 api.config = async () => ({ botsRoot: '/bots' });
-api.settings = async () => liveSettings;
+// Like any network read, the settings take a moment: the copy paints first.
+api.settings = async () => { await new Promise((resolve) => setImmediate(resolve)); return liveSettings; };
 api.bots = async () => [bot];
 api.botIdentities = async () => [];
 const fetched: string[] = [];
@@ -275,4 +277,52 @@ test('without sessionStorage the share stays in the URL, so a sign-in reload sti
   await boot();
   await settle(); await settle();
   assert.equal(new URL(String(globalThis.location)).searchParams.get('share'), id);
+});
+
+test("the gateway's settings are confirmed as soon as they arrive, even if the roster read fails", async () => {
+  resetBootForTest();
+  resetCacheForTest();
+  globalThis.location = new URL('http://boot-copy.test/') as unknown as Location;
+  setOnline(true);
+  sessionAnswer = async () => ({ authenticated: true });
+  const bots = api.bots;
+  api.bots = async () => { throw new Error('HTTP 503'); };
+  try {
+    await keepCopy();
+    await boot();
+    assert.equal(useApp.getState().settingsConfirmed, false, 'the copy alone is not confirmed');
+    await settle();
+    await settle();
+    assert.equal(useApp.getState().settingsConfirmed, true, 'a 503 from /api/bots does not throw the settings away');
+    assert.equal(useApp.getState().settings?.userName, 'From the gateway');
+    assert.equal(useApp.getState().bots.alpha?.name, 'Alpha', 'the roster stays the copy');
+  } finally {
+    api.bots = bots;
+  }
+});
+
+test('a socket that opens while the settings are still unconfirmed asks for them again, online or not', async () => {
+  resetBootForTest();
+  resetCacheForTest();
+  globalThis.location = new URL('http://boot-copy.test/') as unknown as Location;
+  setOnline(true);
+  sessionAnswer = async () => ({ authenticated: true });
+  const settings = api.settings;
+  api.settings = async () => { throw new Error('HTTP 503'); };
+  try {
+    await keepCopy();
+    await boot();
+    await settle();
+    await settle();
+    assert.equal(useApp.getState().settingsConfirmed, false);
+    assert.equal(useApp.getState().offline, false, 'the app never claimed to be offline');
+    api.settings = settings;
+    stateListener('open');
+    await settle();
+    await settle();
+    assert.equal(useApp.getState().settingsConfirmed, true);
+    assert.equal(useApp.getState().settings?.userName, 'From the gateway');
+  } finally {
+    api.settings = settings;
+  }
 });

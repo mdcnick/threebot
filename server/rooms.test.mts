@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { createDatabase } from "./db.mts";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -105,6 +106,31 @@ test("the turn index keeps the newest 200", async () => {
   await done();
 });
 
+test("pruning skips running and queued turns and rejects overflow before accepting a message", async (t) => {
+  const { file, done } = await dir();
+  t.after(done);
+  const room = await createRooms({ file }).create({ name: "Busy", members: validateMembers(["alpha", "beta"], bots) });
+  const pending = (id: string): RoomTurn => ({ ...turn(id), status: "queued" });
+  room.turns = [
+    { ...turn("active"), status: "running" },
+    ...Array.from({ length: MAX_TURNS - 2 }, (_, i) => pending(String(i))),
+    turn("finished"),
+  ];
+  await writeFile(file, JSON.stringify({ version: 1, rooms: [room] }));
+  const rooms = createRooms({ file });
+  const pendingLast = pending("last");
+  const full = await rooms.appendTurn(room.id, pendingLast);
+  assert.deepEqual(full.turns, [...room.turns.slice(0, -1), pendingLast]);
+  await assert.rejects(rooms.appendTurn(room.id, pending("extra")),
+    (error: unknown) => error instanceof RoomsError && error.status === 409);
+  assert.deepEqual(await rooms.get(room.id), full);
+  assert.deepEqual(await createRooms({ file }).get(room.id), full);
+
+  await rooms.patchTurn(room.id, "active", { status: "done" });
+  const retried = await rooms.appendTurn(room.id, pending("extra"));
+  assert.deepEqual(retried.turns.map((item) => item.id), [...full.turns.slice(1).map((item) => item.id), "extra"]);
+});
+
 test("a running turn is interrupted on startup", async () => {
   const { file, done } = await dir();
   const rooms = createRooms({ file });
@@ -198,4 +224,28 @@ test("a turn keeps the files it was sent with", async () => {
   const raw = JSON.parse(await readFile(file, "utf8"));
   assert.equal(raw.rooms[0].turns[0].attachments[0].name, "informe.pdf", "only metadata reaches rooms.json");
   await done();
+});
+
+test("failed room writes leave the cache and the next commit unchanged", async (t) => {
+  const { file, done } = await dir();
+  const db = createDatabase(path.join(path.dirname(file), "rooms.db"));
+  t.after(async () => { db.close(); await done(); });
+  const rooms = createRooms({ file, db });
+  const members = validateMembers(["alpha", "beta"], bots);
+  const a = await rooms.create({ name: "A", members });
+  const b = await rooms.create({ name: "B", members });
+  const before = await rooms.appendTurn(a.id, turn("first"));
+
+  db.raw.exec("PRAGMA query_only = ON");
+  await assert.rejects(rooms.clearTurns(a.id), /readonly/i);
+  assert.deepEqual(await rooms.get(a.id), before);
+  await assert.rejects(rooms.remove(a.id), /readonly/i);
+  assert.deepEqual(await rooms.get(a.id), before);
+  await assert.rejects(rooms.create({ name: "C", members }), /readonly/i);
+  db.raw.exec("PRAGMA query_only = OFF");
+
+  await rooms.update(b.id, { name: "Edited" });
+  const reopened = createRooms({ file, db });
+  assert.deepEqual(await reopened.get(a.id), before);
+  assert.equal((await reopened.list()).length, 2);
 });

@@ -14,6 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { startFakeT3 } from '../scripts/fixture-t3.mts';
 import type { Bot } from './main-bot.mts';
 import { tokenForBot } from './bot-token.mts';
+import { ownerBudgetBytes } from './bot-template.mts';
 
 async function seedBots(root: string, withProjects = false) {
   const botsRoot = path.join(root, 'bots');
@@ -42,7 +43,7 @@ async function gateway(root: string, t3Url = 'http://127.0.0.1:1', allowGlobalCo
       stderr = '';
       const child = processHandle = spawn(process.execPath, [fileURLToPath(new URL('./gateway.mts', import.meta.url))], {
         env: {
-          PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, 'codex'),
+          PATH: process.env.PATH, HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, 'codex'),
           CLAUDE_CONFIG_DIR: path.join(root, 'claude'), THREEBOT_ALLOW_GLOBAL_CONFIG: allowGlobalConfig ? '1' : undefined,
           HOST: '127.0.0.1', PORT: '0', BOTS_ROOT: path.join(root, 'bots'), T3_URL: t3Url,
           T3_TOKEN: 'fixture-only', BOT_MCP_TOKEN: 'fixture-only', BOT_PASSWORD: '', THREEBOT_TELEMETRY: '0',
@@ -71,8 +72,15 @@ async function gateway(root: string, t3Url = 'http://127.0.0.1:1', allowGlobalCo
       await exited;
     },
     async request(route: string, method = 'GET', body?: unknown) {
-      const response = await fetch(url + route, { method, signal: AbortSignal.timeout(5000), headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-      return { status: response.status, body: await response.json() };
+      // Generous: on a loaded Windows CI runner a settings save queued behind others, each rewriting
+      // every Bot's AGENTS.md, takes seconds. The test timeout still catches a hang.
+      const started = Date.now();
+      try {
+        const response = await fetch(url + route, { method, signal: AbortSignal.timeout(30_000), headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+        return { status: response.status, body: await response.json() };
+      } catch (error) {
+        throw new Error(`${method} ${route} failed after ${Date.now() - started} ms: ${(error as Error).message}`, { cause: error });
+      }
     },
   };
 }
@@ -100,18 +108,77 @@ test('gateway budgets AGENTS.md on save and warns without logging owner rules', 
   const content = await readFile(agents, 'utf8');
   assert.ok(Buffer.byteLength(content) <= 32_768);
   assert.match(content, /Snapshot shortened/u);
-  assert.ok(content.endsWith(`${rules}\n`));
+  // The owner's rules come first, so a harness that cuts a long file keeps them; the memory snapshot comes last.
+  assert.ok(content.startsWith(`${rules}\n\n<!-- bot:managed:start -->\n`));
+  assert.ok(content.indexOf('</memory>') > content.indexOf('## Independence and judgment'));
   assert.equal(await readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8'), memory);
   assert.equal((await app.request(route)).body.projectDocWarning, undefined);
 
+  // Under the character limit, but 33,000 bytes: it would push the safety rules past a 24 KB cut (#433).
   const oversized = `${'無'.repeat(11_000)}\nprivate-rule-marker`;
-  const saved = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: oversized, expectedRevision: fitted.body.revision });
+  const refused = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: oversized, expectedRevision: fitted.body.revision });
+  assert.equal(refused.status, 400);
+  assert.match(refused.body.message, /safety rules past the first 24 KB of AGENTS\.md/u);
+  assert.ok((await readFile(agents, 'utf8')).startsWith(`${rules}\n\n`));
+  // Long enough that the owner's text and the managed block alone pass Codex's 32 KB (the memory snapshot is
+  // trimmed first), yet short enough to keep the safety rules within the first 24 KB. Both bounds come from the
+  // block the gateway rendered, so trimming or growing the template doesn't break this.
+  const managed = content.slice(content.indexOf('<!-- bot:managed:start -->'));
+  const managedWithoutMemory = managed.replace(/^<memory>\n[\s\S]*?^<\/memory>\n?/mu, '');
+  const marker = '\nprivate-rule-marker';
+  const unit = Buffer.byteLength('無');
+  const fewest = Math.floor((32_768 - Buffer.byteLength(`\n\n${managedWithoutMemory}`) - Buffer.byteLength(marker)) / unit) + 1;
+  const most = Math.floor((ownerBudgetBytes(managed) - Buffer.byteLength(marker)) / unit);
+  assert.ok(fewest <= most, `no owner text both passes 32 KB and keeps the rules in 24 KB (${fewest} > ${most} characters)`);
+  const long = `${'無'.repeat(Math.floor((fewest + most) / 2))}${marker}`;
+  const saved = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: long, expectedRevision: fitted.body.revision });
   assert.equal(saved.status, 200);
   const warned = (await app.request(route)).body;
-  assert.equal(warned.text, `${oversized}\n`);
+  assert.equal(warned.text, long);
+  assert.equal(warned.totalFile, 'AGENTS.md');
+  assert.equal(warned.warnAt, 22_000);
+  // A 24 KB cut keeps the instructions and the rules; the tabs say what it does drop.
+  assert.ok(warned.clipped.length && !warned.clipped.includes('rules') && !warned.clipped.includes('instructions'));
+  // The Memory tab gets the same size, since memory is copied into this file.
+  assert.deepEqual((await app.request('/api/memory?slug=alpha')).body.instructionsSize, { file: 'AGENTS.md', bytes: warned.totalBytes, warnAt: 22_000, cutAt: 24_576, clipped: warned.clipped });
   assert.deepEqual(warned.projectDocWarning, { file: 'AGENTS.md', bytes: warned.totalBytes, limitBytes: 32_768 });
   assert.match(app.logs(), /\[instructions\] alpha\/AGENTS\.md: \d+ bytes; Codex may truncate/u);
   assert.doesNotMatch(app.logs(), /private-rule-marker/u);
+});
+
+test('at start, the gateway moves an existing Bot\'s standing instructions above the managed block, word for word', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'instructions-migrate-'));
+  const botsRoot = await seedBots(root);
+  const agents = path.join(botsRoot, 'alpha', 'AGENTS.md');
+  // An AGENTS.md as gateways before #430 wrote it: an old managed block, then the owner's text.
+  // Whitespace and markers that must survive as typed (#433): a Markdown line break (two trailing spaces),
+  // a marker quoted mid-line, and a fenced example of a whole block.
+  const own = '## Approval gates\n- Never pay an invoice over $500 without asking.  \n- Quote: <!-- bot:managed:end --> stays.\n\n```sh\n  keep   this spacing\n```\n```md\n<!-- bot:managed:start -->\n# You are Example\n<!-- bot:managed:end -->\n```\nÜnïcödé 🦫  ';
+  await writeFile(agents, `<!-- bot:managed:start -->\n# You are alpha\n\nOld managed text.\n<!-- bot:managed:end -->\n\n${own}\n`);
+  const app = await gateway(root);
+  t.after(async () => { await app.stop(); await rm(root, { recursive: true, force: true }); });
+  await app.start();
+  let content = '';
+  for (const deadline = Date.now() + 15_000; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 100))) {
+    // The rewrite moves the old file aside before the new one takes its place, so for a moment there is none.
+    content = await readFile(agents, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || (process.platform === 'win32' && ['EPERM', 'EBUSY'].includes(error.code ?? ''))) return '';
+      throw error;
+    });
+    if (content.startsWith(own)) break;
+  }
+  assert.ok(content.startsWith(`${own}\n\n<!-- bot:managed:start -->\n# You are alpha`), content.slice(0, 300));
+  assert.ok(content.endsWith('<!-- bot:managed:end -->\n'));
+  assert.equal(content.split('Never pay an invoice').length, 2, 'moved, not copied');
+  assert.doesNotMatch(content, /Old managed text/u);
+  const loaded = (await app.request('/api/instructions?slug=alpha')).body;
+  assert.equal(loaded.text, own);
+  assert.doesNotMatch(content, /managed marker removed/u);
+  // Only trailing spaces change: that is a change, with a new revision.
+  await writeFile(agents, content.replace('asking.  \n', 'asking.\n'));
+  const edited = (await app.request('/api/instructions?slug=alpha')).body;
+  assert.equal(edited.text, own.replace('asking.  \n', 'asking.\n'));
+  assert.notEqual(edited.revision, loaded.revision);
 });
 
 test('gateway main-Bot endpoints persist replacement and reject unsafe hides/deletes', async (t) => {
@@ -147,7 +214,8 @@ test('gateway main-Bot endpoints persist replacement and reject unsafe hides/del
     assert.equal((await request('/api/bots/alpha', 'GET')).body.creator, true);
     assert.equal((await request('/api/bots/alpha', 'PUT', { creator: false })).body.creator, false);
 
-    // Instructions: the owner's part is editable; the managed block is left alone.
+    // Instructions: the owner's part is editable; the managed block is left alone. This file is laid
+    // out the old way, with the owner's text after the block: the save puts the new text above it.
     const agents = path.join(botsRoot, 'alpha', 'AGENTS.md');
     await writeFile(agents, '<!-- bot:managed:start -->\n# You are Alpha\n\nManaged text.\n<!-- bot:managed:end -->\n\n## Mine\n- Review code.\n');
     const instructionsResponse = await request('/api/instructions?slug=alpha');
@@ -157,7 +225,9 @@ test('gateway main-Bot endpoints persist replacement and reject unsafe hides/del
     assert.equal(savedInstructions.status, 200);
     const rewritten = await readFile(agents, 'utf8');
     assert.match(rewritten, /<!-- bot:managed:start -->[\s\S]*Managed text\.[\s\S]*<!-- bot:managed:end -->/u);
-    assert.match(rewritten, /## Mine\n- Be direct\.\n$/u);
+    assert.match(rewritten, /^## Mine\n- Be direct\.\n\n<!-- bot:managed:start -->/u);
+    assert.ok(rewritten.endsWith('<!-- bot:managed:end -->\n'));
+    assert.doesNotMatch(rewritten, /Review code/u);
     assert.equal((await request('/api/instructions', 'PUT', { slug: 'alpha', text: 'stale', expectedRevision: instructionsResponse.body.revision })).status, 409);
 
     // A new Bot can be born with its owner's instructions.
@@ -172,6 +242,23 @@ test('gateway main-Bot endpoints persist replacement and reject unsafe hides/del
     const tooLong = await request('/api/bots', 'POST', { name: 'Delta', instructions: 'x'.repeat(12_001) });
     assert.equal(tooLong.status, 400);
     assert.equal((await request('/api/bots')).body.bots.some((bot: Bot) => bot.slug === 'delta'), false);
+    // Instructions under 12k chars but past the 24 KB safety-rules budget fail during seed and roll back cleanly (#433).
+    const overBudget = await request('/api/bots', 'POST', {
+      name: 'Epsilon',
+      primary: true,
+      executorApproval: 'ask',
+      instructions: '無'.repeat(9_000),
+    });
+    assert.equal(overBudget.status, 400);
+    assert.match(overBudget.body.error ?? overBudget.body.message ?? '', /safety rules past the first 24 KB/u);
+    assert.equal(existsSync(path.join(botsRoot, 'epsilon')), false, 'no half-created Bot folder left on disk');
+    assert.equal((await request('/api/bots')).body.bots.some((bot: Bot) => bot.slug === 'epsilon'), false, 'no Bot left in registry');
+    assert.deepEqual(main((await request('/api/bots')).body.bots), ['beta'], 'existing main Bot is preserved after rollback');
+    // The slug is completely free to reuse cleanly afterward.
+    const recreated = await request('/api/bots', 'POST', { name: 'Epsilon', instructions: 'Keep it brief.' });
+    assert.equal(recreated.status, 200, JSON.stringify(recreated.body));
+    assert.equal(recreated.body.slug, 'epsilon');
+    assert.equal((await request('/api/bots/epsilon', 'DELETE')).status, 200);
     assert.equal((await request('/api/bots/missing', 'PUT', { primary: true })).status, 404);
     // A colour is a palette name or a hex colour, stored as "#rrggbb"; anything else is refused.
     assert.equal((await request('/api/bots/alpha', 'PUT', { color: '#3FA7D6' })).body.color, '#3fa7d6');
@@ -539,7 +626,8 @@ test('Bot ZIP export, preview and import preserve portable files without overwri
   const preview = await response.json() as any;
   assert.equal(preview.name, 'alpha 2');
   assert.match(preview.avatarImage, /^data:image\/png;base64,/);
-  assert.equal(preview.instructions, 'Personal prefix\n\n\nBe helpful\n');
+  // Text a person adds above the block is part of the owner's instructions, which now sit there too.
+  assert.equal(preview.instructions, 'Personal prefix\nBe helpful');
   assert.deepEqual(preview.skills, ['.agents/skills/demo']);
   assert.equal((await app.request('/api/bots')).body.bots.length, before);
   const result = await post('/api/bots/import?name=alpha', bytes);

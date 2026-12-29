@@ -37,7 +37,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $bundle "app"), (Join-Path 
 
 # The portable archive and installer use the same staged app as the tarball.
 $appDir = Join-Path $bundle "app"
-& $NodeExe (Join-Path $repo "scripts\release-files.mts") stage $appDir
+& $NodeExe (Join-Path $repo "scripts\release-files.mts") stage $appDir $version
 if ($LASTEXITCODE -ne 0) { throw "Staging the app sources failed ($LASTEXITCODE); node.exe must be 22.18 or later" }
 
 Copy-Item -LiteralPath (Join-Path $repo "assets") -Destination (Join-Path $appDir "assets") -Recurse

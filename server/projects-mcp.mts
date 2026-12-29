@@ -16,12 +16,12 @@ export type BotFor = (threadId: unknown) => Promise<{ name?: string; slug?: stri
 /** A tool call's arguments: the Bot's MCP JSON. Each tool checks what it uses. */
 type ToolArgs = Record<string, unknown>;
 
-const threadIdProp = { type: "string", description: "Your main conversation's T3 thread id (in AGENTS.md, or mainThreadId in .bot/bot.json). Changes are shown as made by you." };
+const threadIdProp = { type: "string", description: "Your main T3 thread id (in your instructions). Changes are shown as made by you." };
 const statusHelp = Object.entries(STATUSES).filter(([, list]) => list.length).map(([kind, list]) => `${kind}: ${list.join("|")}`).join("; ");
 
 const linkSchema = {
   type: "object",
-  description: `A link. type is one of ${LINK_TYPES.join(", ")}. thread: {threadId, environmentId?} for a T3 thread (environmentId for another machine). bot: {slug}. item: {id} for another board item. url: {url}. t3project: {projectId, environmentId?}. Any link can have a label.`,
+  description: `A link. type is one of ${LINK_TYPES.join(", ")}. thread: {threadId, environmentId?} (environmentId for another machine). bot: {slug}. item: {id} of a board item. url: {url}. t3project: {projectId, environmentId?}. Any link can have a label.`,
   properties: {
     type: { type: "string", enum: LINK_TYPES },
     threadId: { type: "string" },
@@ -34,13 +34,15 @@ const linkSchema = {
   },
   required: ["type"],
 };
+/** The same link, where addLinks beside it already explains the fields. */
+const sameLinkSchema = { ...linkSchema, description: "A link, as in addLinks." };
 
 const itemSchema = {
   type: "object",
   properties: {
-    id: { type: "string", description: "Leave out to create an item. Give an existing id to change only the properties you pass." },
-    ref: { type: "string", description: "A short name for a new item, so other items in this same call can say parentId or machineId \"ref:<name>\"." },
-    kind: { type: "string", enum: KINDS, description: "project, task (a to-do), machine, service (something running somewhere), repo, note or link." },
+    id: { type: "string", description: "An existing item's id. Leave out to create one." },
+    ref: { type: "string", description: "A short name for a new item, so others in this call can say parentId or machineId \"ref:<name>\"." },
+    kind: { type: "string", enum: KINDS, description: "task: a to-do. service: something running somewhere." },
     title: { type: "string", description: "Short and specific, e.g. \"Ship Threebot projects page\"." },
     status: { type: "string", description: `Depends on kind. ${statusHelp}. Note and link have none.` },
     area: { type: "string", description: "Which part of life it belongs to, e.g. work or personal. Reuse the areas already on the board." },
@@ -53,8 +55,8 @@ const itemSchema = {
       properties: Object.fromEntries(FIELD_NAMES.map((name) => [name, {}])),
     },
     addLinks: { type: "array", items: linkSchema, description: "Links to add: threads working on it, Bots that own it, related items, web pages." },
-    removeLinks: { type: "array", items: linkSchema, description: "Links to take off (match on type and target)." },
-    links: { type: "array", items: linkSchema, description: "Replace all links. Prefer addLinks/removeLinks." },
+    removeLinks: { type: "array", items: sameLinkSchema, description: "Links to take off (match on type and target)." },
+    links: { type: "array", items: sameLinkSchema, description: "Replace all links. Prefer addLinks/removeLinks." },
     pinned: { type: "boolean", description: "Pinned items sit at the top of the page." },
     order: { type: ["number", "null"], description: "Sort position among siblings; lower comes first." },
     archived: { type: "boolean", description: "true hides it from the page without deleting it; false brings it back." },
@@ -66,7 +68,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
     name: "projects_overview",
     title: "Read the Projects board",
     description:
-      "The user's Projects page at a glance: every project with its open to-do count, open to-dos (highest priority and soonest first), machines with what runs on each, and the latest changes. Start here when the user asks what's on their plate, what's running where, or before adding things, so you don't duplicate.",
+      "The user's Projects page at a glance: projects with open to-do counts, open to-dos (highest priority and soonest first), machines with what runs on each, and the latest changes. Start here when asked what's on their plate or running where, and before adding things, so you don't duplicate.",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true },
   },
@@ -102,7 +104,7 @@ export const PROJECT_TOOLS: ProjectTool[] = [
     name: "projects_save",
     title: "Add or change board items",
     description:
-      "Create items or change existing ones on the Projects board, up to 100 at once. The user sees each change on their screen immediately. Leave id out to create; pass id to change only what you give. To create a project with its to-dos in one call, give the project ref \"x\" and the to-dos parentId \"ref:x\". Mark a to-do done with status \"done\" when the work is finished. Returns the saved items with their links.",
+      "Create or change items on the Projects board, up to 100 at once; the user sees it immediately. Leave id out to create; pass id to change only what you give. To create a project with its to-dos in one call, give the project ref \"x\" and the to-dos parentId \"ref:x\". Mark a to-do done with status \"done\" when the work is finished. Returns the saved items with their links.",
     inputSchema: {
       type: "object",
       properties: { items: { type: "array", items: itemSchema, minItems: 1, maxItems: 100 }, threadId: threadIdProp },
@@ -121,8 +123,6 @@ export const PROJECT_TOOLS: ProjectTool[] = [
     annotations: { destructiveHint: true },
   },
 ];
-
-export const PROJECT_TOOL_NAMES = new Set(PROJECT_TOOLS.map((tool) => tool.name));
 
 const toolJson = (value: unknown): ToolResult => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
 const toolError = (text: string): ToolResult => ({ content: [{ type: "text", text }], isError: true });

@@ -1,5 +1,6 @@
 import config from "../../../shared/avatar-config.json";
-import type { Bot, ThreadShell, TurnItem } from "./types";
+import type { MessageKey } from "../../../shared/i18n/types.mts";
+import type { Bot, Subagent, ThreadShell, TurnItem } from "./types";
 
 export type ThreadTarget =
   | { kind: "local"; threadId: string }
@@ -27,10 +28,17 @@ export function runOrdinal(runId: unknown, runs: Record<string, { ordinal?: numb
  * The oldest run a partially loaded thread holds rows for, or null when the whole history is loaded.
  * Records from older runs (subagents, plans) belong to rows not loaded yet and must not show at the end.
  */
-export function loadedRunFloor(items: readonly TurnItem[], runs: Record<string, { ordinal?: number }>, partial: boolean): number | null {
+export function loadedRunFloor(
+  items: readonly TurnItem[],
+  runs: Record<string, { ordinal?: number }>,
+  partial: boolean,
+  excludeIds?: readonly string[] | ReadonlySet<string>,
+): number | null {
   if (!partial) return null;
+  const excluded = excludeIds ? (excludeIds instanceof Set ? excludeIds : new Set(excludeIds)) : null;
   let floor: number | null = null;
   for (const item of items) {
+    if (excluded?.has(item.id)) continue;
     const ordinal = runOrdinal(item.runId, runs);
     if (ordinal !== null && (floor === null || ordinal < floor)) floor = ordinal;
   }
@@ -43,19 +51,33 @@ const taskItems = new WeakMap<object, TurnItem>();
  * Records without a row are placed where they started, after the last row that started before them, not at the end.
  * runFloor: in a partly loaded thread, records from older runs, or that started before the oldest loaded row, are left out.
  */
-export function supplementSubagents(items: TurnItem[], agents: unknown[], threadId: string, runFloor: number | null = null): TurnItem[] {
+export function supplementSubagents(
+  items: TurnItem[],
+  agents: unknown[],
+  threadId: string,
+  runFloor: number | null = null,
+  excludeIds?: readonly string[] | ReadonlySet<string>,
+): TurnItem[] {
+  if (!agents.length) return items;
+  const excluded = excludeIds ? (excludeIds instanceof Set ? excludeIds : new Set(excludeIds)) : null;
   const represented = new Set(items.filter(item => item.type === "subagent").map(item => item.subagentId));
-  const timeline = items.flatMap(item => {
-    const at = Date.parse(item.startedAt ?? "");
-    return Number.isFinite(at) ? [[at, item.ordinal] as const] : [];
-  }).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const last = Math.max(0, ...items.map(item => item.ordinal));
+  // Usually every record has its row. The rows' times are only read and sorted for one that doesn't.
+  let placed: { timeline: (readonly [number, number])[]; last: number } | undefined;
+  const placement = () => placed ??= {
+    timeline: items.flatMap(item => {
+      if (excluded?.has(item.id)) return [];
+      const at = Date.parse(item.startedAt ?? "");
+      return Number.isFinite(at) ? [[at, item.ordinal] as const] : [];
+    }).sort((a, b) => a[0] - b[0] || a[1] - b[1]),
+    last: items.reduce((last, item) => Math.max(last, item.ordinal), 0),
+  };
   const additions: TurnItem[] = [];
   for (const value of agents) {
     const agent = record(value);
     if (!agent || typeof agent.id !== "string" || typeof agent.status !== "string" || represented.has(agent.id) || !value || typeof value !== "object") continue;
     if (runFloor !== null && (runOrdinal(agent.runId) ?? Infinity) < runFloor) continue;
     const at = Date.parse(typeof agent.startedAt === "string" ? agent.startedAt : "");
+    const { timeline, last } = placement();
     let ordinal = last + additions.length + 1;
     if (Number.isFinite(at) && timeline.length) {
       let before: number | null = null;
@@ -65,7 +87,7 @@ export function supplementSubagents(items: TurnItem[], agents: unknown[], thread
     }
     let item = taskItems.get(value);
     if (!item || item.ordinal !== ordinal) {
-      item = { ...agent, id: `subagent-record:${agent.id}`, subagentId: agent.id, threadId, runId: typeof agent.runId === "string" ? agent.runId : null, ordinal, status: agent.status, title: typeof agent.title === "string" ? agent.title : null, type: "subagent", startedAt: typeof agent.startedAt === "string" ? agent.startedAt : null, completedAt: typeof agent.completedAt === "string" ? agent.completedAt : null, updatedAt: typeof agent.updatedAt === "string" ? agent.updatedAt : "", parentItemId: null };
+      item = { ...agent, id: `subagent-record:${agent.id}`, subagentId: agent.id, threadId, runId: typeof agent.runId === "string" ? agent.runId : null, ordinal, status: agent.status, parked: agent.parked === true ? true : undefined, title: typeof agent.title === "string" ? agent.title : null, type: "subagent", startedAt: typeof agent.startedAt === "string" ? agent.startedAt : null, completedAt: typeof agent.completedAt === "string" ? agent.completedAt : null, updatedAt: typeof agent.updatedAt === "string" ? agent.updatedAt : "", parentItemId: null };
       taskItems.set(value, item);
     }
     additions.push(item);
@@ -90,18 +112,110 @@ export function threadLink(target: ThreadTarget) {
   return target.kind === "remote" ? `/api/thread-link?environmentId=${encodeURIComponent(target.environmentId)}&threadId=${encodeURIComponent(target.threadId)}` : `?thread=${encodeURIComponent(target.threadId)}`;
 }
 
-export function subagentStatus(status: string) {
+/** Display status for a subagent: parked `idle` subagents read as `"waiting"` without becoming live or cancellable. */
+export function subagentDisplayStatus(status: string, parked?: boolean): string {
+  return status === "idle" && parked === true ? "waiting" : status;
+}
+
+/** Display-label key for a status. */
+export function subagentStatusKey(status: string): MessageKey {
   switch (status) {
-    case "pending": case "preparing": case "queued": case "starting": case "running": return "Working";
-    case "waiting": return "Waiting";
-    case "completed": return "Done";
-    case "failed": return "Failed";
-    case "cancelled": return "Cancelled";
-    case "interrupted": return "Stopped";
-    case "rolled_back": return "Rolled back";
-    case "idle": return "Idle";
-    default: return "Unknown";
+    case "pending": case "preparing": case "queued": case "starting": case "running": return "common.working";
+    case "waiting": return "common.waiting";
+    case "completed": return "common.done";
+    case "failed": return "common.failed";
+    case "cancelled": return "common.cancelled";
+    case "interrupted": return "common.stopped";
+    case "rolled_back": return "threadFamily.statusRolledBack";
+    case "idle": return "common.idle";
+    default: return "threadFamily.statusUnknown";
   }
+}
+
+/** How many finished subagents Lineage shows before the disclosure. */
+export const HISTORY_LIMIT = 3;
+
+const HISTORY_STATUSES = new Set(["completed", "interrupted", "cancelled", "rolled_back"]);
+
+/**
+ * Terminal history is only these four states. Everything else — active work, waiting,
+ * failed, idle (parked or not) and any future status — stays in the always-visible group.
+ */
+export function isHistoryStatus(status: string): boolean {
+  return HISTORY_STATUSES.has(status);
+}
+
+/** The record a row shows: a live update at least as new as the item replaces it, parked included. */
+export function effectiveSubagentRecord(item: TurnItem, update?: Subagent | null): TurnItem {
+  return update && update.updatedAt >= item.updatedAt ? { ...item, ...update, parked: update.parked === true } : item;
+}
+
+/** The status a row shows for an effective record against its child's shell (already card-overlaid). */
+export function effectiveSubagentStatus(agent: Pick<TurnItem, "status" | "updatedAt"> | undefined, thread?: ThreadShell): string {
+  return agentStatus({ thread, fallback: agent?.status, updatedAt: agent?.updatedAt });
+}
+
+/** Stable React/sort identity for a task, scoped to its parent so a real row and its supplemented record share one key. */
+export function subagentTaskKey(parentThreadId: string, item: { subagentId?: unknown; id: string }): string {
+  const id = typeof item.subagentId === "string" && item.subagentId ? item.subagentId : item.id;
+  return `${parentThreadId}:${id}`;
+}
+
+export type SubagentOrderEntry = {
+  key: string;
+  status: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  updatedAt?: string | null;
+  ordinal?: number;
+};
+
+const validTime = (value?: string | null): number | null => {
+  if (typeof value !== "string") return null;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : null;
+};
+
+const compareKey = (a: SubagentOrderEntry, b: SubagentOrderEntry) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+
+function compareActive(a: SubagentOrderEntry, b: SubagentOrderEntry): number {
+  // Never updatedAt: a progress event must not reorder rows that have no valid start.
+  const at = validTime(a.startedAt);
+  const bt = validTime(b.startedAt);
+  if (at !== null && bt !== null && at !== bt) return at - bt;
+  if (at !== null && bt === null) return -1;
+  if (at === null && bt !== null) return 1;
+  const ao = typeof a.ordinal === "number" ? a.ordinal : Infinity;
+  const bo = typeof b.ordinal === "number" ? b.ordinal : Infinity;
+  if (ao !== bo) return ao - bo;
+  return compareKey(a, b);
+}
+
+function compareHistory(a: SubagentOrderEntry, b: SubagentOrderEntry): number {
+  const ac = validTime(a.completedAt);
+  const bc = validTime(b.completedAt);
+  if (ac !== null && bc !== null && ac !== bc) return bc - ac;
+  if (ac !== null && bc === null) return -1;
+  if (ac === null && bc !== null) return 1;
+  const au = validTime(a.updatedAt);
+  const bu = validTime(b.updatedAt);
+  if (au !== null && bu !== null && au !== bu) return bu - au;
+  if (au !== null && bu === null) return -1;
+  if (au === null && bu !== null) return 1;
+  return compareKey(a, b);
+}
+
+/**
+ * Splits entries into always-visible work (by start, so progress never reorders rows)
+ * and history (most recently finished first). Neither store array nor input is mutated.
+ */
+export function orderSubagentEntries<T extends SubagentOrderEntry>(entries: readonly T[]): { active: T[]; history: T[] } {
+  const active: T[] = [];
+  const history: T[] = [];
+  for (const entry of entries) (isHistoryStatus(entry.status) ? history : active).push(entry);
+  active.sort(compareActive);
+  history.sort(compareHistory);
+  return { active, history };
 }
 
 /** Native children can have an idle shell and no runs even after completion.
@@ -136,18 +250,20 @@ export function variantShape(parent: string, id: string) {
   return shapes[hash % shapes.length];
 }
 
-export function threadIdentity(bot: Bot, threadId: string, threads: Record<string, ThreadShell>): Pick<Bot, "name" | "shape" | "color" | "avatarImage" | "avatarPetdex" | "material"> {
+/** A conversation with the Bot itself, main or topic (topicsOf's keys), keeps the Bot's own look; whatever it starts gets a variant. */
+export function threadIdentity(bot: Bot, threadId: string, threads: Record<string, ThreadShell>, topics: ReadonlySet<string> = new Set()): Pick<Bot, "name" | "shape" | "color" | "avatarImage" | "avatarPetdex" | "avatarAnimation" | "material"> {
   const ancestors: string[] = [];
   const seen = new Set<string>();
   let current: string | null = threadId;
-  while (current && current !== bot.mainThreadId && !seen.has(current)) {
+  const own = (id: string) => id === bot.mainThreadId || topics.has(id);
+  while (current && !own(current) && !seen.has(current)) {
     seen.add(current);
     ancestors.unshift(current);
     current = threads[current]?.lineage.parentThreadId ?? null;
   }
   let shape = bot.shape;
   for (const id of ancestors) shape = variantShape(shape, id);
-  return { name: threadId === bot.mainThreadId ? bot.name : threads[threadId]?.title || "Subagent", shape, color: bot.color, material: bot.material, ...(threadId === bot.mainThreadId && bot.avatarImage ? { avatarImage: bot.avatarImage } : {}), ...(threadId === bot.mainThreadId && bot.avatarPetdex ? { avatarPetdex: bot.avatarPetdex } : {}) };
+  return { name: threadId === bot.mainThreadId ? bot.name : threads[threadId]?.title || "Subagent", shape, color: bot.color, material: bot.material, ...(own(threadId) && bot.avatarImage ? { avatarImage: bot.avatarImage } : {}), ...(own(threadId) && bot.avatarPetdex ? { avatarPetdex: bot.avatarPetdex } : {}), ...(own(threadId) && bot.avatarAnimation ? { avatarAnimation: bot.avatarAnimation } : {}) };
 }
 
 export function localAncestors(threadId: string, threads: Record<string, ThreadShell>) {

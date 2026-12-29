@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bot as BotIcon, Box, Check, ChevronRight, Circle, Copy, ExternalLink, FolderGit2, FolderKanban,
+  Archive, ArchiveRestore, ArrowLeft, Bot as BotIcon, Box, Check, ChevronDown, ChevronRight, Circle, Copy, ExternalLink, FolderGit2, FolderKanban,
   Link2, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Search, Server, Sparkles, Trash2, X,
 } from "lucide-react";
 import { Avatar } from "./Avatar";
@@ -13,7 +13,7 @@ import { appendPrompt } from "../lib/chatDrafts";
 import { parseThreadLink } from "../lib/botMessages";
 import {
   KIND_KEYS, PRIORITIES, STATUSES, activityText, actorName, dueLabel, areasOf, askAboutText, childrenOf, deleteItems, followBoard,
-  inArea, isOpenTask, itemUrl, matchesSearch, saveItems, setupRequestText, sortItems, sortTasks, timeAgo, useBoard,
+  inArea, isOpenTask, itemUrl, matchesSearch, saveItems, setupRequestText, sortItems, sortTasks, taskOwner, timeAgo, useBoard,
   type BoardItem, type BoardLink, type ItemInput, type Kind,
 } from "../lib/projects";
 import type { Bot, RunStatus, ThreadShell } from "../lib/types";
@@ -185,7 +185,11 @@ function Overview({ items, itemsById, area, query, narrow }: { items: BoardItem[
   const matches = (item: BoardItem) => matchesSearch(item, query, searchTermsFor(item, t));
   const shown = items.filter((item) => !item.archived && inArea(item, area, itemsById) && matches(item));
   const searching = query.trim().length > 0;
-  const tasks = sortTasks(shown.filter(isOpenTask));
+  const bots = useApp((s) => s.bots);
+  // null shows all owners. The empty string selects unassigned tasks.
+  const [owner, setOwner] = useState<string | null>(null);
+  const matchesOwner = (task: BoardItem) => owner === null || taskOwner(task, bots) === owner;
+  const tasks = sortTasks(shown.filter(isOpenTask).filter(matchesOwner));
   const projects = sortItems(shown.filter((item) => item.kind === "project"));
   // Machines are shared by every area; a search still narrows them.
   const machines = sortItems(items.filter((item) => item.kind === "machine" && !item.archived && (!searching || matches(item) || items.some((child) => child.machineId === item.id && !child.archived && matches(child)))));
@@ -193,15 +197,33 @@ function Overview({ items, itemsById, area, query, narrow }: { items: BoardItem[
   const notes = sortItems(shown.filter((item) => ["note", "link"].includes(item.kind) && !item.parentId));
   const pinned = sortItems(shown.filter((item) => item.pinned && item.kind !== "task"));
   const archivedCount = items.filter((item) => item.archived).length;
-  const doneRecently = items.filter((item) => item.kind === "task" && item.status === "done" && !item.archived && inArea(item, area, itemsById) && item.doneAt && Date.now() - Date.parse(item.doneAt) < 7 * 86_400_000);
-  const nothing = searching && !tasks.length && !projects.length && !machines.length && !loose.length && !notes.length;
+  const weekAgo = Date.now() - 7 * 86_400_000;
+  const recent = (item: BoardItem) => item.kind === "task" && item.status === "done" && !!item.doneAt && Date.parse(item.doneAt) > weekAgo;
+  const doneRecently = shown.filter(recent).filter(matchesOwner);
+  // Keep the selection available even when the last matching task is reassigned.
+  const owners = new Set(items.filter((item) => !item.archived && (isOpenTask(item) || recent(item))).map((item) => taskOwner(item, bots)));
+  if (owner) owners.add(owner);
+  owners.delete("");
+  const nothing = searching && owner === null && !tasks.length && !doneRecently.length && !projects.length && !machines.length && !loose.length && !notes.length;
   return (
     <div className={clsx("projects-overview mx-auto w-full max-w-[1180px] px-4 pt-2 pb-16 sm:px-6", !narrow && "projects-grid")}>
       {nothing && <p role="status" className="projects-span py-10 text-center text-[13.5px] text-muted">{t("projects.noSearchMatches", { query: query.trim() })}</p>}
       {pinned.length > 0 && <div className="projects-span flex flex-wrap gap-2">{pinned.map((item) => <PinnedCard key={item.id} item={item} itemsById={itemsById} />)}</div>}
-      {(!searching || tasks.length > 0) && <Panel title={t("projects.panel.todo")} count={tasks.length} className="projects-tasks">
+      {(!searching || tasks.length > 0 || doneRecently.length > 0 || owner !== null) && <Panel title={t("projects.panel.todo")} count={tasks.length} className="projects-tasks" action={
+        <label className="relative flex items-center">
+          <select aria-label={t("projects.field.owner")} value={owner === null ? "" : `owner:${owner}`}
+            onChange={(event) => setOwner(event.target.value ? event.target.value.slice("owner:".length) : null)}
+            className={clsx("h-7 max-w-[48cqw] cursor-pointer appearance-none truncate rounded-full pr-7 pl-3 text-[12.5px] focus-visible:outline-2", owner === null ? "bg-pill-soft text-fg hover:bg-active" : "bg-pill text-pill-fg")}>
+            <option value="">{t("projects.allOwners")}</option>
+            <option value="owner:">{t("projects.unassigned")}</option>
+            {[...owners].sort((a, b) => a.localeCompare(b)).map((name) => <option key={name} value={`owner:${name}`}>{name}</option>)}
+          </select>
+          <ChevronDown size={13} className={clsx("pointer-events-none absolute right-2", owner !== null && "text-pill-fg")} />
+        </label>
+      }>
+        {owner !== null && tasks.length === 0 && !doneRecently.length && <p role="status" className="px-1 py-2 text-[13px] text-muted">{t("projects.project.noTodos")}</p>}
         <ul>{tasks.map((task) => <TaskRow key={task.id} item={task} itemsById={itemsById} showProject />)}</ul>
-        {!searching && <QuickAdd kind="task" area={area} placeholder={t("projects.addTodoPlaceholder")} />}
+        {!searching && owner === null && <QuickAdd kind="task" area={area} placeholder={t("projects.addTodoPlaceholder")} />}
         {doneRecently.length > 0 && <DoneRecently tasks={doneRecently} itemsById={itemsById} />}
       </Panel>}
       {(!searching || projects.length > 0) && <Panel title={t("nav.projects")} count={projects.length} className="projects-projects">
@@ -442,7 +464,7 @@ function RunningNow({ items }: { items: BoardItem[] }) {
           const extra = helpers(thread.id);
           return (
             <li key={thread.id} className="projects-row">
-              {owner ? <ActivityAvatar threadId={thread.id} status={state === "waiting" ? "waiting" : "running"} shape={owner.shape} color={owner.color} picture={owner.avatarImage} petdex={owner.avatarPetdex} size={20} /> : <span className={clsx("projects-dot", state === "waiting" ? "projects-dot-wait" : "projects-dot-ok", "projects-live-dot")} aria-hidden="true" />}
+              {owner ? <ActivityAvatar threadId={thread.id} status={state === "waiting" ? "waiting" : "running"} shape={owner.shape} color={owner.color} picture={owner.avatarImage} petdex={owner.avatarPetdex} animation={owner.avatarAnimation} size={20} /> : <span className={clsx("projects-dot", state === "waiting" ? "projects-dot-wait" : "projects-dot-ok", "projects-live-dot")} aria-hidden="true" />}
               <button className="flex min-w-0 flex-1 flex-col text-left" disabled={!owner} onClick={() => owner && selectThread(owner, thread.id)}>
                 <span className="min-w-0 truncate text-[13.5px]">{thread.title || t("projects.untitledThread")}</span>
                 <span className="truncate text-[12px] text-muted">{[owner?.name ?? projects[thread.projectId]?.title, extra ? t("projects.helperCount", { count: extra }) : null, thread.latestRunStartedAt ? t("projects.startedAgo", { when: timeAgo(thread.latestRunStartedAt, now, t, format) }) : null].filter(Boolean).join(" · ")}</span>
@@ -566,7 +588,7 @@ function EmptyBoard({ onAdd }: { onAdd: (kind: Kind) => void }) {
   const main = Object.values(bots).find((bot) => bot.primary && !bot.hidden) ?? Object.values(bots).find((bot) => !bot.hidden);
   return (
     <div className="mx-auto flex max-w-[460px] flex-col items-center px-6 pt-16 pb-10 text-center">
-      {main ? <Avatar shape={main.shape} color={main.color} material={main.material} picture={main.avatarImage} petdex={main.avatarPetdex} size={64} state="happy" /> : <FolderKanban size={40} className="text-muted" />}
+      {main ? <Avatar shape={main.shape} color={main.color} material={main.material} picture={main.avatarImage} petdex={main.avatarPetdex} animation={main.avatarAnimation} size={64} state="happy" /> : <FolderKanban size={40} className="text-muted" />}
       <h2 className="mt-5 text-[20px] font-semibold tracking-tight">{t("projects.empty.title")}</h2>
       <p className="mt-2 text-[14px] text-muted">{t("projects.empty.body")}</p>
       {main && <Pill className="mt-6 h-10 px-5 text-[14px]" onClick={() => askBot(main, setupRequestText(t))}><Sparkles size={15} />{t("projects.empty.askBot", { name: main.name })}</Pill>}
@@ -639,7 +661,7 @@ function ItemPanel({ item, itemsById, narrow }: { item: BoardItem; itemsById: Re
     try { await navigator.clipboard.writeText(itemUrl(item.id)); toast(t("common.linkCopied")); } catch { toast(itemUrl(item.id)); }
   };
   const visibleBots = Object.values(bots).filter((bot) => !bot.hidden).sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name));
-  const askMenu = (x: number, y: number) => setMenu({ x, y, items: visibleBots.map((bot) => ({ label: bot.name, icon: <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={16} />, onSelect: () => askBot(bot, askAboutText(item, t)) })) });
+  const askMenu = (x: number, y: number) => setMenu({ x, y, items: visibleBots.map((bot) => ({ label: bot.name, icon: <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={16} />, onSelect: () => askBot(bot, askAboutText(item, t)) })) });
   const moreMenu = (x: number, y: number) => setMenu({ x, y, items: [
     { label: item.pinned ? t("common.unpin") : t("common.pinToTop"), icon: item.pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => void save({ id: item.id, pinned: !item.pinned }, t) },
     { label: t("common.copyLink"), icon: <Copy size={14} />, onSelect: () => void copy() },
@@ -914,7 +936,7 @@ function LinkRow({ link, itemsById, onRemove }: { link: BoardLink; itemsById: Re
     const owner = thread ? Object.values(bots).find((bot) => bot.projectId === thread.projectId) : undefined;
     const bot = Object.values(bots).find((b) => b.mainThreadId === link.threadId);
     const state = threadState(thread);
-    icon = bot || owner ? <ActivityAvatar threadId={thread?.id} status={state} shape={(bot ?? owner)!.shape} color={(bot ?? owner)!.color} picture={(bot ?? owner)!.avatarImage} petdex={(bot ?? owner)!.avatarPetdex} size={18} /> : <MessageSquare size={14} className="text-muted" />;
+    icon = bot || owner ? <ActivityAvatar threadId={thread?.id} status={state} shape={(bot ?? owner)!.shape} color={(bot ?? owner)!.color} picture={(bot ?? owner)!.avatarImage} petdex={(bot ?? owner)!.avatarPetdex} animation={(bot ?? owner)!.avatarAnimation} size={18} /> : <MessageSquare size={14} className="text-muted" />;
     label ||= bot ? t("projects.links.botChat", { name: bot.name }) : thread?.title || t("projects.links.t3Thread");
     detail = link.environmentId ? t("projects.links.onAnotherMachine") : state === "running" ? t("projects.links.workingNow") : state === "waiting" ? t("nav.needsYou") : thread ? (projects[thread.projectId]?.title ?? "") : t("projects.links.thread");
     if (bot) action = () => select(bot.slug);
@@ -922,7 +944,7 @@ function LinkRow({ link, itemsById, onRemove }: { link: BoardLink; itemsById: Re
     else if (link.environmentId) href = `/api/thread-link?environmentId=${encodeURIComponent(link.environmentId)}&threadId=${encodeURIComponent(link.threadId)}`;
   } else if (link.type === "bot") {
     const bot = bots[link.slug];
-    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={18} /> : <BotIcon size={14} className="text-muted" />;
+    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={18} /> : <BotIcon size={14} className="text-muted" />;
     label ||= bot?.name ?? link.slug;
     detail = t("nav.commandPalette.kindBot");
     if (bot) action = () => select(bot.slug);
@@ -944,7 +966,7 @@ function LinkRow({ link, itemsById, onRemove }: { link: BoardLink; itemsById: Re
     const bot = link.environmentId ? undefined : Object.values(bots).find((b) => b.projectId === link.projectId);
     label ||= bot?.name ?? projects[link.projectId]?.title ?? t("projects.links.t3Project");
     detail = link.environmentId ? t("projects.links.t3ProjectRemote") : bot ? t("nav.commandPalette.kindBot") : t("projects.links.t3Project");
-    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={18} /> : <FolderGit2 size={14} className="text-muted" />;
+    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={18} /> : <FolderGit2 size={14} className="text-muted" />;
     if (bot) action = () => select(bot.slug);
   }
   const content = <><span className="grid size-5 shrink-0 place-items-center">{icon}</span><span className="min-w-0 flex-1 truncate text-[13.5px]">{label}</span>{detail && <span className="max-w-[45%] shrink-0 truncate text-[12px] text-muted">{detail}</span>}</>;

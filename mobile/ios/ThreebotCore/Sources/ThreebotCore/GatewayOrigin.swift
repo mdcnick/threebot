@@ -4,6 +4,7 @@ import Foundation
 /// the web app is served at `/` and its links are absolute paths. The only way to make one is
 /// `parse`, so every origin the app holds has been validated.
 public struct GatewayOrigin: Hashable, Sendable, CustomStringConvertible {
+    public private(set) var certificateHash: String?
     public let scheme: String
     /// Lowercased. An IPv6 address is stored without brackets.
     public let host: String
@@ -121,5 +122,29 @@ public struct GatewayOrigin: Hashable, Sendable, CustomStringConvertible {
             !label.isEmpty && label.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
                 && label.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" || $0 == "_" }
         }
+    }
+}
+
+extension GatewayOrigin {
+    /// Only addresses can be scanned. No login links, arbitrary paths or embedded passwords.
+    public static func pairing(_ input: String) throws -> GatewayOrigin {
+        guard input.utf8.count <= 512,
+              let parts = URLComponents(string: input),
+              parts.scheme?.lowercased() == "https",
+              parts.path.isEmpty || parts.path == "/", parts.query == nil else { throw Problem.invalid }
+        var result = try parse(input, allowInsecureLoopback: false)
+        if let fragment = parts.fragment {
+            let prefix = "threebot-pin="
+            let pin = String(fragment.dropFirst(prefix.count))
+            guard result.host.hasSuffix(".local"), result.port == 3788,
+                  fragment.hasPrefix(prefix), pin.count == 64,
+                  pin.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw Problem.invalid }
+            result.certificateHash = pin.lowercased()
+        }
+        return result
+    }
+
+    public var pairingAddress: String {
+        url.absoluteString + (certificateHash.map { "#threebot-pin=" + $0 } ?? "")
     }
 }

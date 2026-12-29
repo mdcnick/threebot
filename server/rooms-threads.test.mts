@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { DEFAULT_SETTINGS, createRooms, validateMembers, type RoomSettings } from "./rooms.mts";
-import { launchRoomThread, resolveMemberLaunch, type RoomBot, type RoomRpc } from "./rooms-threads.mts";
+import { launchRoomThread, resolveMemberLaunch, type RoomBot, type LaunchRpc } from "./rooms-threads.mts";
 
 const roster = [
   { slug: "alpha", name: "Alpha" },
@@ -21,7 +21,8 @@ const settings = (patch: Partial<RoomSettings> = {}): RoomSettings => ({ ...DEFA
 
 function fakeRpc(projection: unknown = { thread: { runtimeMode: "auto", modelSelection: { instanceId: "pi", model: "model-1" } } }) {
   const calls: { tag: string; payload: any }[] = [];
-  const rpc: RoomRpc = {
+  const rpc: LaunchRpc = {
+    async dispatch() {},
     async call(tag, payload) {
       calls.push({ tag, payload });
       if (tag === "orchestration.getThreadProjection") return projection;
@@ -67,7 +68,7 @@ test("launchRoomThread launches an idle room thread in the Bot's project", async
   const room = await rooms.create({ name: "Design", members: validateMembers(["alpha", "beta"], roster), settings: { runtimeMode: "auto", model: { instanceId: "pi", model: "model-1" } } });
   const { rpc, calls } = fakeRpc();
 
-  const launched = await launchRoomThread({ rpc, room, slug: "alpha", bot: bot("alpha"), settings: room.settings, defaults: {} });
+  const launched = await launchRoomThread({ rooms, rpc, room, slug: "alpha", bot: bot("alpha"), settings: room.settings, defaults: {} });
   const launch = calls.find((call) => call.tag === "orchestration.launchThread")!;
   assert.equal(launch.payload.projectId, "project-alpha");
   assert.equal(launch.payload.title, "#Design");
@@ -77,11 +78,125 @@ test("launchRoomThread launches an idle room thread in the Bot's project", async
   assert.ok(launched.threadId);
   assert.equal(launch.payload.threadId, launched.threadId);
 
-  await rooms.setMember(room.id, "alpha", { threadId: launched.threadId, status: "ready", runtimeMode: launched.runtimeMode, model: launched.modelSelection });
   const stored = (await rooms.get(room.id))!;
   calls.length = 0;
-  const again = await launchRoomThread({ rpc, room: stored, slug: "alpha", bot: bot("alpha"), settings: stored.settings, defaults: {} });
+  const again = await launchRoomThread({ rooms, rpc, room: stored, slug: "alpha", bot: bot("alpha"), settings: stored.settings, defaults: {} });
   assert.equal(again.threadId, launched.threadId);
   assert.deepEqual(calls, [], "an existing thread is reused, not launched twice");
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
+});
+
+test("a pending launch survives reopening the store and concurrent retries", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "room-replay-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "rooms.json");
+  const rooms = createRooms({ file });
+  const room = await rooms.create({ name: "Replay", members: roster });
+  const { rpc, calls } = fakeRpc();
+  const args = { room, slug: "alpha", bot: bot("alpha"), settings: room.settings, defaults: {} };
+  const lost: LaunchRpc = { ...rpc, async call(tag, payload) {
+    const result = await rpc.call(tag, payload);
+    if (tag === "orchestration.launchThread") throw new Error("connection lost");
+    return result;
+  } };
+  await assert.rejects(launchRoomThread({ ...args, rooms, rpc: lost }), /connection lost/);
+  const reopened = createRooms({ file });
+  const renamed = await reopened.update(room.id, { name: "New name" });
+  const retry = () => launchRoomThread({ ...args, room: renamed, rooms: reopened, rpc });
+  const [first, second] = await Promise.all([retry(), retry()]);
+  const attempts = calls.filter((call) => call.tag === "orchestration.launchThread");
+  assert.ok(attempts.length >= 2);
+  for (const attempt of attempts) assert.deepEqual(attempt.payload, attempts[0].payload);
+  assert.equal(first.threadId, attempts[0].payload.threadId);
+  assert.equal(second.threadId, first.threadId);
+  assert.equal((await reopened.get(room.id))!.members[0].pendingLaunch, undefined);
+});
+
+test("a replayed launch refusal releases the reserved command", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "room-refusal-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const rooms = createRooms({ file: path.join(dir, "rooms.json") });
+  const room = await rooms.create({ name: "Retry", members: roster });
+  const args = { rooms, room, slug: "alpha", bot: bot("alpha", null), settings: room.settings, defaults: {} };
+  const { rpc, calls } = fakeRpc();
+  const refused: LaunchRpc = { ...rpc, async call(tag, payload) {
+    await rpc.call(tag, payload);
+    throw new Error("rejected", { cause: [{ _tag: "Fail", error: { _tag: "OrchestratorCommandPreviouslyRejectedError" } }] });
+  } };
+  await assert.rejects(launchRoomThread({ ...args, rpc: refused }), /rejected/);
+  await launchRoomThread({ ...args, rpc });
+  assert.notEqual(calls[0].payload.commandId, calls[1].payload.commandId);
+  assert.notEqual(calls[0].payload.threadId, calls[1].payload.threadId);
+});
+
+test("a disappeared launch needs two confirmed misses a minute apart, and a live read resets the clock", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "room-gone-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "rooms.json");
+  const room = await createRooms({ file }).create({ name: "Gone", members: roster });
+  const attempts: object[] = [];
+  let result: "missing" | "live" | "unknown" = "missing";
+  const rpc: LaunchRpc = {
+    async dispatch() {},
+    async call(tag, payload) {
+      if (tag === "orchestration.launchThread") {
+        attempts.push(payload);
+        throw new Error("Project identity changed");
+      }
+      if (result === "live") return { thread: {} };
+      if (result === "unknown") throw new Error("unavailable");
+      throw new Error("projection failed", { cause: [{ _tag: "Fail", error: { name: "ProjectionStoreThreadNotFoundError" } }] });
+    },
+  };
+  const retry = async (time: number) => {
+    const rooms = createRooms({ file });
+    await assert.rejects(launchRoomThread({ room, rooms, rpc, slug: "alpha", bot: bot("alpha", null),
+      settings: room.settings, defaults: {}, now: () => time }), /Project identity changed/);
+    return (await rooms.get(room.id))!.members[0].pendingLaunch;
+  };
+  assert.equal((await retry(0))?.goneSince, 0);
+  result = "unknown";
+  assert.equal((await retry(60_000))?.goneSince, 0);
+  result = "live";
+  assert.equal((await retry(61_000))?.goneSince, undefined);
+  result = "missing";
+  assert.equal((await retry(62_000))?.goneSince, 62_000);
+  assert.ok(await retry(121_999));
+  assert.equal(await retry(122_000), undefined);
+  for (const attempt of attempts) assert.deepEqual(attempt, attempts[0]);
+  assert.ok(await retry(123_000));
+  assert.notDeepEqual(attempts.at(-1), attempts[0]);
+});
+
+test("a late launch success can confirm the same command after a concurrent refusal", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "room-race-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const rooms = createRooms({ file: path.join(dir, "rooms.json") });
+  const room = await rooms.create({ name: "Overlap", members: roster });
+  let signalStart!: () => void, release!: () => void;
+  const started = new Promise<void>((resolve) => { signalStart = resolve; });
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  const attempts: object[] = [];
+  const rpc: LaunchRpc = {
+    async dispatch() {},
+    async call(_tag, payload) {
+      attempts.push(payload);
+      if (attempts.length === 1) {
+        signalStart();
+        await waiting;
+        return {};
+      }
+      throw new Error("refused", { cause: { _tag: "OrchestratorCommandPreviouslyRejectedError" } });
+    },
+  };
+  const run = () => launchRoomThread({ room, rooms, rpc, slug: "alpha", bot: bot("alpha", null), settings: room.settings, defaults: {} });
+  const first = run();
+  await started;
+  await assert.rejects(run(), /refused/);
+  release();
+  assert.ok((await first).threadId);
+  assert.deepEqual(attempts[1], attempts[0]);
+  const stored = (await rooms.get(room.id))!.members[0];
+  assert.equal(stored.status, "ready");
+  assert.equal(stored.refusedLaunchId, undefined);
 });

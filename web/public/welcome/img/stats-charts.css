@@ -1,0 +1,70 @@
+/* threebot.dev public stats charts (img/stats-charts.js), shared by /stats/ and the landing page's #pulse section. */
+.slop-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 26px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+.slop-switch { display: inline-flex; align-items: center; gap: 18px; }
+.slop-switch.right { margin-left: auto; }
+.slop-switch button { position: relative; border: 0; background: transparent; padding: 9px 0 11px; color: var(--faint); font-size: 15px; font-weight: 500; line-height: 1; cursor: pointer; transition: color .14s; }
+.slop-switch button:hover, .slop-switch button.active { color: var(--fg); }
+.slop-switch button.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: #A97EFE; }
+.slop-sep { width: 1px; height: 14px; background: var(--line-2); align-self: center; }
+.slop-context { display: flex; justify-content: space-between; align-items: center; gap: 6px 12px; flex-wrap: wrap; padding: 4px 0 14px; font-size: 12px; color: var(--faint); }
+.slop-context .mono { font: 400 11.5px/1.4 var(--mono); }
+
+.slop-body { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 28px; align-items: center; }
+.slop-chart-wrap { position: relative; min-width: 0; width: 100%; }
+svg.slop-svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; cursor: crosshair; }
+svg.slop-svg:focus-visible { outline: 2px solid #A97EFE; outline-offset: 4px; border-radius: 6px; }
+svg.slop-svg text { fill: var(--faint); font: 400 11px/1 var(--mono); user-select: none; }
+svg.slop-svg text.slop-empty { font-size: 12.5px; }
+.slop-gridline { stroke: #ffffff14; stroke-dasharray: 3 5; stroke-width: 1; }
+.slop-band { transition: fill-opacity .16s ease; }
+.slop-cursor { stroke: #f4f2fbcc; stroke-width: 1.15; stroke-dasharray: 3 3; pointer-events: none; }
+.slop-dot { pointer-events: none; }
+
+/* The frosted card beside the cursor */
+.slop-tt { position: absolute; z-index: 25; min-width: 210px; padding: 10px 13px; border: 1px solid var(--line-2); border-radius: 12px; background: #171426f2; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: 0 16px 36px #0000008c; font-size: 12.5px; pointer-events: none; }
+.slop-tt[hidden] { display: none; }
+.slop-tt-h { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--line); font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; }
+.slop-tt-h span:last-child { font: 500 11.5px/1.3 var(--mono); color: var(--muted); }
+.slop-tt-r { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 2.5px 0; font-variant-numeric: tabular-nums; }
+.slop-tt-l { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
+.slop-tt-l .slop-logo, .slop-tt-l .slop-logo svg { width: 13px; height: 13px; }
+.slop-tt-v { font: 400 12px/1.3 var(--mono); color: var(--muted); white-space: nowrap; }
+.slop-tt-v b { color: var(--fg); font-weight: 600; }
+
+/* The ranked sidebar */
+.slop-rank-panel { min-width: 0; align-self: stretch; display: flex; flex-direction: column; justify-content: center; }
+.slop-rank-head { display: grid; grid-template-columns: minmax(0, 1fr) 62px 56px; gap: 8px; padding: 0 6px 9px; font-size: 11px; font-weight: 500; color: var(--faint); }
+.slop-rank-head.two-col { grid-template-columns: minmax(0, 1fr) 62px; }
+.slop-rank-head > :not(:first-child) { text-align: right; }
+.slop-ranks { display: flex; flex-direction: column; }
+.slop-rank { display: grid; grid-template-columns: 16px minmax(0, 1fr) 62px 56px; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 6px; border: 0; border-top: 1px solid var(--line); background: transparent; color: inherit; text-align: left; font-size: 13px; font-variant-numeric: tabular-nums; cursor: pointer; transition: background .12s, opacity .15s; }
+.slop-rank.two-col { grid-template-columns: 16px minmax(0, 1fr) 62px; }
+.slop-rank:hover, .slop-rank.focused { background: #ffffff09; }
+.slop-rank.dimmed { opacity: .45; }
+.slop-rank:focus-visible { outline: 2px solid #A97EFE; outline-offset: -2px; border-radius: 6px; }
+.slop-rank-num { font: 400 11px/1 var(--mono); color: var(--faint); }
+.slop-rank-name { position: relative; display: flex; align-items: center; gap: 9px; min-width: 0; padding: 10px 0 12px; font-weight: 500; }
+.slop-rank-name > span:not(.slop-logo) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slop-logo { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; }
+.slop-logo svg { display: block; width: 16px; height: 16px; }
+.slop-rank-bar { position: absolute; left: 0; bottom: 3px; height: 2px; border-radius: 2px; opacity: .75; pointer-events: none; transition: width .16s ease; }
+.slop-rank-metric { text-align: right; font: 400 12px/1 var(--mono); color: var(--muted); }
+.slop-rank-share { display: flex; flex-direction: column; align-items: flex-end; text-align: right; font: 500 12.5px/1.25 var(--mono); color: var(--fg); }
+.slop-rank-share small { font-size: 10px; font-weight: 400; color: var(--faint); }
+.slop-rank-share small.up { color: #56ca80; }
+.slop-rank-share small.dn { color: #df9477; }
+.slop-hint { margin-top: 10px; padding: 0 6px; font-size: 11px; color: var(--ghost); }
+
+@media (max-width: 880px) {
+  .slop-body { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .slop-switch.right { margin-left: 0; }
+}
+@media (max-width: 560px) {
+  .slop-toolbar { gap: 0 16px; }
+  .slop-switch { gap: 14px; }
+  .slop-switch button { font-size: 14px; }
+  .slop-sep { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .slop-band, .slop-rank, .slop-rank-bar { transition: none; }
+}

@@ -5,13 +5,16 @@ import { copyText } from "../lib/t3";
 import { markThreadUnread, toggleReaction, toast, useApp } from "../store";
 import { MOBILE_CHAT_QUERY } from "../lib/chatBehavior";
 import { sentenceAt } from "../lib/reply";
-import { EmojiPicker } from "./EmojiPicker";
+import { optionalView } from "./optionalView";
 import "./ChatMessageActions.css";
-import { QuoteSelectionSheet } from "./QuoteSelectionSheet";
 import { useDraftLauncher } from "./MessageReviews";
 import { fullTime } from "../lib/messageTime";
 import { inBackSwipeZone } from "../lib/useEdgeSwipe";
 import { useT } from "../i18n";
+
+// Full emoji picker and quote-part sheet load only when opened from the message menu.
+const EmojiPicker = optionalView(() => import("./EmojiPicker").then((module) => module.EmojiPicker));
+const QuoteSelectionSheet = optionalView(() => import("./QuoteSelectionSheet").then((module) => module.QuoteSelectionSheet));
 
 type ActionState = "idle" | "copying" | "copied" | "copy-error" | "marking-unread" | "marked-unread" | "unread-error" | "selection-error";
 const QUICK_REACTIONS = ["👍", "👎", "❤️", "😂", "🎉", "😮", "🔥", "👀", "🙏", "😢", "💯"];
@@ -93,8 +96,9 @@ export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply,
   const operation = useRef<symbol | null>(null);
   const hold = useRef<{ timer: number; point: Point; pointerId: number } | null>(null);
   const swipe = useRef<(Point & { pointerId: number; dragging: boolean; stopListening: () => void }) | null>(null);
-  // Long press selects the sentence and swipe cites the reply, on Bot replies only.
+  // Long press selects the sentence and swipe replies with the message, on Bot replies only.
   const citable = !!onCite && side === "bot";
+  const swipeable = (!!onReply || !!onCite) && side === "bot";
   const menuOpen = position !== null;
   const sentenceMenu = position?.sentence === true;
   const cancelHold = () => { if (hold.current) window.clearTimeout(hold.current.timer); hold.current = null; };
@@ -303,8 +307,8 @@ export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply,
     const selected = selecting || ownsSelection();
     if (selected) return;
     const point = { x: event.clientX, y: event.clientY };
-    // At the screen's left edge the drag is the back swipe (lib/useEdgeSwipe.ts), not a citation.
-    if (citable && !selected && !inBackSwipeZone(event.clientX) && !(event.target instanceof Element && event.target.closest("pre,table"))) {
+    // At the screen's left edge the drag is the back swipe (lib/useEdgeSwipe.ts), not a reply.
+    if (swipeable && !selected && !inBackSwipeZone(event.clientX) && !(event.target instanceof Element && event.target.closest("pre,table"))) {
       const cancelOnSecondTouch = (pointer: globalThis.PointerEvent) => {
         if (pointer.pointerType === "touch" && !pointer.isPrimary) { cancelHold(); endSwipe(); }
       };
@@ -328,7 +332,7 @@ export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply,
     el.style.transition = "none";
     el.style.transform = `translateX(${Math.max(0, Math.min(dx, 72))}px)`;
   };
-  /** Swipe right past the threshold cites the whole reply, like a chat app's swipe to reply. */
+  /** Swipe right past the threshold replies with the whole message in the composer's Reply chip, or cites it without one. */
   const endSwipe = (release?: PointerEvent<HTMLDivElement>) => {
     const start = swipe.current;
     if (!start) return;
@@ -337,8 +341,9 @@ export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply,
     const el = wrapper.current;
     if (el) { el.style.transition = ""; el.style.transform = ""; }
     if (release && start.dragging && !ownsSelection() && release.clientX - start.x >= 56) {
-      const body = messageBody();
-      if (body) onCite?.(renderedMessageText(body));
+      const body = messageBody(), quote = body ? renderedMessageText(body) : text;
+      if (onReply) onReply(quote, itemId);
+      else onCite?.(quote);
     }
   };
   const finishGesture = (event: PointerEvent<HTMLDivElement>) => {
@@ -363,7 +368,7 @@ export function ChatMessageActions({ text, at, threadId, itemId, runId, onReply,
 
   const reactionChips = reactions?.length ? <div className="chat-reactions" role="group" aria-label={t("chat.reactions.label")}>{reactions.map((emoji) => <button key={emoji} type="button" aria-pressed="true" aria-label={t("chat.reactions.youReacted", { emoji })} onClick={() => react(emoji)}>{emoji}</button>)}</div> : null;
   if (!text.length) return <div className={className}>{children}{reactionChips}</div>;
-  return <div ref={wrapper} className={`chat-message-actions ${className}`} data-side={side} data-actions-open={menuOpen} data-selecting={selecting} data-mobile={mobile} data-swipeable={citable && !selecting}
+  return <div ref={wrapper} className={`chat-message-actions ${className}`} data-side={side} data-actions-open={menuOpen} data-selecting={selecting} data-mobile={mobile} data-swipeable={swipeable && !selecting}
     onCopy={(event) => {
       const selected = selectedText();
       if (selected === null) return;

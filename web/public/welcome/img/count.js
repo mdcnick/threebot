@@ -19,7 +19,8 @@
     if (/^\/docs\/routines\//.test(path)) return "routines";
     if (/^\/docs\/phone-access\//.test(path)) return "phone";
     if (/^\/docs\/(mobile-ios|mobile-android)\//.test(path)) return "mobile";
-    if (/^\/docs\/(self-hosting|cloudflare-access|sandbox)\//.test(path)) return "hosting";
+    if (/^\/docs\/(self-hosting|cloudflare-access|sandbox|home-server-routines)\//.test(path)) return "hosting";
+    if (/^\/docs\/existing-subscriptions\//.test(path)) return "docs";
     if (/^\/docs(\/|$)/.test(path)) return "docs";
     if (/^\/vs\//.test(path)) return "compare";
     if (/^\/catalog(\/|$)/.test(path)) return "catalog";

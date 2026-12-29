@@ -1,33 +1,14 @@
 import { useId, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { remarkGfm } from "../lib/remarkSyntax";
 import { Code2, Eye, Maximize2 } from "lucide-react";
 import { type HtmlRenderThemeTokens } from "../lib/htmlRenderProtocol";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
+import { isPreviewableCodeLanguage, PREVIEWABLE_CODE_LANGUAGES, type PreviewLanguageKind } from "../lib/previewableCodeLanguage";
 import "./HtmlRender.css";
 
-export type PreviewLanguageKind = "html" | "svg" | "markdown";
-
-export const PREVIEWABLE_CODE_LANGUAGES: ReadonlySet<string> = new Set([
-  "html",
-  "htm",
-  "svg",
-  "image/svg+xml",
-  "svg+xml",
-  "markdown",
-  "md",
-]);
-
-/** Classify a fenced code block language into a live-previewable kind, or `null` if code-only. */
-export function isPreviewableCodeLanguage(language: string | null | undefined): PreviewLanguageKind | null {
-  if (!language) return null;
-  const normalized = language.trim().toLowerCase();
-  if (normalized === "html" || normalized === "htm") return "html";
-  if (normalized === "svg" || normalized === "image/svg+xml" || normalized === "svg+xml") return "svg";
-  if (normalized === "markdown" || normalized === "md") return "markdown";
-  return null;
-}
+export { isPreviewableCodeLanguage, PREVIEWABLE_CODE_LANGUAGES, type PreviewLanguageKind };
 
 /**
  * Wrap raw SVG source in a clean, centered HTML document so it runs inside `HtmlRenderFrame`'s
@@ -112,7 +93,7 @@ export function CodeBlockPreview({
       data-code-preview-mode={mode}
     >
       <div className="code-block-preview-bar">
-        <span className="code-block-preview-lang">{language.trim().toLowerCase()}</span>
+        <span className="code-block-preview-lang" translate="no">{language.trim().toLowerCase()}</span>
         <div className="code-block-preview-tabs" role="group" aria-label="Code block view mode">
           <button
             type="button"
@@ -120,10 +101,8 @@ export function CodeBlockPreview({
             aria-pressed={mode === "code"}
             onClick={() => switchMode("code")}
           >
-            <span className="inline-flex items-center gap-1">
-              <Code2 size={12} aria-hidden="true" />
-              Code
-            </span>
+            <Code2 size={14} aria-hidden="true" />
+            Code
           </button>
           <button
             type="button"
@@ -131,21 +110,19 @@ export function CodeBlockPreview({
             aria-pressed={mode === "preview"}
             onClick={() => switchMode("preview")}
           >
-            <span className="inline-flex items-center gap-1">
-              <Eye size={12} aria-hidden="true" />
-              Preview
-            </span>
+            <Eye size={14} aria-hidden="true" />
+            Preview
           </button>
         </div>
         {mode === "preview" && (kind === "html" || kind === "svg") && onExpand && (
           <button
             type="button"
-            className="mermaid-export-btn"
+            className="code-block-preview-expand"
             aria-label={`Expand ${previewTitle}`}
             title="Expand preview"
             onClick={() => onExpand({ html: previewHtml, title: previewTitle, kind })}
           >
-            <Maximize2 size={13} aria-hidden="true" />
+            <Maximize2 size={15} aria-hidden="true" />
           </button>
         )}
       </div>

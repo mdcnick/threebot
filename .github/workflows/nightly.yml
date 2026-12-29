@@ -8,37 +8,39 @@ on:
         required: false
         default: false
   schedule:
-    # 04:00 UTC daily. Scheduled runs stay disabled until the repo owner sets
-    # vars.ENABLE_NIGHTLY_RELEASES = 'true' in repository settings.
-    - cron: "0 4 * * *"
+    # Every 4 hours (UTC). Runs skip automatically when main has no new commits
+    # since the last nightly. Scheduled runs stay disabled until the repo owner
+    # sets vars.ENABLE_NIGHTLY_RELEASES = 'true' in repository settings.
+    - cron: "0 */4 * * *"
 
 concurrency:
   group: nightly-release
   cancel-in-progress: false
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
-  nightly:
-    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_NIGHTLY_RELEASES == 'true'
+  # Check for new commits and compute the version stamp. This job and `test` are unprivileged and
+  # read-only, and both must pass before any write-scoped job starts.
+  verify:
+    if: (github.event_name == 'schedule' && vars.ENABLE_NIGHTLY_RELEASES == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
-      published: ${{ steps.publish.outputs.published }}
+      has_changes: ${{ steps.changes.outputs.has_changes }}
+      head_sha: ${{ steps.changes.outputs.head_sha }}
+      previous_tag: ${{ steps.changes.outputs.previous_tag }}
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
-      sha: ${{ steps.changes.outputs.head_sha }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
-      - uses: actions/setup-node@v5
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            server/package-lock.json
 
       - name: Check for new commits on main since last nightly
         id: changes
@@ -126,29 +128,98 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ntag=${tag}\n`);
           EOF
 
-      - name: Install dependencies and build web app
-        if: steps.changes.outputs.has_changes == 'true'
-        run: npm run setup
-
-      - name: Run full verification suite
-        if: steps.changes.outputs.has_changes == 'true'
-        run: npm run check
-
-      - name: Pack nightly release artifacts without mutating main
-        if: steps.changes.outputs.has_changes == 'true'
+  # The full `npm run check`, in the same parallel parts as check.yml, on the commit being released.
+  test:
+    name: test (${{ matrix.part }})
+    needs: verify
+    if: needs.verify.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        part: ["web-tests:1/4", "web-tests:2/4", "web-tests:3/4", "web-tests:4/4", "fixture", "rest"]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Switch to the commit being released, which must be on main
         env:
-          NIGHTLY_VERSION: ${{ steps.version.outputs.version }}
-        run: node scripts/pack-release.mts --out release --version "$NIGHTLY_VERSION"
+          TARGET_SHA: ${{ needs.verify.outputs.head_sha }}
+        run: |
+          printf '%s' "$TARGET_SHA" | grep -Eq '^[0-9a-f]{40}$' || { echo "Invalid TARGET_SHA: $TARGET_SHA"; exit 1; }
+          git merge-base --is-ancestor "$TARGET_SHA" HEAD || { echo "Commit $TARGET_SHA is not on main"; exit 1; }
+          git checkout --detach "$TARGET_SHA"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            server/package-lock.json
+      - run: npm run setup
+      - run: node scripts/check.mts ${{ matrix.part }}
 
-      - name: Publish nightly prerelease
-        id: publish
-        if: steps.changes.outputs.has_changes == 'true'
+  # Build and stage the Linux/macOS tarball into a draft prerelease from a clean checkout (no tests,
+  # no shared npm cache), so all platform assets upload before `publish` seals the prerelease.
+  nightly:
+    needs: [verify, test]
+    if: ((github.event_name == 'schedule' && vars.ENABLE_NIGHTLY_RELEASES == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && needs.verify.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    environment: nightly
+    permissions:
+      contents: write
+    outputs:
+      draft_created: ${{ steps.draft.outputs.draft_created }}
+      tag: ${{ needs.verify.outputs.tag }}
+      version: ${{ needs.verify.outputs.version }}
+      sha: ${{ needs.verify.outputs.head_sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.verify.outputs.head_sha }}
+          persist-credentials: false
+          # Full history and tags: the shipped-issues manifest maps each fixed issue to its first release.
+          fetch-depth: 0
+      - name: Validate verified commit and nightly metadata
+        env:
+          TARGET_SHA: ${{ needs.verify.outputs.head_sha }}
+          NIGHTLY_VERSION: ${{ needs.verify.outputs.version }}
+          NIGHTLY_TAG: ${{ needs.verify.outputs.tag }}
+          PREVIOUS_TAG: ${{ needs.verify.outputs.previous_tag }}
+        run: |
+          printf '%s' "$TARGET_SHA" | grep -Eq '^[0-9a-f]{40}$' || { echo "Invalid TARGET_SHA: $TARGET_SHA"; exit 1; }
+          printf '%s' "$NIGHTLY_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$' || { echo "Invalid NIGHTLY_VERSION: $NIGHTLY_VERSION"; exit 1; }
+          [ "$NIGHTLY_TAG" = "v$NIGHTLY_VERSION" ] || { echo "NIGHTLY_TAG mismatch: $NIGHTLY_TAG"; exit 1; }
+          if [ -n "$PREVIOUS_TAG" ]; then
+            printf '%s' "$PREVIOUS_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]{8}\.[0-9]+)?$' || { echo "Invalid PREVIOUS_TAG: $PREVIOUS_TAG"; exit 1; }
+          fi
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD origin/main || { echo "Commit $TARGET_SHA is not an ancestor of origin/main"; exit 1; }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      - name: Install dependencies and build web app
+        run: npm run setup
+      - name: Verify clean working tree before packing
+        run: |
+          git diff --exit-code
+          test -z "$(git status --porcelain)" || { echo "Working tree modified before packing:"; git status --porcelain; exit 1; }
+      - name: Pack nightly release artifacts without mutating main
+        env:
+          NIGHTLY_VERSION: ${{ needs.verify.outputs.version }}
+        run: node scripts/pack-release.mts --out release --version "$NIGHTLY_VERSION"
+      - name: Create draft nightly prerelease
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
-          NIGHTLY_TAG: ${{ steps.version.outputs.tag }}
-          NIGHTLY_VERSION: ${{ steps.version.outputs.version }}
-          TARGET_SHA: ${{ steps.changes.outputs.head_sha }}
-          PREVIOUS_TAG: ${{ steps.changes.outputs.previous_tag }}
+          NIGHTLY_TAG: ${{ needs.verify.outputs.tag }}
+          NIGHTLY_VERSION: ${{ needs.verify.outputs.version }}
+          TARGET_SHA: ${{ needs.verify.outputs.head_sha }}
+          PREVIOUS_TAG: ${{ needs.verify.outputs.previous_tag }}
         run: |
           args=(
             release create "$NIGHTLY_TAG"
@@ -158,32 +229,36 @@ jobs:
             --target "$TARGET_SHA"
             --title "Threebot ${NIGHTLY_VERSION} (Nightly)"
             --prerelease
+            --draft
             --generate-notes
           )
           if [ -n "$PREVIOUS_TAG" ]; then
             args+=(--notes-start-tag "$PREVIOUS_TAG")
           fi
           gh "${args[@]}"
-          echo "published=true" >> "$GITHUB_OUTPUT"
+          echo "draft_created=true" >> "$GITHUB_OUTPUT"
 
-  # The Windows installer and portable bundle, attached to the nightly prerelease above. Runs after
-  # `nightly`, so a Windows failure never holds back the tarball and SHA256SUMS.
+  # The Windows installer and portable bundle, attached to the draft prerelease above before
+  # `publish` seals it. Runs after `nightly`, and `publish` still runs if Windows fails so a
+  # Windows flake never holds back the tarball and SHA256SUMS.
   nightly-windows:
     needs: nightly
-    if: (github.event_name == 'workflow_dispatch' || vars.ENABLE_NIGHTLY_RELEASES == 'true') && needs.nightly.outputs.published == 'true'
+    if: ((github.event_name == 'schedule' && vars.ENABLE_NIGHTLY_RELEASES == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && needs.nightly.outputs.draft_created == 'true'
     runs-on: windows-latest
+    environment: nightly
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ needs.nightly.outputs.sha }}
+          persist-credentials: false
+          # Full history and tags: the shipped-issues manifest maps each fixed issue to its first release.
+          fetch-depth: 0
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           # This node.exe ships inside the bundle and the installer: pin it.
           node-version: 24.22.3
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            server/package-lock.json
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.27.4 # builds the shipped Threebot.exe; go.mod's 1.21 is only the minimum
@@ -194,11 +269,17 @@ jobs:
         run: |
           npm ci --prefix web
           npm run build --prefix web
+      - name: Verify clean working tree before packaging
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw "Tracked files modified before packaging" }
+          $dirty = git status --porcelain
+          if ($dirty) { throw "Working tree dirty before packaging:`n$dirty" }
       - name: Build the Windows bundle and installer
         env:
           NIGHTLY_VERSION: ${{ needs.nightly.outputs.version }}
         run: powershell -ExecutionPolicy Bypass -File windows/build-installer.ps1 -Version "$env:NIGHTLY_VERSION"
-      - name: Upload the Windows assets to the nightly release
+      - name: Upload the Windows assets to the draft nightly release
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_TAG: ${{ needs.nightly.outputs.tag }}
@@ -211,12 +292,32 @@ jobs:
           gh release upload "$env:NIGHTLY_TAG" @assets "dist\windows\SHA256SUMS-windows" --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
 
-  prune:
-    needs: nightly
-    if: (github.event_name == 'workflow_dispatch' || vars.ENABLE_NIGHTLY_RELEASES == 'true') && needs.nightly.result == 'success'
+  # Flip the draft to published once all platform uploads have finished (or even if Windows failed,
+  # as long as `nightly` created the draft), compatible with GitHub Immutable Releases.
+  publish:
+    needs: [nightly, nightly-windows]
+    if: always() && !cancelled() && ((github.event_name == 'schedule' && vars.ENABLE_NIGHTLY_RELEASES == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && needs.nightly.result == 'success' && needs.nightly.outputs.draft_created == 'true'
     runs-on: ubuntu-latest
+    environment: nightly
+    permissions:
+      contents: write
     steps:
-      - uses: actions/setup-node@v5
+      - name: Publish the nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NIGHTLY_TAG: ${{ needs.nightly.outputs.tag }}
+        run: gh release edit "$NIGHTLY_TAG" --draft=false
+
+  prune:
+    needs: [verify, test, nightly, publish]
+    if: always() && !cancelled() && ((github.event_name == 'schedule' && vars.ENABLE_NIGHTLY_RELEASES == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && needs.verify.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && (needs.publish.result == 'success' || (needs.nightly.result == 'skipped' && needs.publish.result == 'skipped'))
+    runs-on: ubuntu-latest
+    environment: nightly
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
       - name: Prune nightly prereleases and tags older than 14 days

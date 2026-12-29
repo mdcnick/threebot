@@ -15,7 +15,6 @@ import {
   parseLabFilter,
   parseProviderUsageLimits,
   SOURCE_META,
-  totalInputTokens,
   totalUsageTokens,
   USAGE_LAB_ORDER,
   USAGE_LABS,
@@ -40,7 +39,7 @@ import {
   type UsageSlice,
   type UsageSource,
 } from "../shared/usage.mts";
-import { dayIn, type AccountUsage } from "./bot-usage.mts";
+import { usageDays, type AccountUsage } from "./bot-usage.mts";
 
 export {
   classifyAccountLab,
@@ -113,127 +112,23 @@ const round4 = (n: number): number => Math.round(n * 10_000) / 10_000;
 const nonNegNumber = (value: unknown): number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 
-/** Total tokens for a single usage ledger row (uncached input + cached reads + cache writes + output). */
-export function rowTotalTokens(row: Pick<UsageRow, "input" | "cached" | "cacheWrite" | "output">): number {
-  return totalUsageTokens(row);
-}
-
-/** Input tokens including cache reads and cache creation tokens. */
-export function rowInputTokens(row: Pick<UsageRow, "input" | "cached" | "cacheWrite">): number {
-  return totalInputTokens(row);
-}
-
-/** Shift a `YYYY-MM-DD` calendar date by `deltaDays` (UTC calendar arithmetic, immune to DST). */
-export function addCalendarDays(ymd: string, deltaDays: number): string {
-  const [y, m, d] = ymd.split("-").map(Number);
-  const t = new Date(Date.UTC(y!, m! - 1, d! + deltaDays));
-  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`;
-}
-
-/** Inclusive list of `YYYY-MM-DD` calendar dates from `since` through `until` (capped at 90 days). */
-export function calendarDaysBetween(since: string, until: string): string[] {
-  if (since > until) return [until];
-  const out: string[] = [];
-  let cursor = since;
-  for (let i = 0; i < 90; i++) {
-    out.push(cursor);
-    if (cursor >= until) break;
-    cursor = addCalendarDays(cursor, 1);
-  }
-  return out;
-}
-
-/** Rolling `days` calendar days ending today in `timeZone` (oldest first). */
-export function rollingCalendarDays(days: number, timeZone: string | undefined, now = Date.now()): { since: string; until: string; days: string[] } {
-  const count = Math.max(1, Math.min(90, Math.round(days) || 7));
-  const today = dayIn(timeZone, now);
-  const list: string[] = [];
-  for (let back = count - 1; back >= 0; back--) {
-    list.push(addCalendarDays(today, -back));
-  }
-  return { since: list[0]!, until: list[list.length - 1]!, days: list };
-}
-
-type LabWeeklyLimit = {
-  lab: UsageLabId;
-  usedPercent: number;
-  resetsAt: string | null;
-  startsAt: string | null;
-  windowDays: number;
-  providerCount: number;
-};
-
-function pickPrimaryWeeklyWindow(provider: ParsedProviderLimit): ProviderLimitWindow | null {
-  if (provider.unavailable) return null;
-  const weekly = provider.windows.filter((w) => w.kind === "weekly");
-  if (!weekly.length) return null;
-  // Prefer an account-wide weekly window ("Weekly", "This week") over a model-specific qualifier ("Weekly · Fable").
-  const overall = weekly.find((w) => !w.label.includes("·"));
-  return overall ?? weekly[0]!;
-}
-
-function summarizeLabWeeklyLimits(providers: readonly ParsedProviderLimit[]): Map<UsageLabId, LabWeeklyLimit> {
-  const grouped = new Map<UsageLabId, ProviderLimitWindow[]>();
-  for (const provider of providers) {
-    const win = pickPrimaryWeeklyWindow(provider);
-    if (!win) continue;
-    const list = grouped.get(provider.lab) ?? [];
-    list.push(win);
-    grouped.set(provider.lab, list);
-  }
-
-  const result = new Map<UsageLabId, LabWeeklyLimit>();
-  for (const [lab, windows] of grouped) {
-    const avgPercent = windows.reduce((sum, w) => sum + w.usedPercent, 0) / windows.length;
-    const withReset = windows
-      .filter((w) => w.resetsAt !== null)
-      .sort((a, b) => Date.parse(a.resetsAt!) - Date.parse(b.resetsAt!));
-    const anchor = withReset[0] ?? windows[0]!;
-    result.set(lab, {
-      lab,
-      usedPercent: round2(avgPercent),
-      resetsAt: anchor.resetsAt,
-      startsAt: anchor.startsAt,
-      windowDays: anchor.windowDays ?? 7,
-      providerCount: windows.length,
-    });
-  }
-  return result;
-}
-
+/**
+ * Bot usage is strictly tokens/cost over a rolling window (7/30 days). Provider quota resets
+ * never anchor it and no limit percentage is scaled onto it: live quotas ship separately in
+ * `providers`/`limitBars` for the Provider limits section. The `limit*` fields stay in the
+ * payload as `false`/`null` so PWA bundles cached from before this change keep rendering.
+ */
 function resolveDateWindow({
   requestedDays,
   timeZone,
   now,
-  weeklyLimit,
 }: {
   requestedDays: number;
   timeZone: string | undefined;
   now: number;
-  weeklyLimit: { resetsAt: string | null; startsAt: string | null; windowDays: number } | null;
-}): { since: string; until: string; days: string[]; windowMode: "provider_reset" | "rolling"; resetsAt: string | null } {
-  const resetsAt = weeklyLimit?.resetsAt ?? null;
-  if (requestedDays === 7 && resetsAt) {
-    const resetMs = Date.parse(resetsAt);
-    const spanDays = weeklyLimit?.windowDays ?? 7;
-    if (weeklyLimit?.startsAt) {
-      const since = dayIn(timeZone, Date.parse(weeklyLimit.startsAt));
-      const until = dayIn(timeZone, resetMs);
-      const list = calendarDaysBetween(since, until);
-      if (since <= until && list.length <= 31) {
-        return { since, until, days: list, windowMode: "provider_reset", resetsAt };
-      }
-    }
-    // Use the provider reset window when resetsAt represents the active/upcoming weekly cycle.
-    const dayMs = 24 * 60 * 60 * 1000;
-    if (Number.isFinite(resetMs) && resetMs >= now - dayMs && resetMs <= now + (spanDays + 2) * dayMs) {
-      const until = dayIn(timeZone, resetMs);
-      const since = addCalendarDays(until, -spanDays);
-      return { since, until, days: calendarDaysBetween(since, until), windowMode: "provider_reset", resetsAt };
-    }
-  }
-  const rolling = rollingCalendarDays(requestedDays, timeZone, now);
-  return { ...rolling, windowMode: "rolling", resetsAt };
+}): { since: string; until: string; days: string[]; windowMode: "rolling"; resetsAt: string | null } {
+  const rolling = usageDays(requestedDays, timeZone, now);
+  return { ...rolling, windowMode: "rolling", resetsAt: null };
 }
 
 function normalizeBotMap(bots: BuildUsageDashboardInput["bots"]): Map<string, UsageBotMeta> {
@@ -588,7 +483,6 @@ function buildSingleLabView({
   lab,
   allRows,
   providers,
-  weeklyLimits,
   costRates,
   botsBySlug,
   requestedDays,
@@ -598,78 +492,32 @@ function buildSingleLabView({
   lab: UsageLabFilter;
   allRows: readonly UsageRow[];
   providers: readonly ParsedProviderLimit[];
-  weeklyLimits: ReadonlyMap<UsageLabId, LabWeeklyLimit>;
   costRates: { rateByLab: ReadonlyMap<UsageLabId, number>; accountCostByLab: ReadonlyMap<UsageLabId, number> };
   botsBySlug: ReadonlyMap<string, UsageBotMeta>;
   requestedDays: number;
   timeZone: string | undefined;
   now: number;
 }): UsageDashboardView {
-  const limitedLabs = USAGE_LAB_ORDER.filter((id) => weeklyLimits.has(id));
-
-  // Determine the anchor weekly limit window for date bounds.
-  let windowAnchor: { resetsAt: string | null; startsAt: string | null; windowDays: number } | null = null;
-  if (lab !== "all") {
-    const wl = weeklyLimits.get(lab);
-    if (wl) windowAnchor = { resetsAt: wl.resetsAt, startsAt: wl.startsAt, windowDays: wl.windowDays };
-  } else if (limitedLabs.length > 0) {
-    const withReset = limitedLabs
-      .map((id) => weeklyLimits.get(id)!)
-      .filter((wl) => wl.resetsAt !== null)
-      .sort((a, b) => Date.parse(a.resetsAt!) - Date.parse(b.resetsAt!));
-    const chosen = withReset[0] ?? weeklyLimits.get(limitedLabs[0]!)!;
-    windowAnchor = { resetsAt: chosen.resetsAt, startsAt: chosen.startsAt, windowDays: chosen.windowDays };
-  }
-
-  const window = resolveDateWindow({ requestedDays, timeZone, now, weeklyLimit: windowAnchor });
+  const window = resolveDateWindow({ requestedDays, timeZone, now });
   const dayIndexByYmd = new Map(window.days.map((d, i) => [d, i]));
 
   // Filter ledger rows to the active date window & lab filter.
   const filteredRows: Array<{ row: UsageRow; lab: UsageLabId; dayIndex: number; tokens: number }> = [];
-  const tokensByLabInWindow = new Map<UsageLabId, number>();
 
   for (const row of allRows) {
     const dayIndex = dayIndexByYmd.get(row.day);
     if (dayIndex === undefined) continue;
     const rowLab = classifyModelLab(row.model);
     if (lab !== "all" && rowLab !== lab) continue;
-    const tokens = rowTotalTokens(row);
+    const tokens = totalUsageTokens(row);
     filteredRows.push({ row, lab: rowLab, dayIndex, tokens });
-    tokensByLabInWindow.set(rowLab, (tokensByLabInWindow.get(rowLab) ?? 0) + tokens);
   }
 
-  // Only scale weekly provider limits onto the chart when viewing a weekly-aligned range (<= 7 days).
-  // Longer ranges (e.g. 30 days) show rolling token totals while live provider limits stay in `limitBars`/`providers`.
-  const allowWeeklyLimitScaling = requestedDays <= 7;
-  let hasLimit = false;
-  let limitPercent: number | null = null;
-  const labQuotaShare = new Map<UsageLabId, number>();
+  // Bot usage never carries a provider limit: tokens/cost only (additive nulls for cached bundles).
+  const hasLimit = false;
+  const limitPercent: number | null = null;
 
-  if (allowWeeklyLimitScaling) {
-    if (lab !== "all") {
-      const wl = weeklyLimits.get(lab);
-      if (wl) {
-        hasLimit = true;
-        limitPercent = wl.usedPercent;
-        labQuotaShare.set(lab, wl.usedPercent);
-      }
-    } else if (limitedLabs.length > 0) {
-      const labsWithUsage = [...tokensByLabInWindow.entries()]
-        .filter(([, tokens]) => tokens > 0)
-        .map(([id]) => id);
-      const everyUsedLabHasLimit = labsWithUsage.every((id) => weeklyLimits.has(id));
-      if (everyUsedLabHasLimit) {
-        hasLimit = true;
-        const totalPct = limitedLabs.reduce((sum, id) => sum + weeklyLimits.get(id)!.usedPercent, 0);
-        limitPercent = round2(totalPct / limitedLabs.length);
-        for (const id of limitedLabs) {
-          labQuotaShare.set(id, weeklyLimits.get(id)!.usedPercent / limitedLabs.length);
-        }
-      }
-    }
-  }
-
-  // Enrich each row with scaled weekly limit % and estimated USD cost.
+  // Enrich each row with estimated USD cost (no limit scaling: Bot usage is tokens/cost only).
   let totalTokens = 0;
   let inputTokens = 0;
   let uncachedInputTokens = 0;
@@ -689,9 +537,7 @@ function buildSingleLabView({
     const rate = costRates.rateByLab.get(rowLab) ?? 0;
     const costUsd = rate > 0 ? tokens * rate : 0;
 
-    const labTokens = tokensByLabInWindow.get(rowLab) ?? 0;
-    const quotaPct = labQuotaShare.get(rowLab) ?? 0;
-    const limitPct = hasLimit && labTokens > 0 && quotaPct > 0 ? (tokens / labTokens) * quotaPct : 0;
+    const limitPct = 0;
 
     totalTokens += tokens;
     inputTokens += inp;
@@ -799,7 +645,7 @@ function buildAccountsSummary({
   let botTokens = 0;
   for (const row of rows) {
     if (row.day >= since && row.day <= until) {
-      botTokens += rowTotalTokens(row);
+      botTokens += totalUsageTokens(row);
     }
   }
   const totalTokens = sortedAccounts.reduce((sum, acct) => sum + totalUsageTokens(acct), 0);
@@ -838,20 +684,15 @@ export function buildUsageDashboard(input: BuildUsageDashboardInput): UsageDashb
   const providers = input.providerConfig
     ? mergeProviderUsageWithConfig(parsedLimits, input.providerConfig)
     : parsedLimits;
-  const weeklyLimits = summarizeLabWeeklyLimits(providers);
   const costRates = buildLabCostRates(input.accounts);
   const botsBySlug = normalizeBotMap(input.bots);
-  const rolling = rollingCalendarDays(requestedDays, resolvedTimeZone, now);
+  const rolling = usageDays(requestedDays, resolvedTimeZone, now);
 
-  // Discover which concrete labs have usage or active T3 limits.
-  const activeProvidersByLab = new Set<UsageLabId>();
-  for (const p of providers) {
-    if (!p.unavailable && p.windows.length > 0) activeProvidersByLab.add(p.lab);
-  }
-
-  const candidateLabs = new Set<UsageLabId>(activeProvidersByLab);
+  // Bot usage tabs are model families discovered from the ledger rows only. A provider that
+  // merely reports limits never creates a tab (its limits still ship in `response.providers`).
+  const candidateLabs = new Set<UsageLabId>();
   for (const row of input.rows) {
-    if (rowTotalTokens(row) > 0 || nonNegNumber(row.turns) > 0) {
+    if (totalUsageTokens(row) > 0 || nonNegNumber(row.turns) > 0) {
       candidateLabs.add(classifyModelLab(row.model));
     }
   }
@@ -863,16 +704,14 @@ export function buildUsageDashboard(input: BuildUsageDashboardInput): UsageDashb
       lab: labId,
       allRows: input.rows,
       providers,
-      weeklyLimits,
       costRates,
       botsBySlug,
       requestedDays,
       timeZone: resolvedTimeZone,
       now,
     });
-    const hasActiveLimit = view.hasLimit || view.limitBars.length > 0;
     const hasUsage = view.totalTokens > 0 || view.turns > 0;
-    if (hasUsage || hasActiveLimit) {
+    if (hasUsage) {
       concreteViews.set(labId, view);
     }
   }
@@ -881,7 +720,6 @@ export function buildUsageDashboard(input: BuildUsageDashboardInput): UsageDashb
     lab: "all",
     allRows: input.rows,
     providers,
-    weeklyLimits,
     costRates,
     botsBySlug,
     requestedDays,
@@ -914,9 +752,9 @@ export function buildUsageDashboard(input: BuildUsageDashboardInput): UsageDashb
       shortLabel: meta.shortLabel,
       color: meta.color,
       hasUsage: view.totalTokens > 0 || view.turns > 0,
-      hasLimit: view.hasLimit || view.limitBars.length > 0,
-      limitPercent: view.limitPercent,
-      resetsAt: view.resetsAt,
+      hasLimit: false,
+      limitPercent: null,
+      resetsAt: null,
       totalTokens: view.totalTokens,
       costUsd: view.costUsd,
     });
@@ -931,7 +769,6 @@ export function buildUsageDashboard(input: BuildUsageDashboardInput): UsageDashb
       lab: requestedLab,
       allRows: input.rows,
       providers,
-      weeklyLimits,
       costRates,
       botsBySlug,
       requestedDays,

@@ -3,6 +3,13 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
+# A new push to a pull request stops the run it replaces, which otherwise holds 18 of the
+# organization's 20 job slots. Every commit on main still gets its full run.
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 jobs:
   check:
     name: check (${{ matrix.env.os }}, ${{ matrix.env.node }}, ${{ matrix.part }})
@@ -19,8 +26,10 @@ jobs:
         # The gate's parts run side by side; web tests are split by file across four jobs.
         part: ["web-tests:1/4", "web-tests:2/4", "web-tests:3/4", "web-tests:4/4", "fixture", "rest"]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ matrix.env.node }}
           cache: npm

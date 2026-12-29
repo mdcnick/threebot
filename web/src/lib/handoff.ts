@@ -1,5 +1,5 @@
 import type { ThreadData } from "../store/context";
-import { botDelivery } from "./botMessages";
+import { botDelivery, selfSent } from "./botMessages";
 
 export type HandoffStatus = "sent" | "waiting" | "replied" | "failed" | "stopped" | "noReply" | "timeout";
 export const REPLY_WINDOW = 10 * 60_000;
@@ -35,7 +35,8 @@ function index(history: History) {
     replies.set(item.runId, destinations);
   }
   for (const item of Object.values(history.items)) {
-    if (item.type !== "user_message" || typeof item.senderThreadId !== "string") continue;
+    // A message the thread sent itself is no handoff from a peer (#555).
+    if (item.type !== "user_message" || typeof item.senderThreadId !== "string" || selfSent(item)) continue;
     const id = item.messageId || item.id;
     const run = byMessage.get(id) ?? (item.runId ? history.runs[item.runId] : undefined);
     // A turn may consume several queued messages. Only claim a reply when we can attribute it.

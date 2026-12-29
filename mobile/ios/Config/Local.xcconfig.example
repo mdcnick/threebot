@@ -1,0 +1,4 @@
+// Copy to Local.xcconfig (git-ignored) and fill in. The gateway's APNS_BUNDLE_ID must match
+// THREEBOT_BUNDLE_ID, and the APNs key (APNS_KEY_FILE) must belong to THREEBOT_DEVELOPMENT_TEAM.
+THREEBOT_BUNDLE_ID = com.example.threebot
+THREEBOT_DEVELOPMENT_TEAM = ABCDE12345

@@ -172,11 +172,13 @@ irm https://threebot.dev/install.ps1 | iex
   threebot service install
   threebot service restart
   ```
-- **App sleeps when lid closes:** macOS suspends background services during sleep. For 24/7 routines and phone access, pair a linked always-on machine in **Settings → Machines** or keep your Mac awake when plugged in.
+- **App sleeps when lid closes:** macOS suspends background services during sleep. For 24/7 routines and phone access, pair a linked always-on machine in **Settings → Machines** or keep your Mac awake when plugged in. [Run scheduled AI routines 24/7](home-server-routines.md) covers a Mac mini, a Linux home server and TrueNAS.
 
 ---
 
 ## 6. Tailscale & Cloudflare Remote Access
+
+For gateway HTTP 502 errors between machines, node join codes and private vs. relay addresses, see [Remote connections → Troubleshooting](remote-connections.md#troubleshooting).
 
 ### Tailscale Serve issues
 
@@ -186,7 +188,7 @@ irm https://threebot.dev/install.ps1 | iex
 
 ### Cloudflare Quick Tunnel & Cloudflare Access issues
 
-- **Quick tunnel won't start:** Set a Threebot password first (`threebot password` or **Settings → Remote access**). If `cloudflared` cannot connect, ensure outbound TCP/443 (HTTP/2) is allowed.
+- **Quick tunnel won't start:** Set a Threebot password first (`threebot password` or **Settings → Remote access**). If `cloudflared` cannot connect, ensure outbound TCP/7844 (HTTP/2) is allowed.
 - **Cloudflare Access rejects valid logins (`403` / sign-in loop):**
   - `CF_ACCESS_TEAM_DOMAIN` must be `<team>.cloudflareaccess.com` (no `https://`, no trailing slash).
   - `CF_ACCESS_AUD` must match the Application Audience (AUD) Tag from Zero Trust → Access → Applications.
@@ -202,7 +204,7 @@ irm https://threebot.dev/install.ps1 | iex
 2. Open **Settings → Notifications**:
    - Check **Permission** (`granted`), **Subscription** (`active`), and **Subscribed devices** count.
    - Click **Send test notification** and read the exact error returned if it fails.
-3. **Apple Push rejects localhost contact:** Set `APP_URL=https://<your-host>` or `VAPID_SUBJECT=mailto:you@example.com` in `~/.threebot/.env` and restart.
+3. **Push contact:** Apple rejects pushes signed with a localhost contact. With nothing set, an install that has only been opened at a local address such as `http://localhost` signs them as `https://threebot.dev`. To name your own contact, set `APP_URL=https://<your-host>` or `VAPID_SUBJECT=mailto:you@example.com` in `~/.threebot/.env` and restart.
 4. **Reset a broken subscription:** Toggle **Push notifications** **Off**, wait a second (the gateway deletes the stale endpoint), then toggle **On** again.
 5. **No alert for a specific Bot or routine:**
    - Check **Bot Details → Notifications** is enabled.
@@ -256,3 +258,15 @@ Every release install lives under `~/.threebot/runtime/versions/<version>`, with
 - **The draft or its destination changed.** Choose **Review latest** if another device saved changes. If a Bot moved, its name changed or the gateway now uses a different sender, choose **Edit**, check both ends and select **Save and review**.
 - **Send failed.** Check the sender, recipient and provider configuration. Once the problem is fixed, edit and save the draft again.
 - **Delivery unconfirmed.** Check the recipient’s conversation or the Resend or Twilio dashboard before making another copy. **Try again** is available only for Bot handoffs. It reuses the original command ID so T3 can recognize a duplicate.
+
+---
+
+## 11. Reporting Threebot Bugs & Hearing When They're Fixed
+
+- **Where is the setting?** **Settings → General → GitHub issue feedback**: *Ask in chat* (the default) shows a review card when a Bot runs into a Threebot bug or you share feedback, *Send in background* files it with your signed-in `gh` account, and *Off* hides the cards and removes the tool from Bots.
+- **No GitHub CLI?** Choose **Open on GitHub** on the card to file it in your browser. Afterwards, paste the issue number or link (`359`, `#359` or `https://github.com/swk-tools/threebot/issues/359`) into **Filed it? Link the issue** so Threebot can tell you when it's fixed. Only issues in `swk-tools/threebot` are accepted.
+- **Already reported?** Before a card appears, Threebot looks for similar open issues (for at most about 3 seconds; offline or rate-limited lookups are skipped). Matches show on the card. **Follow #N** links your report to the existing issue instead of filing a duplicate, and background sending holds a likely duplicate for you to review.
+- **What's added to the issue?** One footer line: Threebot version, update channel, operating system and CPU type, and, when filed from the app, whether it's an installed app or a browser tab on a phone or a computer. Never paths, hostnames, emails or chat content. Text that looks like a token or private key is refused.
+- **When is a report "shipped"?** Each release carries an offline list of the issues it fixes, built from the release's git history (commits that say `Fixes #N`, `Closes #N` or `Resolves #N`, and merged `fix/N-…` branches). When the version you run contains the fix, the Bot's chat shows **Shipped in Threebot vX.Y.Z** under your report, and What's New lists it under **From your reports**. A fix that's only in a newer version is never announced, and Nightly builds count every fix merged before them. Nothing is sent to GitHub or a model to work this out.
+- **Answering it:** **Looks fixed** closes the loop. **Still seeing it** opens a comment box on the original issue and copies a short "Retested on Threebot vX.Y.Z" note to paste there, so the follow-up stays on one issue. **Ask <Bot> to check** only puts a draft in the message box; nothing is sent until you press Send. If you said it's still broken, you're asked again only when a new fix for that issue lands (not when the same fix moves from Nightly to Stable). After a downgrade or a switch to an older channel, the card hides until you're back on a version with the fix.
+- **Before updating:** when the release notes of an available update mention one of your open reports, **Settings → Updates** says **Includes your report #N** next to the update button.

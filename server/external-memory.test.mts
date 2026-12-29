@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import type { AddressInfo } from 'node:net';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
@@ -16,6 +16,10 @@ import { createExternalMemoryRoutes } from './routes/external-memory.mts';
 import { blockedAddress, pinnedFetch } from './external-fetch.mts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Wait for `done`, by a deadline rather than a count of short sleeps, which a loaded CI runner stretches. */
+async function until(done: () => boolean | Promise<boolean>, timeoutMs = 10_000) {
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline && !(await done());) await sleep(25);
+}
 const webhook = (patch: Partial<ExternalMemorySettings> = {}): ExternalMemorySettings => externalMemorySettings({ provider: 'http-webhook', endpoint: 'http://127.0.0.1:9/remember', ...patch });
 const mcp = (patch: Partial<ExternalMemorySettings> = {}): ExternalMemorySettings => externalMemorySettings({ provider: 'mcp', endpoint: 'http://127.0.0.1:9/mcp', tool: 'retain', textArgument: 'content', ...patch });
 const bot = (slug: string, externalMemory?: Record<string, unknown>) => ({ slug, name: slug[0].toUpperCase() + slug.slice(1), projectId: `project-${slug}`, mainThreadId: `thread-${slug}`, externalMemory });
@@ -25,10 +29,25 @@ const approvedBot = (slug: string, settings: ExternalMemorySettings, extra: Reco
   return bot(slug, { enabled: true, ...extra, namespace, approval: retainDestinationFingerprint(settings, namespace) });
 };
 
+/** Workers each test stops, and waits for, before its folder goes: node:test runs after-hooks in the order they were added. */
+const stopFirst = new WeakMap<TestContext, Array<() => Promise<void>>>();
 async function dir(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'external-memory-test-'));
-  t.after(async () => { const { rm } = await import('node:fs/promises'); await rm(root, { recursive: true, force: true }); });
+  const workers: Array<() => Promise<void>> = [];
+  stopFirst.set(t, workers);
+  t.after(async () => {
+    // A worker still marking a sent turn writes into this folder; Windows then refuses to remove it (ENOTEMPTY).
+    await Promise.all(workers.map((stop) => stop()));
+    // A removal that still loses the race is left to the OS: cleanup never fails an otherwise passing test.
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
+  });
   return root;
+}
+/** Stop this worker when the test ends, and before its folder is removed. */
+function stopAfter(t: TestContext, worker: { stop(): Promise<void> }) {
+  const workers = stopFirst.get(t);
+  if (workers) workers.push(() => worker.stop());
+  else t.after(() => worker.stop());
 }
 
 /** One completed run with a secret requested inside it, which must never be retained. */
@@ -108,7 +127,7 @@ test('disabled is nothing at all: no subscription, no projection read, no send',
     getSettings: async () => ({ externalMemory: { provider: 'none' } }), listBots: async () => [bot('alpha', { enabled: true })],
     now: () => '2026-12-12T09:00:00.000Z', retryMs: 5,
   });
-  t.after(() => worker.stop());
+  stopAfter(t, worker);
   assert.equal(await worker.refresh(), false);
   assert.equal(streams, 0);
   assert.equal(reads, 0);
@@ -120,7 +139,7 @@ test('disabled is nothing at all: no subscription, no projection read, no send',
     getSettings: async () => ({ externalMemory: webhook() }), listBots: async () => [bot('alpha')],
     now: () => '2026-12-12T09:00:00.000Z', retryMs: 5,
   });
-  t.after(() => second.stop());
+  stopAfter(t, second);
   assert.equal(await second.refresh(), false);
   assert.equal(streams, 0);
 });
@@ -143,11 +162,11 @@ test('a completed turn is sent once, with no secret, and a repeated read sends n
     now: () => '2026-12-12T09:00:00.000Z', retryMs: 5,
     fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response('', { status: 200 }); }) as typeof fetch,
   });
-  t.after(() => worker.stop());
+  stopAfter(t, worker);
   assert.equal(await worker.refresh(), true);
   await worker.recordEnabled('alpha');
   listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't1' } });
-  for (let i = 0; i < 50 && sent.length === 0; i++) await sleep(10);
+  await until(() => sent.length !== 0);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].namespace, 'bot:alpha');
   assert.ok(!JSON.stringify(sent[0]).includes('hunter2-should-never-travel'), 'request_secret text is never retained');
@@ -179,7 +198,7 @@ test('two updates for one thread while a send is in flight still send the turn o
     // A provider slow enough that the second update is read while the first send is still out.
     fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); await sleep(60); return new Response('', { status: 200 }); }) as typeof fetch,
   });
-  t.after(() => worker.stop());
+  stopAfter(t, worker);
   assert.equal(await worker.refresh(), true);
   await worker.recordEnabled('alpha');
   listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't1' } });
@@ -208,7 +227,7 @@ test('a history read before the worker started is never backfilled', async (t) =
     now: () => '2026-12-12T11:00:00.000Z', retryMs: 5,
     fetchImpl: (async () => { sent++; return new Response('', { status: 200 }); }) as typeof fetch,
   });
-  t.after(() => worker.stop());
+  stopAfter(t, worker);
   await worker.refresh();
   listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't1' } });
   await sleep(150);
@@ -248,20 +267,19 @@ test('eligibility uses the loaded start time, not the clock at the moment of the
   // has moved to 11:00. Reading `now()` there (the old bug) drops the turn and never writes the file.
   let clock = '2026-12-12T09:00:00.000Z';
   const h = harness({ root, nowIso: () => clock, bots: [bot('alpha', { enabled: true })], settings: webhook() });
-  t.after(() => h.worker.stop());
+  stopAfter(t, h.worker);
   assert.equal(await h.worker.refresh(), true);
   await h.worker.recordEnabled('alpha');
   clock = '2026-12-12T11:00:00.000Z';
   h.update('thread-alpha', 't1');
-  for (let i = 0; i < 100 && h.sent.length === 0; i++) await sleep(10);
+  await until(() => h.sent.length !== 0);
   assert.equal(h.sent.length, 1, 'a turn that finished after retain started goes out');
   // The send and the mark are two steps: wait for the watermark to reach disk, not just for the send.
   let persisted: any = null;
-  for (let i = 0; i < 200; i++) {
+  await until(async () => {
     persisted = JSON.parse(await readFile(join(root, 'state.json'), 'utf8').catch(() => 'null'));
-    if (persisted?.watermarks?.alpha === '2026-12-12T10:00:00.000Z') break;
-    await sleep(10);
-  }
+    return persisted?.watermarks?.alpha === '2026-12-12T10:00:00.000Z';
+  });
   assert.equal(persisted.version, 3);
   assert.equal(persisted.watermarks.alpha, '2026-12-12T10:00:00.000Z');
   assert.equal(persisted.notBefore.alpha, '2026-12-12T09:00:00.000Z', 'the lower bound is the moment this Bot opted in');
@@ -272,7 +290,7 @@ test('the per-Bot watermark keeps an evicted turn from being sent again', async 
   // `retained` was trimmed: only the watermark remembers that this Bot is already up to 10:00.
   await writeFile(join(root, 'state.json'), JSON.stringify({ version: 3, since: '2026-12-12T09:00:00.000Z', watermarks: { alpha: '2026-12-12T10:00:00.000Z' }, notBefore: { alpha: '2026-12-12T09:00:00.000Z' }, retained: [] }));
   const old = harness({ root, runAt: '2026-12-12T09:30:00.000Z', nowIso: () => '2026-12-12T11:00:00.000Z', bots: [bot('alpha', { enabled: true })], settings: webhook() });
-  t.after(() => old.worker.stop());
+  stopAfter(t, old.worker);
   assert.equal(await old.worker.refresh(), true);
   old.update('thread-alpha', 't1');
   await sleep(150);
@@ -280,10 +298,10 @@ test('the per-Bot watermark keeps an evicted turn from being sent again', async 
 
   // A turn after the watermark still goes out.
   const fresh = harness({ root, runId: 'run-2', runAt: '2026-12-12T10:30:00.000Z', nowIso: () => '2026-12-12T11:00:00.000Z', bots: [bot('alpha', { enabled: true })], settings: webhook() });
-  t.after(() => fresh.worker.stop());
+  stopAfter(t, fresh.worker);
   assert.equal(await fresh.worker.refresh(), true);
   fresh.update('thread-alpha', 't2');
-  for (let i = 0; i < 50 && fresh.sent.length === 0; i++) await sleep(10);
+  await until(() => fresh.sent.length !== 0);
   assert.equal(fresh.sent.length, 1);
   assert.equal(fresh.sent[0].runId, 'run-2');
 });
@@ -315,7 +333,7 @@ test('a Bot that opts in later is not sent turns from before it did', async (t) 
     now: () => clock, retryMs: 5,
     fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response('', { status: 200 }); }) as typeof fetch,
   });
-  t.after(() => worker.stop());
+  stopAfter(t, worker);
   assert.equal(await worker.refresh(), true);
   await worker.recordEnabled('alpha');
   clock = '2026-12-12T11:00:00.000Z';
@@ -327,7 +345,7 @@ test('a Bot that opts in later is not sent turns from before it did', async (t) 
 
   runAt = '2026-12-12T11:30:00.000Z';
   listener!({ kind: 'thread.updated', thread: { id: 'thread-beta', projectId: 'project-beta', updatedAt: 'b2' } });
-  for (let i = 0; i < 50 && sent.length === 0; i++) await sleep(10);
+  await until(() => sent.length !== 0);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].bot.slug, 'beta');
   assert.equal(sent[0].occurredAt, '2026-12-12T11:30:00.000Z');
@@ -354,12 +372,12 @@ test('a changed machine-wide destination pauses an enabled Bot until it is confi
     now: () => '2026-12-12T12:00:00.000Z', retryMs: 5, logger: () => {},
     fetchImpl: (async (_url: string, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response('', { status: 200 }); }) as typeof fetch,
   });
-  t.after(() => worker.stop());
+  stopAfter(t, worker);
   await worker.refresh();
   await worker.recordEnabled('alpha');
 
   listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't1' } });
-  for (let i = 0; i < 50 && sent.length === 0; i++) await sleep(10);
+  await until(() => sent.length !== 0);
   assert.equal(sent.length, 1, 'the approved destination receives the turn');
 
   // Someone edits the machine-wide endpoint from another Bot's tab.
@@ -373,14 +391,14 @@ test('a changed machine-wide destination pauses an enabled Bot until it is confi
   alpha = approvedBot('alpha', settings);
   runId = 'run-3';
   listener!({ kind: 'thread.updated', thread: { id: 'thread-alpha', projectId: 'project-alpha', updatedAt: 't3' } });
-  for (let i = 0; i < 50 && sent.length === 1; i++) await sleep(10);
+  await until(() => sent.length !== 1);
   assert.equal(sent.length, 2);
 });
 
 test('only the Bot main conversation is retained, not side chats or subagent threads', async (t) => {
   const root = await dir(t);
   const h = harness({ root, nowIso: () => '2026-12-12T09:00:00.000Z', bots: [bot('alpha', { enabled: true })], settings: webhook() });
-  t.after(() => h.worker.stop());
+  stopAfter(t, h.worker);
   await h.worker.refresh();
   await h.worker.recordEnabled('alpha');
   h.update('thread-side-chat', 't1');
@@ -730,7 +748,7 @@ test('a worker state file that lost this Bot’s cutoff does not send its older 
   // The file predates Beta (only Alpha is in it): the missing key must not fall back to Alpha's start.
   const h = await restoreWorker({ root, sent, botConfig, runAt: '2026-12-12T10:00:00.000Z', runId: 'run-lost', nowIso: () => '2026-12-12T11:00:00.000Z',
     state: { version: 3, since: '2026-12-12T09:00:00.000Z', watermarks: {}, notBefore: { alpha: '2026-12-12T09:00:00.000Z' }, retained: [] } });
-  t.after(() => h.worker.stop());
+  stopAfter(t, h.worker);
   h.update('b1');
   await sleep(200);
   assert.equal(sent.length, 0, 'a turn from before Beta opted in stays private even without its worker key');
@@ -745,7 +763,7 @@ test('an older backup of the state file cannot re-open turns from before a re-en
   const sent: RetainPayload[] = [];
   const h = await restoreWorker({ root, sent, botConfig, runAt: '2026-12-12T10:00:00.000Z', runId: 'run-stale', nowIso: () => '2026-12-12T12:00:00.000Z',
     state: { version: 3, since: '2026-12-12T09:00:00.000Z', watermarks: {}, notBefore: { beta: '2026-12-12T09:00:00.000Z' }, retained: [] } });
-  t.after(() => h.worker.stop());
+  stopAfter(t, h.worker);
   h.update('b1');
   await sleep(200);
   assert.equal(sent.length, 0, 'the approval time wins over the stale worker key');
@@ -759,9 +777,9 @@ test('an unchanged approval is not re-gated when the worker restarts', async (t)
   const sent: RetainPayload[] = [];
   const h = await restoreWorker({ root, sent, botConfig, runAt: '2026-12-12T10:00:00.000Z', runId: 'run-ok', nowIso: () => '2026-12-12T12:00:00.000Z',
     state: { version: 3, since: '2026-12-12T09:00:00.000Z', watermarks: {}, notBefore: { beta: '2026-12-12T09:00:00.000Z' }, retained: [] } });
-  t.after(() => h.worker.stop());
+  stopAfter(t, h.worker);
   h.update('b1');
-  for (let i = 0; i < 60 && sent.length === 0; i++) await sleep(10);
+  await until(() => sent.length !== 0);
   assert.equal(sent.length, 1, 'a Bot that was already on keeps delivering after a restart');
   assert.equal(sent[0].runId, 'run-ok');
 });

@@ -75,3 +75,25 @@ APP_URL=https://bot.example.com
 - **On your phone,** add `https://bot.example.com` to the home screen. Notifications work because it's HTTPS. Google sign-in happens inside the app the first time, then again when the Access session runs out.
 - **The quick-tunnel link** in Settings isn't behind Access, so it still uses the password. You don't need it once your own domain works.
 - **Turning it off:** remove the three `CF_ACCESS_*` lines and restart Threebot, then delete the Access application and the tunnel route in Cloudflare.
+
+## FAQ
+
+### How do I put a self-hosted app like Threebot behind Google sign-in?
+
+Run a Cloudflare Tunnel from the machine to your own domain, create a Cloudflare Access application for that address with Google as its only login method, then set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` and `CF_ACCESS_EMAILS` in Threebot and restart it. Nobody reaches the app until Google has signed them in.
+
+### Is Cloudflare Access free for a personal setup?
+
+Yes. Cloudflare Zero Trust's free plan covers up to 50 people, and the tunnel itself costs nothing. You only need a domain on Cloudflare, on any plan.
+
+### Does it work with a personal Gmail account, or only Google Workspace?
+
+A personal Gmail account works: this guide uses Cloudflare's Google login, which accepts any Google account. List the addresses you allow in both the Access policy and `CF_ACCESS_EMAILS`. With a Workspace domain you can use Cloudflare's Google Workspace login instead.
+
+### What does Threebot check besides Cloudflare's login page?
+
+Every request must carry Cloudflare's signed token. Threebot verifies its signature against your team's public keys, that its audience matches your AUD tag, that it hasn't expired, and that its email is on your `CF_ACCESS_EMAILS` list. A request that reaches the app without a valid token doesn't get in.
+
+### How often will my phone ask me to sign in again?
+
+Only when the Access session ends. Set **Session Duration** on the Access application to something long, such as one month, and the Home Screen app stays signed in until then.

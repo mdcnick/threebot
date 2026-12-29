@@ -65,10 +65,24 @@ export type DotContext = {
   quiet?: boolean;
 };
 
+const USER_FACING_KINDS = new Set([
+  "user_input", "command", "file-change", "file_change", "file-read", "file_read",
+  "permission", "mcp-elicitation", "mcp_elicitation", "approval", "secret", "auth_refresh",
+]);
+const isUserFacingShellRequest = (req: { kind?: unknown; status?: unknown; responseCapability?: { type?: unknown } | null } | null | undefined) =>
+  !!req
+  && (req.status === undefined || req.status === "pending")
+  && req.responseCapability?.type !== "not_resumable"
+  && (typeof req.kind !== "string" || !req.kind || USER_FACING_KINDS.has(req.kind));
+
 /** The highest-priority dot a thread contributes, or null when it has nothing to say. */
 export function threadDot(thread: ThreadShell | undefined, { viewed = false, quiet = false }: DotContext = {}): NotificationDot | null {
   if (!thread || thread.archivedAt) return null;
-  if (thread.pendingRuntimeRequest) return { state: "needs_you", seen: false };
+  if (
+    isUserFacingShellRequest(thread.pendingRuntimeRequest)
+    || (Array.isArray(thread.pendingRuntimeRequests) && thread.pendingRuntimeRequests.some(isUserFacingShellRequest))
+    || (Array.isArray(thread.pendingQuestionRequestIds) && thread.pendingQuestionRequestIds.some((id) => typeof id === "string" && id.length > 0))
+  ) return { state: "needs_you", seen: false };
   const working = isThreadWorking(thread);
   const failed = failureAt(thread);
   if (!working && failed) return { state: "failed", seen: viewed || !after(failed, thread.lastVisitedAt) };

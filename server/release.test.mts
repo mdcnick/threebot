@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -23,10 +24,19 @@ import {
   parseNightlyVersion,
   parseReleaseChannel,
   prune,
+  pruneWindowsInstallerDownloads,
   readLink,
+  readWindowsUpdateRecord,
   rollback,
+  run,
   runtimePaths,
   startUpdateChecks,
+  startUpdater,
+  updaterLauncher,
+  switchVersion,
+  tarCommand,
+  WINDOWS_UPDATE_RECORD,
+  windowsRolledBack,
   updateLogFile,
   validateWindowsReleaseUrl,
   WINDOWS_INSTALLER_FLAGS,
@@ -79,7 +89,9 @@ function fakeArchive(version: string) {
   writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "threebot", version }));
   writeFileSync(path.join(root, "server", "package.json"), JSON.stringify({ name: "bot-gateway", version }));
   const file = path.join(dir, "a.tar.gz");
-  assert.equal(spawnSync("tar", ["-czf", file, "-C", dir, `threebot-${version}`], { env: { ...process.env, COPYFILE_DISABLE: "1" } }).status, 0);
+  // The same tar and relative names installRelease uses, so this works under Git Bash's GNU tar too.
+  const packed = spawnSync(tarCommand(), ["-czf", "a.tar.gz", `threebot-${version}`], { cwd: dir, env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  assert.equal(packed.status, 0, String(packed.stderr ?? packed.error));
   return readFileSync(file);
 }
 const serveFiles = (files: Record<string, Buffer>): FetchBytes => async (url) => {
@@ -853,4 +865,394 @@ test("update routes expose installKind, run verified Windows installer updates, 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("tarCommand uses Windows' own bsdtar so Git Bash's GNU tar never reads C:\\ as a remote host", () => {
+  assert.equal(tarCommand({ platform: "linux", env: {} }), "tar");
+  assert.equal(tarCommand({ platform: "darwin", env: {} }), "tar");
+  const seen: string[] = [];
+  const bsdtar = tarCommand({ platform: "win32", env: { SystemRoot: "D:\\Windows" }, exists: (file) => { seen.push(file); return true; } });
+  assert.equal(bsdtar, "D:\\Windows\\System32\\tar.exe");
+  assert.deepEqual(seen, ["D:\\Windows\\System32\\tar.exe"]);
+  // No System32 tar (a stripped image): fall back to PATH; installRelease passes relative names, so GNU tar copes.
+  assert.equal(tarCommand({ platform: "win32", env: { SystemRoot: "C:\\Windows" }, exists: () => false }), "tar");
+  // A relative SystemRoot is never trusted as an absolute tool path.
+  assert.equal(tarCommand({ platform: "win32", env: { SystemRoot: "Windows" }, exists: () => true }), "tar");
+  if (process.platform === "win32") assert.match(tarCommand(), /System32[\\/]tar\.exe$/i);
+});
+
+/** A fake installed version folder with a file inside, to prove a link swap never deletes through the link. */
+function versionDir(home: string, version: string) {
+  const dir = path.join(runtimePaths(home).versions, version);
+  mkdirSync(path.join(dir, "server"), { recursive: true });
+  writeFileSync(path.join(dir, "server", "cli.mjs"), `// ${version}`);
+  writeFileSync(path.join(dir, ".install-complete"), "ok\n");
+  return dir;
+}
+
+test("swapping current and previous replaces only the links (junctions on Windows), never what they point at", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "tb-swap-"));
+  try {
+    const paths = runtimePaths(home);
+    const v1 = versionDir(home, "1.0.0"), v2 = versionDir(home, "1.0.1");
+    assert.equal(await activate(v1, home), null);
+    assert.equal(await activate(v2, home), v1);
+    for (const link of [paths.current, paths.previous]) {
+      assert.ok(lstatSync(link).isSymbolicLink(), `${path.basename(link)} is a link (a junction on Windows)`);
+    }
+    // Reads through the link reach the version folder.
+    assert.equal(readFileSync(path.join(paths.current, "server", "cli.mjs"), "utf8"), "// 1.0.1");
+    assert.equal(await rollback(home), v1);
+    assert.equal(await readLink(paths.current), v1);
+    assert.equal(existsSync(paths.previous), false);
+    // Both version folders and their files survived every swap and the removal of `previous`.
+    assert.equal(readFileSync(path.join(v1, "server", "cli.mjs"), "utf8"), "// 1.0.0");
+    assert.equal(readFileSync(path.join(v2, "server", "cli.mjs"), "utf8"), "// 1.0.1");
+    // No temporary or set-aside links are left beside them.
+    assert.deepEqual(readdirSync(paths.runtime).sort(), ["current", "versions"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a real folder where current should be is refused rather than deleted", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "tb-swap-real-"));
+  try {
+    const paths = runtimePaths(home);
+    const v1 = versionDir(home, "1.0.0");
+    mkdirSync(paths.current, { recursive: true });
+    writeFileSync(path.join(paths.current, "keep.txt"), "user data");
+    await assert.rejects(activate(v1, home), /real folder/);
+    assert.equal(readFileSync(path.join(paths.current, "keep.txt"), "utf8"), "user data");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("switchVersion keeps a version that answers and rolls a silent one back, end to end on real links", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "tb-switch-"));
+  try {
+    const paths = runtimePaths(home);
+    const v1 = versionDir(home, "1.0.0"), v2 = versionDir(home, "1.0.1");
+    versionDir(home, "0.9.0"); // an old version prune should remove
+    await activate(v1, home);
+    const log: string[] = [];
+    const restarts: (string | null)[] = [];
+    // The "service" runs whatever current points at; the health check sees that version.
+    const running = async () => path.basename((await readLink(paths.current))!);
+    const restart = async () => { restarts.push(await running()); };
+
+    // 1.0.1 answers: kept, and versions other than current and previous are pruned.
+    const ok = await switchVersion(v2, { home, version: "1.0.1", restart, log: (l) => log.push(l), healthy: async (want) => (await running()) === (want ?? (await running())) });
+    assert.deepEqual(ok, { ok: true, removed: ["0.9.0"] });
+    assert.equal(await readLink(paths.current), v2);
+    assert.deepEqual(restarts, ["1.0.1"]);
+
+    // 1.0.2 never answers: current goes back to 1.0.1, which is restarted and answers.
+    const v3 = versionDir(home, "1.0.2");
+    const asked: (string | null)[] = [];
+    const bad = await switchVersion(v3, {
+      home,
+      version: "1.0.2",
+      restart,
+      log: (l) => log.push(l),
+      healthy: async (want) => { asked.push(want); return want === null && (await running()) === "1.0.1"; },
+    });
+    assert.deepEqual(bad, { ok: false, back: v2, backHealthy: true });
+    assert.equal(await readLink(paths.current), v2);
+    assert.equal(existsSync(paths.previous), false);
+    assert.deepEqual(restarts, ["1.0.1", "1.0.2", "1.0.1"]);
+    assert.deepEqual(asked, ["1.0.2", null]);
+    assert.ok(log.some((l) => /1\.0\.2 didn't answer; rolling back/.test(l)));
+    // The failed version stays installed (the notice says "rolled back"), and nothing under the links was lost.
+    assert.ok(existsSync(path.join(v3, ".install-complete")));
+    assert.ok(existsSync(path.join(v2, "server", "cli.mjs")));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("switchVersion rolls back when the restart itself fails or throws, and never throws with the new version selected", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "tb-switch-"));
+  try {
+    const paths = runtimePaths(home);
+    const v1 = versionDir(home, "1.0.0"), v2 = versionDir(home, "2.0.0");
+    await activate(v1, home);
+    const running = async () => path.basename((await readLink(paths.current))!);
+    const restarts: string[] = [];
+    const asked: (string | null)[] = [];
+    const log: string[] = [];
+    // 2.0.0's restart throws (say its log can't be opened, or node is gone); 1.0.0 restarts and answers.
+    const restart = async () => {
+      restarts.push(await running());
+      if ((await running()) === "2.0.0") throw new Error("EPERM: operation not permitted, open 'gateway.log'");
+    };
+    const healthy = async (want: string | null) => { asked.push(want); return want === null && (await running()) === "1.0.0"; };
+    assert.deepEqual(await switchVersion(v2, { home, version: "2.0.0", restart, healthy, log: (l) => log.push(l) }), { ok: false, back: v1, backHealthy: true });
+    assert.equal(await readLink(paths.current), v1);
+    assert.deepEqual(restarts, ["2.0.0", "1.0.0"]);
+    assert.deepEqual(asked, [null]);
+    assert.ok(log.some((l) => /Couldn't restart on 2\.0\.0 \(EPERM.*\); rolling back/.test(l)));
+
+    // Both restarts fail: still rolled back, reported as not answering, without asking the health check.
+    asked.length = 0;
+    const down = async () => { throw new Error("Threebot's runner script is missing"); };
+    assert.deepEqual(await switchVersion(v2, { home, version: "2.0.0", restart: down, healthy, log: (l) => log.push(l) }), { ok: false, back: v1, backHealthy: false });
+    assert.equal(await readLink(paths.current), v1);
+    assert.deepEqual(asked, []);
+    assert.ok(log.some((l) => /Couldn't restart on 1\.0\.0 \(Threebot's runner script is missing\)/.test(l)));
+
+    // A restart that throws before it returns a promise counts the same, on the way forward and back.
+    let calls = 0;
+    const throwsAtOnce = (): Promise<void> => { calls += 1; if (calls === 1) throw new Error("spawn EINVAL"); return Promise.resolve(); };
+    assert.deepEqual(await switchVersion(v2, { home, version: "2.0.0", restart: throwsAtOnce, healthy, log: (l) => log.push(l) }), { ok: false, back: v1, backHealthy: true });
+    assert.equal(await readLink(paths.current), v1);
+    assert.equal(calls, 2);
+    const alwaysThrows = (): Promise<void> => { throw new Error("spawn EINVAL"); };
+    assert.deepEqual(await switchVersion(v2, { home, version: "2.0.0", restart: alwaysThrows, healthy, log: (l) => log.push(l) }), { ok: false, back: v1, backHealthy: false });
+    assert.equal(await readLink(paths.current), v1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("prune keeps the linked versions even when the link was made through a differently spelled home", async () => {
+  const realHome = realpathSync(mkdtempSync(path.join(tmpdir(), "tb-prune-")));
+  const linkedHome = path.join(mkdtempSync(path.join(tmpdir(), "tb-prune-link-")), "home");
+  try {
+    symlinkSync(realHome, linkedHome, process.platform === "win32" ? "junction" : undefined);
+    const v1 = versionDir(realHome, "1.0.0");
+    versionDir(realHome, "1.0.1");
+    // `current` is made through the linked spelling (as a short 8.3 THREEBOT_HOME would be on Windows).
+    await activate(path.join(runtimePaths(linkedHome).versions, "1.0.0"), linkedHome);
+    assert.deepEqual(await prune(realHome), ["1.0.1"]);
+    assert.ok(existsSync(path.join(v1, "server", "cli.mjs")));
+  } finally {
+    rmSync(linkedHome, { force: true, recursive: false });
+    rmSync(realHome, { recursive: true, force: true });
+  }
+});
+
+test("the launcher's update record is read strictly, and only a rollback of that version counts", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "tb-winrec-"));
+  try {
+    assert.equal(readWindowsUpdateRecord(home), null);
+    const write = (value: unknown) => writeFileSync(path.join(home, WINDOWS_UPDATE_RECORD), typeof value === "string" ? value : JSON.stringify(value));
+    write({ kind: "rolledBack", from: "0.1.55", to: "0.1.56-nightly.20261214.3", at: "2026-12-14T10:00:00Z", healthy: true, reason: "it didn't answer within 1m30s" });
+    assert.deepEqual(readWindowsUpdateRecord(home), { kind: "rolledBack", from: "0.1.55", to: "0.1.56-nightly.20261214.3", at: "2026-12-14T10:00:00Z", healthy: true, reason: "it didn't answer within 1m30s" });
+    assert.equal(windowsRolledBack(home)("0.1.56-nightly.20261214.3"), true);
+    assert.equal(windowsRolledBack(home)("0.1.57"), false);
+    write({ kind: "updated", from: "0.1.55", to: "0.1.56", at: "", healthy: true });
+    assert.equal(windowsRolledBack(home)("0.1.56"), false);
+    for (const bad of ["not json", "null", { kind: "rolledBack", from: "../../x", to: "0.1.56" }, { kind: "deleteEverything", from: "0.1.55", to: "0.1.56" }]) {
+      write(bad);
+      assert.equal(readWindowsUpdateRecord(home), null, `rejects ${JSON.stringify(bad)}`);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("old installer downloads are pruned, fresh ones, links and look-alikes are left alone", async () => {
+  const tmpRoot = mkdtempSync(path.join(tmpdir(), "tb-winprune-"));
+  const outside = mkdtempSync(path.join(tmpdir(), "tb-winprune-outside-"));
+  try {
+    const now = Date.now();
+    const make = (name: string, ageMs: number) => {
+      const dir = path.join(tmpRoot, name);
+      mkdirSync(dir);
+      writeFileSync(path.join(dir, "Threebot-Setup-0.1.56.exe"), "MZ");
+      const at = new Date(now - ageMs);
+      utimesSync(dir, at, at);
+      return dir;
+    };
+    make("threebot-win-update-aaaaaa", 2 * 60 * 60 * 1000);
+    make("threebot-win-update-bbbbbb", 60 * 1000);
+    make("threebot-win-update-too-long-name", 2 * 60 * 60 * 1000);
+    make("unrelated", 2 * 60 * 60 * 1000);
+    writeFileSync(path.join(outside, "precious.txt"), "keep");
+    const link = path.join(tmpRoot, "threebot-win-update-cccccc");
+    symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+    const old = new Date(now - 2 * 60 * 60 * 1000);
+    try { utimesSync(link, old, old); } catch {}
+
+    const removed = await pruneWindowsInstallerDownloads({ tmpRoot, now: () => now });
+    assert.deepEqual(removed, ["threebot-win-update-aaaaaa"]);
+    assert.deepEqual(readdirSync(tmpRoot).sort(), ["threebot-win-update-bbbbbb", "threebot-win-update-cccccc", "threebot-win-update-too-long-name", "unrelated"]);
+    assert.equal(readFileSync(path.join(outside, "precious.txt"), "utf8"), "keep");
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("a Windows installer update remembers itself, so the next start reports updated or rolled back", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "tb-routes-winrb-"));
+  try {
+    const appDir = path.join(dir, "app"), dataRoot = path.join(dir, "data"), tmpRoot = path.join(dir, "tmp");
+    for (const d of [appDir, dataRoot, tmpRoot]) mkdirSync(d, { recursive: true });
+    const from = "0.1.55", to = "0.1.56-nightly.20261214.3";
+    const base = `https://github.com/swk-tools/threebot/releases/download/v${to}`;
+    const exeName = windowsInstallerAssetName(to);
+    const exeBytes = Buffer.from("MZ-setup");
+    const sha256 = createHash("sha256").update(exeBytes).digest("hex");
+    const fetchReleases: FetchJson = async () => json([release(`v${to}`, {
+      prerelease: true,
+      assets: [
+        { name: `threebot-${to}.tar.gz`, browser_download_url: `${base}/threebot-${to}.tar.gz` },
+        { name: "SHA256SUMS", browser_download_url: `${base}/SHA256SUMS` },
+        { name: exeName, browser_download_url: `${base}/${exeName}` },
+        { name: WINDOWS_SUMS_ASSET, browser_download_url: `${base}/${WINDOWS_SUMS_ASSET}` },
+      ],
+    })]);
+    const fetchBytes: FetchBytes = async (url) => {
+      if (url === `${base}/${exeName}`) return { ok: true, status: 200, arrayBuffer: async () => exeBytes as unknown as ArrayBuffer };
+      if (url === `${base}/${WINDOWS_SUMS_ASSET}`) return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(`${sha256}  ${exeName}\n`) as unknown as ArrayBuffer };
+      return { ok: false, status: 404 };
+    };
+    const routes = (version: string, spawnInstaller = (() => ({ unref() {} }) as unknown as ChildProcess)) => createUpdateRoutes({
+      appDir, dataRoot, version, selfUpdating: false, secondaryProfile: false, installKind: "windows-installer",
+      getUpdateChannel: () => "nightly", setUpdateChannel: async () => "nightly", busyThreads: async () => [],
+      send: () => {}, readBody: async () => ({}), requireJson: () => {}, fetchReleases, fetchBytes, spawnInstaller, tmpRoot,
+    });
+    const state = () => JSON.parse(readFileSync(path.join(appDir, "auto-update.json"), "utf8"));
+
+    // A launch that fails clears what it remembered: there is no restart to report on.
+    const failing = routes(from, () => { throw new Error("spawn EACCES"); });
+    await assert.rejects(failing.startSelfUpdate(), (err: any) => err?.status === 502);
+    assert.equal(state().pending, null);
+
+    // The update starts: it is remembered across the restart the installer causes.
+    assert.equal((await routes(from).startSelfUpdate()).started, true);
+    assert.equal(state().pending.to, to);
+    assert.equal(state().pending.from, from);
+
+    // Threebot.exe's trial failed and put 0.1.55 back: that gateway's start-up says so.
+    const record = (kind: string) => writeFileSync(path.join(dataRoot, WINDOWS_UPDATE_RECORD), JSON.stringify({ kind, from, to, at: new Date(Date.now() + 1000).toISOString(), healthy: true }));
+    record("rolledBack");
+    const rolledBack = routes(from);
+    await rolledBack.boot();
+    const notice = (await rolledBack.autoUpdate.status()).notice;
+    assert.equal(notice?.kind, "rolledBack");
+    assert.equal(notice?.version, to);
+    assert.equal(state().pending, null);
+    // Dismissed, it stays dismissed on the next start: the record was already acted on.
+    await rolledBack.autoUpdate.dismiss(notice!.at);
+    const again = routes(from);
+    await again.boot();
+    assert.equal((await again.autoUpdate.status()).notice, null);
+
+    // The new version's gateway got as far as "Updated to" and then failed; Threebot.exe rolled it back.
+    assert.equal((await routes(from).startSelfUpdate()).started, true);
+    const halfway = routes(to);
+    await halfway.boot();
+    assert.equal((await halfway.autoUpdate.status()).notice?.kind, "updated");
+    record("rolledBack");
+    const back = routes(from);
+    await back.boot();
+    assert.equal((await back.autoUpdate.status()).notice?.kind, "rolledBack", "the launcher's later rollback wins");
+
+    // Next time the trial passes: the new gateway reports "Updated to", and the launcher's record agrees.
+    assert.equal((await routes(from).startSelfUpdate()).started, true);
+    record("updated");
+    const updated = routes(to);
+    await updated.boot();
+    assert.equal((await updated.autoUpdate.status()).notice?.kind, "updated");
+
+    // An installer that never took over: the pending update doesn't wait for some later restart.
+    const stuck = routes(from);
+    assert.equal((await stuck.startSelfUpdate()).started, true);
+    await stuck.autoUpdate.failed(to, new Error("the installer didn't restart Threebot"));
+    assert.equal(state().pending, null);
+    assert.equal((await stuck.autoUpdate.status()).notice?.kind, "failed");
+
+    // Threebot.exe saw the new version fail and couldn't put the old one back: a start of the old
+    // version still says the update failed; a late start of the new one keeps "Updated to".
+    writeFileSync(path.join(appDir, "auto-update.json"), JSON.stringify({ ...state(), notice: null, skip: [] }));
+    record("failed");
+    const failedRecord = routes(from);
+    await failedRecord.boot();
+    assert.equal((await failedRecord.autoUpdate.status()).notice?.kind, "failed");
+    assert.ok(state().skip.includes(to));
+    assert.equal((await routes(from).startSelfUpdate()).started, true);
+    const late = routes(to);
+    await late.boot();
+    record("failed");
+    const lateAgain = routes(to);
+    await lateAgain.boot();
+    assert.equal((await lateAgain.autoUpdate.status()).notice?.kind, "updated");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run() defaults windowsHide to true and allows explicit override", async () => {
+  const seen: SpawnOptions[] = [];
+  const fakeSpawn = ((_command: string, _args: readonly string[], options: SpawnOptions) => {
+    seen.push(options);
+    const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter };
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    queueMicrotask(() => {
+      child.stdout.emit("data", "ok\n");
+      child.emit("close", 0);
+    });
+    return child as unknown as ChildProcess;
+  }) as unknown as typeof import("node:child_process").spawn;
+
+  assert.equal(await run("tailscale", ["status", "--json"], { timeout: 5000 }, fakeSpawn), "ok\n");
+  assert.equal(seen[0]?.windowsHide, true);
+  assert.deepEqual(seen[0]?.stdio, ["ignore", "pipe", "pipe"]);
+  assert.equal(seen[0]?.timeout, 5000);
+
+  assert.equal(await run("tailscale", ["status"], { windowsHide: false }, fakeSpawn), "ok\n");
+  assert.equal(seen[1]?.windowsHide, false);
+
+  assert.equal(await run("tailscale", ["status"], { windowsHide: undefined }, fakeSpawn), "ok\n");
+  assert.equal(seen[2]?.windowsHide, true);
+});
+
+test("startUpdater() spawns detached background updates with windowsHide: true", () => {
+  const calls: Array<{ command: string; args: readonly string[]; options: SpawnOptions }> = [];
+  let unrefCount = 0;
+  const fakeSpawn = ((command: string, args: readonly string[], options: SpawnOptions) => {
+    calls.push({ command, args, options });
+    return { unref() { unrefCount++; } } as unknown as ChildProcess;
+  }) as unknown as typeof import("node:child_process").spawn;
+
+  startUpdater("0.1.56", { platform: "win32", cli: "C:\\Threebot\\cli.mjs", env: { THREEBOT_HOME: "C:\\Users\\me\\.threebot" }, spawnImpl: fakeSpawn });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.command, process.execPath);
+  assert.deepEqual(calls[0]?.args, ["C:\\Threebot\\cli.mjs", "update", "--yes", "0.1.56"]);
+  assert.equal(calls[0]?.options.detached, true);
+  assert.equal(calls[0]?.options.stdio, "ignore");
+  assert.equal(calls[0]?.options.windowsHide, true);
+  assert.equal(unrefCount, 1);
+});
+
+test("startUpdater() on Linux asks root's system manager, and a user's own manager otherwise", () => {
+  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  const fakeSpawn = ((command: string, args: readonly string[]) => {
+    calls.push({ command, args });
+    return { unref() {} } as unknown as ChildProcess;
+  }) as unknown as typeof import("node:child_process").spawn;
+  const env = { PATH: "/usr/bin", HOME: "/root", THREEBOT_HOME: "/root/.threebot", XDG_RUNTIME_DIR: "/run/user/0", SECRET: "not passed on" };
+  const tail = [process.execPath, "/opt/threebot/cli.mjs", "update", "--yes", "0.1.57"];
+
+  // Root, as a system unit on a VPS runs it: no user manager or session bus to rely on.
+  startUpdater("0.1.57", { platform: "linux", uid: 0, cli: "/opt/threebot/cli.mjs", env, spawnImpl: fakeSpawn });
+  assert.equal(calls[0]?.command, "systemd-run");
+  assert.deepEqual(calls[0]?.args, ["--collect", "--quiet", "--setenv=PATH=/usr/bin", "--setenv=HOME=/root", "--setenv=THREEBOT_HOME=/root/.threebot", "--setenv=XDG_RUNTIME_DIR=/run/user/0", ...tail]);
+
+  // An ordinary account with a user unit: its own user manager, which sets its own runtime dir.
+  const user = { PATH: "/usr/bin", HOME: "/home/me", THREEBOT_HOME: "/home/me/.threebot", XDG_RUNTIME_DIR: "/run/user/1000" };
+  startUpdater("0.1.57", { platform: "linux", uid: 1000, cli: "/opt/threebot/cli.mjs", env: user, spawnImpl: fakeSpawn });
+  assert.equal(calls[1]?.command, "systemd-run");
+  assert.deepEqual(calls[1]?.args, ["--user", "--collect", "--quiet", "--setenv=PATH=/usr/bin", "--setenv=HOME=/home/me", "--setenv=THREEBOT_HOME=/home/me/.threebot", ...tail]);
+
+  assert.deepEqual(updaterLauncher({ uid: 0, env: {} }), ["systemd-run", "--collect", "--quiet"]);
+  assert.deepEqual(updaterLauncher({ uid: 501, env: {} }), ["systemd-run", "--user", "--collect", "--quiet"]);
+  // Elsewhere there is no systemd-run: the updater starts directly, whoever runs it.
+  startUpdater("0.1.57", { platform: "darwin", uid: 0, cli: "/opt/threebot/cli.mjs", env, spawnImpl: fakeSpawn });
+  assert.equal(calls[2]?.command, process.execPath);
 });

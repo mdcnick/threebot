@@ -1,7 +1,7 @@
 // The optional routine that keeps a Bot's memory file tidy. T3 owns scheduled tasks; this module
 // only writes one through the existing RPC, with a dedicated conversation so a run never touches
 // the Bot's chat or re-reads it.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Bot } from "./main-bot.mts";
 import { MEMORY_LIMITS } from "./memory.mts";
 import type { T3Client } from "./t3rpc.mts";
@@ -40,6 +40,8 @@ export type MemoryTidyTask = {
   lastRunAt?: string | null;
   lastRunStatus?: string | null;
   lastRunError?: string | null;
+  lastRunQueued?: boolean;
+  lastRunInProgress?: boolean;
 };
 
 type RpcTask = Partial<MemoryTidyTask> & { id?: string; [key: string]: unknown };
@@ -76,8 +78,29 @@ export async function findMemoryTidy(client: RoutineClient, bot: Bot): Promise<M
     ?? null;
 }
 
-export function memoryTidySchedule(frequency: Exclude<MemoryTidyFrequency, "off">): { type: "fixed_time"; timeOfDay: string; weekdays?: number[] } {
-  return { type: "fixed_time", timeOfDay: "03:30", ...(frequency === "weekly" ? { weekdays: [1] } : {}) };
+const LEGACY_TIDY_TIME = "03:30";
+const TIDY_WINDOW_START = 3 * 60; // 03:00, server clock
+const TIDY_WINDOW_MINUTES = 90;   // 03:00–04:29 (avoids DST jump hour 02:00–02:59)
+const TIME_OF_DAY = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+
+function normalizeTimeOfDay(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match = TIME_OF_DAY.exec(value.trim());
+  return match ? `${match[1]!.padStart(2, "0")}:${match[2]}` : null;
+}
+
+/** Deterministic server-clock HH:MM in 03:00–04:29 so multi-Bot installs don't stampede at once. */
+export function memoryTidyTime(bot: Pick<Bot, "projectId" | "slug">): string {
+  const digest = createHash("sha256").update(`${bot.projectId}:${bot.slug}`).digest();
+  const total = TIDY_WINDOW_START + (digest.readUInt32BE(0) % TIDY_WINDOW_MINUTES);
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
+export function memoryTidySchedule(
+  frequency: Exclude<MemoryTidyFrequency, "off">,
+  timeOfDay: string = LEGACY_TIDY_TIME,
+): { type: "fixed_time"; timeOfDay: string; weekdays?: number[] } {
+  return { type: "fixed_time", timeOfDay, ...(frequency === "weekly" ? { weekdays: [1] } : {}) };
 }
 
 /**
@@ -97,13 +120,17 @@ export async function setMemoryTidy({ client, bot, frequency, modelSelection }: 
     return { task: (response?.task ?? existing) as MemoryTidyTask, created: false };
   }
   if (!modelSelection) throw new Error("Pick a model for this Bot first.");
+  // Keep a user-chosen fixed time across frequency changes; assign the per-Bot staggered time for
+  // new tasks, legacy 03:30 presets, or non-fixed/invalid schedules.
+  const normalizedExisting = existing?.schedule?.type === "fixed_time" ? normalizeTimeOfDay(existing.schedule.timeOfDay) : null;
+  const existingTime = normalizedExisting && normalizedExisting !== LEGACY_TIDY_TIME ? normalizedExisting : null;
   const response = await client.call("scheduledTasks.upsert", {
     ...(existing ? { id: existing.id, requireExisting: true } : {}),
     commandId: randomUUID(),
     title: MEMORY_TIDY_TITLE,
     prompt: memoryTidyPrompt(bot),
     enabled: true,
-    schedule: memoryTidySchedule(frequency),
+    schedule: memoryTidySchedule(frequency, existingTime ?? memoryTidyTime(bot)),
     projectId: bot.projectId,
     // The first run launches the dedicated thread; fresh_session starts later runs in a new
     // provider session there, so the routine never grows a context and never reads the Bot's chat.

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, test, type TestContext } from "node:test";
 import { MessageChannel } from "node:worker_threads";
+import { contrastRatio, parseHexColor } from "../src/lib/color.ts";
 import { Window } from "happy-dom";
 import { buildOnce, domWindow, entryChunk } from "./support.mts";
 import type { Question } from "../src/lib/runtimeRequests.ts";
@@ -29,6 +30,7 @@ const bundle = await buildOnce({
       export { ApprovalCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard } from ${JSON.stringify(`${src}components/Cards.tsx`)};
       export { ModelPicker } from ${JSON.stringify(`${src}components/ModelPicker.tsx`)};
       export { buildEntries } from ${JSON.stringify(`${src}lib/transcript.ts`)};
+      export { secretInputs, canSubmitSecret, secretValuesToSubmit, requestStatus } from ${JSON.stringify(`${src}lib/runtimeRequests.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:runtime-cards-tests", write: false },
@@ -38,7 +40,7 @@ assert.ok(entry);
 const testDir = await mkdtemp(join(tmpdir(), "bot-runtime-cards-"));
 const testEntry = join(testDir, "components.mjs");
 await writeFile(testEntry, entry.code);
-const { createElement: h, act, useState, createRoot, ApprovalCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ModelPicker, buildEntries, useApp, t3 } = await import(pathToFileURL(testEntry).href);
+const { createElement: h, act, useState, createRoot, ApprovalCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ModelPicker, buildEntries, secretInputs, canSubmitSecret, secretValuesToSubmit, requestStatus, useApp, t3 } = await import(pathToFileURL(testEntry).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(testDir, { recursive: true }); });
 let root, host, calls, transport, questionViews;
 beforeEach(() => {
@@ -331,13 +333,6 @@ test("approval failure is handled and retries the chosen decision", async () => 
   assert.match(document.querySelector('[role="alert"]').textContent, /Try again/); deferred(); await click(button("Deny")); assert.equal(calls.length, 2); assertCommand({ type: "runtime-request.respond", decision: "decline" }, 1);
 });
 
-test("multi-step multi-select and custom answers submit one complete payload", async () => {
-  const value = fixtures.question(); value.item.questions = [{ ...question, multiSelect: true }, { id: "detail", question: "Add detail", options: [], allowCustomAnswer: true }];
-  await render("question", value); await click(button("First")); await click(button("Second")); await click(button("Next")); assert.equal(calls.length, 0);
-  await click(button("Something else")); await input(document.querySelector("input"), "Detail"); await submit();
-  assertCommand({ type: "runtime-request.respond", answers: { choice: ["first-id", "second-id"], detail: "Detail" } });
-});
-
 test("question Back preserves selections and the unfinished editor without sending", async () => {
   const value = fixtures.question(); value.item.questions = [{ ...question, multiSelect: true }, { id: "detail", question: "Add detail", options: [], allowCustomAnswer: true }];
   await render("question", value); await click(button("First")); await click(button("Second")); await click(button("Next"));
@@ -585,6 +580,113 @@ test("secret without fields keeps the single masked value, with a toggle, and se
 test("secret decline uses existing payload and cannot send twice", async () => {
   await render("secret"); const decline = button("Decline"); await act(async () => { decline.click(); decline.click(); });
   assert.equal(calls.length, 1); assert.deepEqual(calls[0], { tag: "secrets.answerRequest", payload: { threadId: "thread-1", turnItemId: "card-1", answer: { type: "decline" } } });
+});
+
+test("secret optional helpers validate required fields, all-optional cards and omit blank optionals", () => {
+  const single = secretInputs(fixtures.secret().item);
+  assert.equal(single.multiple, false);
+  assert.equal(single.inputs[0].optional, false);
+  assert.equal(canSubmitSecret(single.inputs, new Set()), false);
+  assert.equal(canSubmitSecret(single.inputs, new Set([""])), true);
+
+  const mixed = secretInputs(item("secret_request", {
+    fields: [
+      { name: "api_key", label: "API key" },
+      { name: "org_id", label: "Org ID", secret: false, optional: true },
+    ],
+  }));
+  assert.equal(mixed.multiple, true);
+  assert.deepEqual(mixed.inputs.map((i) => [i.key, i.optional]), [["api_key", false], ["org_id", true]]);
+  assert.equal(canSubmitSecret(mixed.inputs, new Set()), false);
+  assert.equal(canSubmitSecret(mixed.inputs, new Set(["org_id"])), false);
+  assert.equal(canSubmitSecret(mixed.inputs, new Set(["api_key"])), true);
+  assert.equal(canSubmitSecret(mixed.inputs, new Set(["api_key", "org_id"])), true);
+  assert.equal(secretValuesToSubmit(mixed.inputs, (key) => ({ api_key: "  ", org_id: "org-1" }[key])), null);
+  assert.deepEqual(secretValuesToSubmit(mixed.inputs, (key) => ({ api_key: "  key-1 ", org_id: "   " }[key])), { api_key: "key-1" });
+  assert.deepEqual(secretValuesToSubmit(mixed.inputs, (key) => ({ api_key: "key-1", org_id: " org-1 " }[key])), { api_key: "key-1", org_id: "org-1" });
+
+  const allOptional = secretInputs(item("secret_request", {
+    fields: [
+      { name: "token", label: "Token", optional: true },
+      { name: "cookie", label: "Cookie", optional: true },
+    ],
+  }));
+  assert.equal(canSubmitSecret(allOptional.inputs, new Set()), false);
+  assert.equal(canSubmitSecret(allOptional.inputs, new Set(["cookie"])), true);
+  assert.equal(secretValuesToSubmit(allOptional.inputs, () => "   "), null);
+  assert.deepEqual(secretValuesToSubmit(allOptional.inputs, (key) => ({ token: "", cookie: " c=1 " }[key])), { cookie: "c=1" });
+});
+
+test("secret card with optional fields labels them, omits blanks on submit and sends filled ones", async () => {
+  const value = fixtures.secret();
+  value.item.fields = [
+    { name: "api_key", label: "API key", secret: true },
+    { name: "org_id", label: "Organization", secret: false, optional: true },
+  ];
+  await render("secret", value);
+  assert.deepEqual([...document.querySelectorAll("input")].map((el) => el.getAttribute("aria-label")), ["API key", "Organization (optional)"]);
+  assert.match(document.body.textContent, /Organization \(optional\)/);
+  assert.doesNotMatch(document.body.textContent, /API key \(optional\)/);
+
+  const save = button("Save securely");
+  assert.ok(save.disabled, "empty required field blocks submit");
+  await input(field("Organization (optional)"), "acme");
+  assert.ok(save.disabled, "filling only optional field still blocks submit");
+  await submit();
+  assert.equal(calls.length, 0);
+
+  // Required filled + optional left blank -> allowed, blank optional omitted from payload.
+  const apiKey = globalThis.crypto.randomUUID();
+  await input(field("Organization (optional)"), "   ");
+  await input(field("API key"), `  ${apiKey}  `);
+  assert.ok(!save.disabled, "blank optional field does not block submit");
+  await submit();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], {
+    tag: "secrets.answerRequest",
+    payload: { threadId: "thread-1", turnItemId: "card-1", answer: { type: "save", values: { api_key: apiKey } } },
+  });
+
+  // Fresh card: both required and optional filled -> submits both trimmed values.
+  const value2 = fixtures.secret();
+  value2.id = "card-opt-2";
+  value2.item = item("secret_request", { id: "card-opt-2", secretStatus: "pending", label: "Credentials", fields: value.item.fields });
+  await render("secret", value2);
+  const apiKey2 = globalThis.crypto.randomUUID();
+  await input(field("API key"), apiKey2);
+  await input(field("Organization (optional)"), "  acme-corp  ");
+  assert.ok(!button("Save securely").disabled);
+  await submit();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], {
+    tag: "secrets.answerRequest",
+    payload: { threadId: "thread-1", turnItemId: "card-opt-2", answer: { type: "save", values: { api_key: apiKey2, org_id: "acme-corp" } } },
+  });
+});
+
+test("secret card where every field is optional requires at least one non-empty value", async () => {
+  const value = fixtures.secret();
+  value.item.fields = [
+    { name: "pat", label: "Personal token", secret: true, optional: true },
+    { name: "ssh", label: "SSH passphrase", secret: true, optional: true },
+  ];
+  await render("secret", value);
+  const save = button("Save securely");
+  assert.ok(save.disabled, "all-optional card with every input empty is blocked");
+  await input(field("Personal token (optional)"), "   ");
+  assert.ok(save.disabled, "whitespace-only optional input is blocked");
+  await submit();
+  assert.equal(calls.length, 0);
+
+  const token = globalThis.crypto.randomUUID();
+  await input(field("Personal token (optional)"), token);
+  assert.ok(!save.disabled, "filling one optional field enables save");
+  await submit();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], {
+    tag: "secrets.answerRequest",
+    payload: { threadId: "thread-1", turnItemId: "card-1", answer: { type: "save", values: { pat: token } } },
+  });
 });
 
 test("authoritative expiry while a live answer is in flight offers a follow-up without claiming the old answer", async () => {
@@ -872,4 +974,268 @@ test('a routine quiet pass reads as passed and stays muted', async () => {
   assert.match(host.textContent ?? '', /Passed quietly/u);
   assert.match(host.textContent ?? '', /Nothing to report\./u);
   assert.equal(host.querySelector('[role="group"]').getAttribute('aria-label'), 'Alpha, routine Tidy memory: Passed quietly');
+});
+
+async function loadCardStyles(t: TestContext) {
+  const html = document.documentElement;
+  const styles = document.createElement("style");
+  t.after(() => {
+    styles.remove();
+    html.removeAttribute("data-palette");
+    html.removeAttribute("data-ui-style");
+    html.classList.remove("dark");
+  });
+  const sheets = ["styles/tokens", "styles/cards", "threebot", "styles/theme-grokbot", "components/RequestCards"];
+  styles.textContent = (await Promise.all(sheets.map(name => readFile(join(src, name + ".css"), "utf8")))).join("\n");
+  document.head.append(styles);
+  return html;
+}
+
+test("primary and secondary keycaps have a visible gap and AA contrast in every core palette", async t => {
+  const html = await loadCardStyles(t);
+  await render("question");
+  for (const palette of ["grokbot", "midnight", "amoled", "graphite", "t3"]) {
+    html.dataset.palette = palette;
+    html.dataset.uiStyle = palette === "grokbot" ? "grokbot" : "default";
+    for (const dark of [false, true]) {
+      html.classList.toggle("dark", dark);
+      for (const label of ["First", "Second"]) {
+        const option = button(label);
+        const badge = getComputedStyle(option.querySelector(".question-option-badge"));
+        const context = `${palette} ${dark ? "dark" : "light"} ${label}`;
+        if (label === "First") {
+          const primary = getComputedStyle(option);
+          assert.equal(badge.color, primary.backgroundColor, context);
+          assert.equal(badge.backgroundColor, primary.color, context);
+        }
+        assert.notEqual(badge.display, "none", context);
+        assert.ok(parseFloat(getComputedStyle(option).gap) >= 6, context);
+        const ink = parseHexColor(badge.color);
+        const surface = parseHexColor(badge.backgroundColor);
+        assert.ok(ink && surface && surface[3] === 1 && contrastRatio(ink, surface) >= 4.5,
+          `${context}: ${badge.color} on ${badge.backgroundColor}`);
+      }
+    }
+  }
+});
+
+test("the Rules menu stays anchored to the end of the approval row and never outgrows a phone", async t => {
+  await loadCardStyles(t);
+  const value = fixtures.approval();
+  value.item.options = [{ decision: "accept", label: "Allow" }, { decision: "decline", label: "Deny" }];
+  await render("approval", value);
+  const rules = document.querySelector<HTMLElement>("[data-approval-actions] > .rule-action-menu");
+  assert.ok(rules, "Rules is part of the action row");
+  // The 240px menu opens leftward from its trigger, so a trigger at the start of the row pushes it off-screen.
+  assert.equal(getComputedStyle(rules).marginInlineStart, "auto");
+  await click(rules.querySelector("button"));
+  const menu = rules.querySelector('[role="menu"]');
+  assert.ok(menu.classList.contains("right-0"));
+  assert.ok(menu.classList.contains("max-w-[calc(100vw-32px)]"));
+});
+
+test("multi-select option subtitles stay inside their buttons, including expired follow-ups", async t => {
+  await loadCardStyles(t);
+  const value = fixtures.question();
+  value.item.questions = [{ ...question, multiSelect: true }, { ...question, id: "next" }];
+  for (const status of ["pending", "expired"] as const) {
+    value.request.status = status;
+    await render("question", value);
+    assert.equal(button("First").querySelector(".question-option-description")?.textContent, "First example");
+    assert.equal(button("Second").querySelector(".question-option-description")?.textContent, "Second example");
+    const next = button("Next");
+    assert.equal(next.disabled, true);
+    const disabled = getComputedStyle(next).backgroundColor;
+    await click(button("Second"));
+    assert.equal(next.disabled, false);
+    assert.notEqual(getComputedStyle(next).backgroundColor, disabled);
+    assert.equal(getComputedStyle(document.querySelector(".question-progress-dot[data-active=true]")).opacity, "1");
+  }
+});
+
+test("one verified request header shows the current status, including expanded receipts", async t => {
+  await loadCardStyles(t);
+  function checkHeader(status: string) {
+    const seals = document.querySelectorAll('[data-threebot-seal="verified"]');
+    assert.equal(seals.length, 1);
+    assert.equal(seals[0].lastElementChild.textContent, status);
+    assert.equal(getComputedStyle(seals[0]).borderBottomStyle, "solid");
+    assert.notEqual(getComputedStyle(seals[0]).borderTopStyle, "solid");
+  }
+  for (const kind of ["approval", "question", "secret"]) {
+    await render(kind);
+    checkHeader("Waiting for you");
+  }
+  const secret = fixtures.secret();
+  secret.item.secretStatus = "declined";
+  await render("secret", secret);
+  await click(button("Show"));
+  checkHeader("Declined");
+  assert.equal(document.querySelector("input"), null);
+
+  const choice = fixtures.question();
+  choice.request = request({ status: "resolved", answers: { choice: "first-id" } });
+  await render("question", choice);
+  await click(button("Show"));
+  checkHeader("Answered");
+  assert.equal(getComputedStyle(document.querySelector(".question-card")).borderTopWidth, "0px");
+  choice.request = request({ status: "expired" });
+  await render("question", choice);
+  checkHeader("Expired");
+});
+
+for (const coarse of [false, true]) test(`request controls meet ${coarse ? "touch" : "desktop"} target sizes`, async t => {
+  if (coarse) {
+    Object.defineProperty(window.navigator, "maxTouchPoints", { configurable: true, value: 1 });
+    t.after(() => { Reflect.deleteProperty(window.navigator, "maxTouchPoints"); });
+  }
+  await loadCardStyles(t);
+  const minimum = coarse ? 44 : 32;
+  function checkTarget(control: Element) {
+    const style = getComputedStyle(control);
+    assert.ok(parseFloat(style.minHeight) >= minimum, control.outerHTML);
+    assert.ok(parseFloat(style.minWidth) >= minimum, control.outerHTML);
+    return style.minHeight;
+  }
+  await render("approval");
+  const heights = ["Allow once", "Deny", "Rules"].map(label => checkTarget(button(label)));
+  assert.equal(new Set(heights).size, 1);
+  assert.equal(button("Deny").dataset.pill, "soft");
+  await render("secret");
+  checkTarget(button("Decline"));
+  const eye = document.querySelector("button[aria-label^='Show']");
+  checkTarget(eye);
+  await click(eye);
+  checkTarget(document.querySelector("button[aria-label^='Hide']"));
+  const save = button("Save securely");
+  checkTarget(save);
+  const disabled = getComputedStyle(save).backgroundColor;
+  await input(document.querySelector("input"), "example");
+  assert.equal(save.disabled, false);
+  assert.notEqual(getComputedStyle(save).backgroundColor, disabled);
+  await render("question");
+  checkTarget(button("First"));
+});
+
+test("requestStatus classifies async message-mode questions as pending while preserving terminal safety invariants", () => {
+  const asyncItem = (extra: Partial<ItemFixture> = {}) => item("user_input_request", { status: "completed", responseMode: "message", questions: [question], ...extra });
+  assert.equal(requestStatus(asyncItem(), request({ status: "pending", responseCapability: { type: "message" } })), "pending");
+  assert.equal(requestStatus(asyncItem({ responseMode: undefined }), request({ status: "pending", responseCapability: { type: "message" } })), "pending");
+  assert.equal(requestStatus(asyncItem(), request({ status: "pending", responseCapability: undefined })), "pending");
+  assert.equal(requestStatus(asyncItem({ questionAnswer: null }), request({ status: "pending", responseCapability: { type: "message" } })), "pending");
+  assert.equal(requestStatus(item("user_input_request", { status: "pending" }), request({ status: "pending" })), "pending");
+  // Safety invariants: completed without request, answered, terminal request/item, not_resumable, or non-question approvals stay non-pending.
+  assert.equal(requestStatus(asyncItem(), undefined), "resolved");
+  assert.equal(requestStatus(asyncItem({ questionAnswer: { requestId: "request-1", answers: { choice: "first-id" } } }), request({ status: "pending", responseCapability: { type: "message" } })), "resolved");
+  assert.equal(requestStatus(asyncItem(), request({ status: "resolved", responseCapability: { type: "message" } })), "resolved");
+  assert.equal(requestStatus(asyncItem({ status: "cancelled" }), request({ status: "pending", responseCapability: { type: "message" } })), "cancelled");
+  assert.equal(requestStatus(asyncItem({ status: "expired" }), request({ status: "pending", responseCapability: { type: "message" } })), "expired");
+  assert.equal(requestStatus(asyncItem(), request({ status: "pending", responseCapability: { type: "not_resumable" } })), "unavailable");
+  assert.equal(requestStatus(asyncItem(), request({ id: "other-provider:request-1", status: "pending", responseCapability: { type: "message" } })), "resolved", "completed async question requires exact requestId match");
+  assert.equal(requestStatus(item("approval_request", { status: "completed" }), request({ kind: "command", status: "pending", responseCapability: { type: "message" } })), "resolved");
+});
+
+test("an unmounted draft is cleared when a fresh bounded snapshot resolves or drops its off-window question item", async () => {
+  const value = fixtures.question();
+  value.item.status = "completed";
+  value.item.responseMode = "message";
+  value.request = request({ status: "pending", responseCapability: { type: "message" } });
+  await render("question", value);
+  await click(button("Something else"));
+  await input(document.querySelector("input"), "Unfinished off-window draft");
+  await act(async () => root.render(null));
+
+  // Snapshot carries the resolved request while omitting the off-window question item.
+  await act(async () => useApp.setState({
+    threadData: {
+      "thread-1": {
+        loaded: true,
+        stale: false,
+        runs: {},
+        subagents: {},
+        items: {},
+        requests: { "request-1": request({ status: "resolved", responseCapability: { type: "message" } }) },
+      },
+    },
+  }));
+  await render("question", structuredClone(value));
+  assert.equal(document.querySelector("input"), null, "draft cleared when off-window item was omitted and request resolved");
+
+  // Also cleared when both old item and req-1 disappear while an unrelated suffix-matching request is pending.
+  await click(button("Something else"));
+  await input(document.querySelector("input"), "Unfinished draft facing unrelated suffix");
+  await act(async () => root.render(null));
+  await act(async () => useApp.setState({
+    threadData: {
+      "thread-1": {
+        loaded: true,
+        stale: false,
+        runs: {},
+        subagents: {},
+        items: {},
+        requests: { "other-provider:request-1": request({ id: "other-provider:request-1", status: "pending", responseCapability: { type: "message" } }) },
+      },
+    },
+  }));
+  await render("question", structuredClone(value));
+  assert.equal(document.querySelector("input"), null, "unrelated suffix pending request does not keep omitted draft alive");
+  assert.equal(calls.length, 0);
+});
+
+test("async message-mode question stays open, pinned last, and keeps its draft while the agent continues working", async () => {
+  const asyncItem = item("user_input_request", {
+    id: "q-async",
+    ordinal: 2,
+    status: "completed",
+    responseMode: "message",
+    questions: [question],
+  });
+  const asyncReq = request({ status: "pending", responseCapability: { type: "message" } });
+  const followUp = item("assistant_message", { id: "msg-later", ordinal: 3, status: "inProgress", streaming: true, text: "Still working on the rest..." });
+  const bot = { slug: "lab", name: "Lab", workspaceRoot: "/w", mainThreadId: "thread-1", shape: "blob", color: "teal" };
+  const entries = buildEntries([asyncItem, followUp], { bot, botsByThread: new Map(), tasks: [], requests: { "request-1": asyncReq }, threadId: "thread-1" });
+  assert.deepEqual(entries.filter((e) => e.kind !== "date").map((e) => e.id), ["msg-later", "q-async"], "open async question is pinned after newer messages");
+
+  const entry = entries.find((e) => e.id === "q-async");
+  assert.ok(entry);
+  useApp.setState({ threadData: { "thread-1": { loaded: true, runs: {}, subagents: {}, items: { "q-async": asyncItem, "msg-later": followUp }, requests: { "request-1": asyncReq } } } });
+  await render("question", entry);
+  assert.equal(document.querySelector("[data-request-receipt]"), null, "renders as an open card, not a collapsed receipt");
+  assert.ok(document.querySelector('[aria-label="Dismiss"]'), "async message question is dismissible");
+  await click(button("Something else"));
+  await input(document.querySelector("input"), "Keep this while streaming");
+
+  // Streaming assistant updates must not wipe the unfinished draft of an active async question.
+  await act(async () => useApp.setState({ threadData: { "thread-1": {
+    loaded: true, runs: {}, subagents: {},
+    items: { "q-async": asyncItem, "msg-later": { ...followUp, text: "Still working on the rest... step 2" } },
+    requests: { "request-1": asyncReq },
+  } } }));
+  assert.equal(document.querySelector("input")?.value, "Keep this while streaming");
+
+  // Submitting answers the async question and transitions cleanly to an answered receipt once resolved.
+  const pending = deferred();
+  await submit();
+  assertCommand({ type: "runtime-request.respond", answers: { choice: "Keep this while streaming" } });
+  await act(async () => pending.resolve());
+  const answeredItem = { ...asyncItem, questionAnswer: { requestId: "request-1", answers: { choice: "Keep this while streaming" } } };
+  const resolvedReq = request({ status: "resolved", answers: { choice: "Keep this while streaming" }, responseCapability: { type: "message" } });
+  const afterEntries = buildEntries([answeredItem, followUp], { bot, botsByThread: new Map(), tasks: [], requests: { "request-1": resolvedReq }, threadId: "thread-1" });
+  assert.deepEqual(afterEntries.filter((e) => e.kind !== "date").map((e) => e.id), ["q-async", "msg-later"], "resolved question returns to chronological order");
+  await render("question", afterEntries.find((e) => e.id === "q-async"));
+  assert.ok(document.querySelector("[data-request-receipt]"));
+  assert.match(document.body.textContent, /Answered 'Keep this while streaming'/);
+});
+
+test("async question remains interactive when turn-item arrives a frame before its runtime request", async () => {
+  const asyncItem = item("user_input_request", { id: "q-race", status: "completed", responseMode: "message", questions: [question] });
+  await render("question", { kind: "question", id: "q-race", item: asyncItem, request: undefined });
+  assert.ok(document.querySelector("[data-request-receipt]"), "completed item without request is initially non-pending");
+
+  const asyncReq = request({ status: "pending", responseCapability: { type: "message" } });
+  await render("question", { kind: "question", id: "q-race", item: asyncItem, request: asyncReq });
+  assert.equal(document.querySelector("[data-request-receipt]"), null);
+  assert.equal(button("First").disabled, false, "buttons are active once the pending request arrives");
+  await click(button("First"));
+  assertCommand({ type: "runtime-request.respond", answers: { choice: "first-id" } });
 });

@@ -1,26 +1,35 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowUp, ChevronLeft, ChevronRight, RefreshCw, Square, Users, X } from "lucide-react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import type { UrlTransform } from "react-markdown";
+import { ArrowUp, ChevronLeft, ChevronRight, Download, RefreshCw, Square, Users, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { BotLink } from "./BotMention";
 import { ApprovalCard, DateSep, MessageTime, QuestionCard, SecretCard } from "./Cards";
 import { RequestCard } from "./T3Cards";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
 import { MentionMenu } from "./MentionMenu";
-import { RichMarkdown } from "./RichMarkdown";
+import { DEFAULT_URL_TRANSFORM, RichMarkdown } from "./RichMarkdown";
+import { SafeMarkdownLink, threadLinkLabel } from "./SafeMarkdownLink";
+import { WorkspaceFileContext, WorkspaceMessageImage } from "./WorkspaceResource";
+import { MessageImages } from "./ImageViewer";
+import { localMediaPath, workspaceLinkPath } from "../lib/workspaceLinks";
+import { parseThreadLink } from "../lib/botMessages";
 import { RoomMembers } from "./RoomMembers";
 import { IconButton, Pill, Spinner } from "./ui";
 import { ChatAttachmentList, PendingAttachments } from "./ChatAttachments";
 import { ComposerActions } from "./ComposerActions";
+import { ComposerFileDrop } from "./ComposerFileDrop";
 import { usePendingAttachments } from "../lib/pendingAttachments";
 import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
-import { ensureRoom, loadRoom, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { ensureRoom, loadRoom, machineOf, resetRoom, sendRoomMessage, signsFiles, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { botScopedKey } from "../lib/botThreads";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
-import { replaceText } from "../lib/chatBehavior";
+import { composerFocusBehavior, replaceText, transcriptDismissBehavior } from "../lib/chatBehavior";
 import { botTextColor } from "../lib/character";
 import { roomCards, type RoomCard } from "../lib/roomCards";
 import { clearRoomDraft, readRoomDraft, writeRoomDraft } from "../lib/roomDrafts";
 import { useMobileChat } from "../lib/useMobileChat";
+import { useComposerStack } from "../lib/composerStack";
 import { delegatedRows, roomLines, type DelegatedRow, type RoomLine } from "../lib/roomDelegation";
 import { mentionsInText } from "../../../server/mention-rules.mts";
 import type { MemberView, RoomTurn } from "../lib/rooms";
@@ -28,6 +37,43 @@ import { useT, type TranslateFn } from "../i18n";
 import "../mobile-chat.css";
 
 type Reply = RoomLine;
+
+/**
+ * A link in a room reply: Bot mentions, thread links, safe web and mail links (a new tab), app routes and
+ * anchors; anything else (a host or workspace path, a stripped `file:` URL) is its text, never a link into this app.
+ */
+function RoomLink({ href, children, node, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
+  // This app's own query routes (`/?item=…` board links, `?bot=…`) are links too; its paths are not.
+  if (href?.startsWith("bot:")) return <BotLink {...rest} node={node} href={href}>{children}</BotLink>;
+  if (href && parseThreadLink(href)) return <a className="md-link" href={href}>{threadLinkLabel(children)}</a>;
+  // Web and mail links open in a new tab, drawn as links; app routes and anchors stay in the tab.
+  return <SafeMarkdownLink href={href}>{children}</SafeMarkdownLink>;
+}
+
+const ROOM_REPLY_COMPONENTS = { a: RoomLink, img: WorkspaceMessageImage };
+// A room reply opens no files. The context is there for its pictures.
+const openNoFile = () => {};
+
+/**
+ * One member's reply: its pictures load from that member's room thread, as they do in its own chat,
+ * whether a workspace file or (by absolute path) a picture elsewhere on its machine. The copies kept
+ * belong to the room, so deleting it takes them. Only this machine, or one paired directly, signs files:
+ * through T3's link (or none, or before the machines are known) a reply asks for nothing, and draws the
+ * pictures this device kept, the rest as alt text.
+ */
+export function RoomReplyMarkdown({ roomId, member, bots, children }: { roomId: string; member: MemberView; bots: { slug: string; name: string }[]; children: string }) {
+  const workspaceRoot = useApp((s) => (s.bots[member.slug] ?? Object.values(s.historicalBots).find((bot) => bot.slug === member.slug))?.workspaceRoot ?? "");
+  const signs = useApp((s) => signsFiles(member.threadId, s.machines));
+  const workspace = useMemo(() => ({ workspaceRoot, threadId: member.threadId, assetOwner: `room:${roomId}`, canSign: signs, openFile: openNoFile }), [workspaceRoot, member.threadId, roomId, signs]);
+  // Only an image's source is kept as written; links are drawn by RoomLink.
+  const urlTransform = useCallback<UrlTransform>((url, key, node) =>
+    key === "src" && node?.tagName === "img" && (localMediaPath(url) || workspaceLinkPath(url, workspace.workspaceRoot)) ? url : DEFAULT_URL_TRANSFORM(url, key, node), [workspace]);
+  return <WorkspaceFileContext value={workspace}>
+    <MessageImages>
+      <RichMarkdown bots={bots} components={ROOM_REPLY_COMPONENTS} urlTransform={urlTransform}>{children}</RichMarkdown>
+    </MessageImages>
+  </WorkspaceFileContext>;
+}
 type EventRow = { kind: "event"; id: string; at: string; text: string; tone?: "danger" };
 type TimelineRow =
   | { kind: "user"; id: string; at: string; turn: RoomTurn }
@@ -44,10 +90,9 @@ type TimelineRow =
 export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => void }) {
   const t = useT();
   useLocalCalendar();
-  const room = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
+  const rawRoom = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
   const offline = useApp((s) => s.offline);
-  // A live room index can still show replies painted from a member's saved copy: that is a copy too.
-  const stale = useApp((s) => s.selectedRoom === roomId && (s.roomStale || [...(s.roomView?.members ?? []), ...(s.roomView?.formerMembers ?? [])].some((member) => !!member.threadId && s.threadData[member.threadId]?.stale === true)));
+  const roomStale = useApp((s) => s.selectedRoom === roomId && s.roomStale);
   // Storage already answered that there is no copy: the page does not wait for the network to say so.
   const missing = useApp((s) => s.selectedRoom === roomId && s.roomMissing);
   // The gateway said the room is gone; its copy is not a way back in.
@@ -56,6 +101,20 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
   const threadData = useApp((s) => s.threadData);
   const threads = useApp((s) => s.threads);
   const bots = useApp((s) => s.bots);
+  const historicalBots = useApp((s) => s.historicalBots);
+  const machines = useApp((s) => s.machines);
+  // Keep wire IDs in the room and its saved copy. All room consumers use the same
+  // store keys, including after a Bot moves or machine discovery identifies this host.
+  const room = useMemo(() => {
+    if (!rawRoom) return null;
+    const scope = (member: MemberView) => {
+      if (!member.threadId) return member;
+      const bot = bots[member.slug] ?? Object.values(historicalBots).find((candidate) => candidate.slug === member.slug);
+      return bot ? { ...member, threadId: botScopedKey(bot, member.threadId) } : member;
+    };
+    return { ...rawRoom, members: rawRoom.members.map(scope), formerMembers: (rawRoom.formerMembers ?? []).map(scope) };
+  }, [rawRoom, bots, historicalBots, machines]);
+  const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [roomId]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [stopping, setStopping] = useState(false);
@@ -73,9 +132,15 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
 
   /** Current members plus the ones that left: their threads still hold the room's history. */
   const historyMembers = useMemo(() => (room ? [...room.members, ...(room.formerMembers ?? [])] : []), [room]);
+  // A live room index can still show replies painted from a member's saved copy.
+  const stale = roomStale || historyMembers.some((member) => !!member.threadId && threadData[member.threadId]?.stale === true);
 
   // The same subscription Chat uses: watchThread feeds threadData for every member thread.
-  const threadKey = historyMembers.flatMap((member) => (member.threadId ? [member.threadId] : [])).join("|");
+  const threadKey = historyMembers.flatMap(({ threadId }) => {
+    if (!threadId) return [];
+    const route = machineOf(threadId, machines)?.route;
+    return route === "linked" || route === "none" ? [] : [threadId];
+  }).join("|");
   useEffect(() => {
     const unsubs = (threadKey ? threadKey.split("|") : []).map((threadId) => watchThread(threadId, false));
     return () => { for (const unsubscribe of unsubs) unsubscribe(); };
@@ -254,11 +319,33 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             <span className="chat-status block truncate text-[11px] text-muted">{offline ? (stale ? t("chat.status.offlineSavedCopy") : t("common.offline")) : stale ? t("chat.status.savedCopy") : t("rooms.summaryLine", { members: t("nav.roomMemberCount", { count: room.members.length }), mode: modeLabel })}</span>
           </span>
         </button>
+        <div className="chat-header-actions pointer-events-auto absolute right-2 flex items-center">
+          <IconButton
+            className="chat-actions"
+            title={t("rooms.exportMarkdown")}
+            aria-label={t("rooms.exportMarkdown")}
+            onClick={() => {
+              void import("../lib/conversationMarkdown").then(({ downloadConversationMarkdown }) => {
+                downloadConversationMarkdown({
+                  kind: "Room",
+                  title: room.name,
+                  messages: timeline.flatMap((row) => row.kind === "user"
+                    ? [{ sender: "You", at: row.turn.at, text: row.turn.text }]
+                    : row.kind === "reply" ? [{ sender: row.reply.member.name, at: row.at, text: row.reply.text }] : []),
+                });
+              }).catch(() => {});
+            }}
+          >
+            <Download size={16} />
+          </IconButton>
+        </div>
       </header>
 
       <div
         ref={scroller}
+        {...dismissKeyboard}
         onScroll={(event) => {
+          dismissKeyboard.onScroll(event);
           const element = event.currentTarget;
           stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 90;
         }}
@@ -300,7 +387,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             <p className="fade-up mt-1.5 pl-9 text-[11.5px] text-faint">{t("rooms.memberPassed", { name: row.reply.member.name })}</p>
           ) : row.kind === "card" ? (
             <div id={`room-card:${row.id}`} className="fade-up mt-3 flex scroll-mt-24 items-start gap-2">
-              <Avatar shape={row.member.shape} color={row.member.color} picture={row.member.avatarImage} petdex={row.member.avatarPetdex} size={26} />
+              <Avatar shape={row.member.shape} color={row.member.color} picture={row.member.avatarImage} petdex={row.member.avatarPetdex} animation={row.member.avatarAnimation} size={26} />
               <div className="min-w-0 w-full max-w-[85%]">
                 <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.member.color) }}>{row.member.name}</span>
@@ -317,7 +404,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             </div>
           ) : row.kind === "delegated" ? (
             <div className="fade-up mt-2 flex items-start gap-2">
-              <Avatar shape={row.row.member.shape} color={row.row.member.color} picture={row.row.member.avatarImage} petdex={row.row.member.avatarPetdex} size={26} />
+              <Avatar shape={row.row.member.shape} color={row.row.member.color} picture={row.row.member.avatarImage} petdex={row.row.member.avatarPetdex} animation={row.row.member.avatarAnimation} size={26} />
               <div className="min-w-0 flex-1">
                 <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.row.member.color) }}>{row.row.member.name}</span>
@@ -354,7 +441,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             </div>
           ) : (
             <div className="fade-up mt-3 flex items-start gap-2">
-              <Avatar shape={row.reply.member.shape} color={row.reply.member.color} picture={row.reply.member.avatarImage} petdex={row.reply.member.avatarPetdex} size={26} />
+              <Avatar shape={row.reply.member.shape} color={row.reply.member.color} picture={row.reply.member.avatarImage} petdex={row.reply.member.avatarPetdex} animation={row.reply.member.avatarAnimation} size={26} />
               <div className="min-w-0 flex-1">
                 <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.reply.member.color) }}>{row.reply.member.name}</span>
@@ -362,7 +449,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
                   <span className="text-[11px] text-faint"><MessageTime at={row.reply.at} />{row.reply.late ? t("rooms.lateSuffix") : ""}</span>
                 </div>
                 <div data-message-body="markdown" className="md bubble fade-up w-fit rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words">
-                  <RichMarkdown bots={botNames} components={{ a: BotLink }}>{row.reply.text}</RichMarkdown>
+                  <RoomReplyMarkdown roomId={roomId} member={row.reply.member} bots={botNames}>{row.reply.text}</RoomReplyMarkdown>
                 </div>
               </div>
             </div>
@@ -370,7 +457,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
 
           {answering.map((member) => (
             <div key={`answering:${member.slug}`} className="fade-up flex items-center gap-2 py-2 pl-1 text-[13px]">
-              <Avatar shape={member.shape} color={member.color} picture={member.avatarImage} petdex={member.avatarPetdex} size={20} />
+              <Avatar shape={member.shape} color={member.color} picture={member.avatarImage} petdex={member.avatarPetdex} animation={member.avatarAnimation} size={20} />
               <span className="shimmer-text">{waiting.has(member.slug) ? t("rooms.memberWaiting", { name: member.name }) : t("rooms.memberAnswering", { name: member.name })}</span>
             </div>
           ))}
@@ -413,6 +500,10 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
   );
 }
 
+/** Sends still on their way, by room: a composer that was left and reopened must not offer the same message again. */
+type RoomSend = { text: string; files: string[]; done: Promise<string | null> };
+const roomSends = new Map<string, RoomSend>();
+
 function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, running, stopping, onStop }: {
   roomId: string;
   members: MemberView[];
@@ -428,13 +519,18 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
   // A saved room's members may have changed: nothing is sent until the room itself is live.
   const savedCopy = useApp((s) => s.selectedRoom === roomId && s.roomStale);
   const mobile = useMobileChat();
+  const focus = useMemo(() => composerFocusBehavior(mobile), [mobile]);
   const initialDraft = useMemo(() => readRoomDraft(roomId), [roomId]);
   const [text, setText] = useState(initialDraft.text);
   const attachments = usePendingAttachments(initialDraft.attachments);
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
   const [focused, setFocused] = useState(false);
-  const [sending, setSending] = useState(false);
-  const sendPending = useRef(false);
+  const [adoptedSend] = useState<{ roomId: string; send: RoomSend } | null>(() => {
+    const active = roomSends.get(roomId);
+    return active ? { roomId, send: active } : null;
+  });
+  const [sending, setSending] = useState(() => adoptedSend !== null);
+  const sendPending = useRef(sending);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [error, setError] = useState("");
@@ -444,6 +540,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
   const isComposing = useRef(false);
   const composingData = useRef("");
   const ta = useRef<HTMLTextAreaElement>(null);
+  const stacked = useComposerStack(ta, text, roomId);
   const listId = useId();
 
   const candidates = useMemo<MentionBot[]>(() => [
@@ -480,12 +577,45 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialDraft]);
 
+  // Keep tap-only mobile focus in sync across room switches and desktop/mobile resizes without desktop autofocus.
+  useEffect(() => {
+    focus.onEntry(ta.current, { blocked: true });
+  }, [focus, roomId]);
+
+  // Take over a send started before this composer was mounted, once it lands.
+  useEffect(() => {
+    const send = (adoptedSend?.roomId === roomId ? adoptedSend.send : undefined) ?? roomSends.get(roomId);
+    if (!send) {
+      sendPending.current = false;
+      setSending(false);
+      return;
+    }
+    sendPending.current = true;
+    setSending(true);
+    let current = true;
+    void send.done.then((failure) => {
+      if (!current) return;
+      sendPending.current = false;
+      setSending(false);
+      if (failure !== null) { setError(failure); return; }
+      setText((value) => value === send.text ? "" : value);
+      for (const id of send.files) attachments.remove(id);
+    });
+    return () => { current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomId]);
+
   const removeMention = (token: string) => {
     const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     setText((current) => current.replace(new RegExp(`@${escaped}`, "i"), "").replace(/[ \t]{2,}/g, " ").trimStart());
     setMention(null);
     dismissed.current = null;
-    requestAnimationFrame(() => ta.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      const element = ta.current;
+      if (!element) return;
+      focus.onPointerDown(element);
+      element.focus({ preventScroll: true });
+    });
   };
 
   const leadName = members.find((member) => member.slug === lead)?.name ?? t("rooms.theLead");
@@ -511,6 +641,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
   const pick = (picked: MentionBot) => {
     const element = ta.current;
     if (!element) return;
+    focus.onPointerDown(element);
     element.focus({ preventScroll: true });
     const cursor = mentionCursor(element, isComposing.current) ?? element.selectionStart;
     const edit = mentionEdit(element.value, cursor, picked);
@@ -524,14 +655,6 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
     }
     setMention(null);
   };
-
-  useEffect(() => {
-    const element = ta.current;
-    if (!element) return;
-    element.style.height = "auto";
-    element.style.height = `${Math.min(element.scrollHeight, 120)}px`;
-    element.style.overflowY = element.scrollHeight > 120 ? "auto" : "hidden";
-  }, [text]);
 
   const submit = async () => {
     // Enter reaches this too, so the offline guard belongs here and not only on the Send button.
@@ -549,6 +672,10 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
     sendPending.current = true;
     setSending(true);
     setError("");
+    let settle!: (failure: string | null) => void;
+    const send: RoomSend = { text, files: attachments.ready.map((file) => file.id), done: new Promise((resolve) => { settle = resolve; }) };
+    roomSends.set(roomId, send);
+    let failure: string | null = null;
     try {
       await sendRoomMessage(roomId, trimmed, mentions, null, attachments.ready);
       // Only acknowledge the submitted selection. The user can keep writing while we wait.
@@ -564,8 +691,11 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
       dismissed.current = null;
       requestAnimationFrame(() => ta.current?.focus({ preventScroll: true }));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("rooms.composer.sendError"));
+      failure = cause instanceof Error ? cause.message : t("rooms.composer.sendError");
+      setError(failure);
     } finally {
+      roomSends.delete(roomId);
+      settle(failure);
       sendPending.current = false;
       setSending(false);
     }
@@ -602,6 +732,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
 
   return (
     <div className="chat-composer shrink-0 px-5 pb-5">
+      <ComposerFileDrop textarea={ta} onFiles={attachments.addFiles} target={`room:${roomId}`} activate={focus.onPointerDown} />
       <div className="composer-content mx-auto w-full max-w-[820px]">
         {error && <p role="alert" className="px-1 pb-1 text-[12.5px] text-danger">{error}</p>}
         <div className="composer-shell relative rounded-[22px] border border-line bg-elevated focus-within:border-line-strong">
@@ -631,7 +762,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
                       className="inline-flex items-center gap-1 rounded-full border border-line bg-card px-1.5 py-0.5 hover:bg-hover"
                     >
                       {item.member
-                        ? <Avatar shape={item.member.shape} color={item.member.color} picture={item.member.avatarImage} petdex={item.member.avatarPetdex} size={13} />
+                        ? <Avatar shape={item.member.shape} color={item.member.color} picture={item.member.avatarImage} petdex={item.member.avatarPetdex} animation={item.member.avatarAnimation} size={13} />
                         : <Users size={12} className="text-muted" />}
                       <span style={item.member ? { color: botTextColor(item.member.color) } : undefined}>{item.name}</span>
                       <X size={11} className="text-faint" />
@@ -654,7 +785,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
           {offline && (
             <p className="px-3 pt-1.5 text-[11.5px] text-muted">{t("chat.composer.offlineDraftNotice")}</p>
           )}
-          <div className="composer-controls flex items-end gap-1.5 p-1.5">
+          <div className="composer-controls flex items-end gap-1.5 p-1.5" data-stacked={stacked}>
             <ComposerActions
               mobile={mobile}
               onFiles={attachments.addFiles}
@@ -674,8 +805,16 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
               aria-activedescendant={mention && suggestions.length > 0 ? `${listId}-opt-${mention.index}` : undefined}
               enterKeyHint={mobile ? "enter" : undefined}
               className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
-              onFocus={() => setFocused(true)}
-              onBlur={() => {
+              readOnly={mobile}
+              onPointerDown={(event) => focus.onPointerDown(event.currentTarget)}
+              onPointerCancel={(event) => focus.onPointerCancel(event.currentTarget)}
+              onClick={(event) => focus.onClick(event.currentTarget)}
+              onFocus={(event) => {
+                focus.onFocus(event.currentTarget);
+                setFocused(!event.currentTarget.readOnly);
+              }}
+              onBlur={(event) => {
+                focus.onBlur(event.currentTarget);
                 setFocused(false);
                 setMention(null);
               }}

@@ -4,9 +4,11 @@ import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { BETA_DEFAULTS, betaSettings, patchBeta, settleBetaDefaults, type BetaSettings, type SavedSettings } from "../beta.mts";
 import { EXTERNAL_MEMORY_DEFAULTS, externalMemorySettings, type ExternalMemorySettings } from "../../shared/external-memory.mts";
+import { DEFAULT_IOS_STATUS_BAR_STYLE, isIosStatusBarStyle, normalizeIosStatusBarStyle, type IosStatusBarStyle } from "../../shared/ios-status-bar.mts";
 import { normalizeBotBudget, type BotBudgetConfig, type BotSpendBudget } from "../bot-budget.mts";
 import type { CodingWork } from "../bot-template.mts";
 import { accountsFromBuckets, usageDays } from "../bot-usage.mts";
+import { createUsageAccountsReader } from "../usage-accounts.mts";
 import { applyChatPermissions } from "../chat-permissions.mts";
 import type { AuditInput, ThreebotDb } from "../db.mts";
 import { desktopPatch, type Desktop } from "../desktop.mts";
@@ -54,6 +56,10 @@ export type GatewaySettings = {
   updateChannel: ReleaseChannel;
   budgets: BotBudgetConfig | null;
   showToolActivity: boolean;
+  /** Settings → Usage: limits above main chats and on mobile Home. */
+  showChatLimits: boolean;
+  /** Settings → Appearance: `apple-mobile-web-app-status-bar-style` served to iPhone Home Screen apps. */
+  iosStatusBarStyle: IosStatusBarStyle;
   /** Opt-in external memory retain; `provider: "none"` is off, which is the default. */
   externalMemory: ExternalMemorySettings;
   [key: string]: unknown;
@@ -148,13 +154,15 @@ export function createSettingsStore({
     desktop: null,
     // The web app's one-time "Star Threebot on GitHub" reminder, once starred or closed.
     starReminderDismissed: false,
-    // Settings → Labs: Bot-suggested GitHub issues for Threebot ("ask" | "background" | "off").
+    // Settings → General: Bot-suggested GitHub issues for Threebot ("ask" | "background" | "off").
     githubFeedback: "ask",
     locale: "en",
     themePreferences: normalizeThemePreferences(DEFAULT_THEME_PREFERENCES),
     updateChannel: defaultUpdateChannel,
     budgets: null,
     showToolActivity: false,
+    showChatLimits: false,
+    iosStatusBarStyle: DEFAULT_IOS_STATUS_BAR_STYLE,
     externalMemory: { ...EXTERNAL_MEMORY_DEFAULTS },
   };
 
@@ -183,8 +191,10 @@ export function createSettingsStore({
       beta: betaSettings(raw.beta),
       githubFeedback: normalizeGithubFeedbackMode(raw.githubFeedback),
       locale,
+      iosStatusBarStyle: normalizeIosStatusBarStyle(raw.iosStatusBarStyle),
       themePreferences: normalizeThemePreferences(raw.themePreferences),
       updateChannel: channel,
+      showChatLimits: raw.showChatLimits === true,
       budgets: raw.budgets && typeof raw.budgets === "object" && !Array.isArray(raw.budgets)
         ? (raw.budgets as BotBudgetConfig)
         : null,
@@ -279,7 +289,6 @@ export function createSettingsRoutes({
   settingsStore,
   auth,
   botsRoot,
-  sandboxMode,
   remoteOnly,
   hasLocalToken,
   executorPublicUrl,
@@ -309,7 +318,6 @@ export function createSettingsRoutes({
   settingsStore: SettingsStore;
   auth: GatewayAuth;
   botsRoot: string;
-  sandboxMode: string;
   remoteOnly: boolean;
   hasLocalToken: () => boolean;
   executorPublicUrl: () => Promise<string | null>;
@@ -358,7 +366,8 @@ export function createSettingsRoutes({
       accessLogout: Boolean(process.env.CF_ACCESS_TEAM_DOMAIN) && !onTailnet(req, auth.exposure),
       executorUrl: await executorPublicUrl(),
       executorConfigured,
-      sandbox: sandboxMode,
+      // Bots are never sandboxed by Threebot, whatever THREEBOT_SANDBOX_MODE says (sandbox.mts).
+      sandbox: "none",
       needsT3Setup: !remoteOnly && !hasLocalToken(),
     });
   });
@@ -410,6 +419,15 @@ export function createSettingsRoutes({
   router.get("/api/telemetry/preview", async ({ res }) => send(res, 200, await telemetry.preview(), { "cache-control": "no-store" }));
   router.post("/api/telemetry/reset-id", async ({ res }) => send(res, 200, await telemetry.resetId()));
 
+  const usageAccounts = createUsageAccountsReader({
+    summary: async (params) => await withTimeout(
+      (await withTimeout(t3rpc(), 10000, "T3 timed out")).call("server.getUsageSummary", params),
+      15000,
+      "T3 timed out",
+    ) as { buckets?: unknown } | null,
+    toAccounts: accountsFromBuckets,
+  });
+
   router.any(/^\/api\/usage\/(bots|accounts)$/, async ({ req, res, url, path: p }) => {
     if (req.method !== "GET") return send(res, 405, { error: "method not allowed" });
     const days = Number(url.searchParams.get("days") ?? 7);
@@ -425,18 +443,8 @@ export function createSettingsRoutes({
       return send(res, 200, await usagePass.rows({ days, timeZone }), { "cache-control": "no-store" });
     }
     const { since, until } = usageDays(days, timeZone);
-    try {
-      const summary = await withTimeout(
-        (await withTimeout(t3rpc(), 10000, "T3 timed out")).call("server.getUsageSummary", { sinceDay: since, untilDay: until, timeZone, provisional: true }),
-        15000,
-        "T3 timed out",
-      ) as { buckets?: unknown } | null;
-      return send(res, 200, { since, until, timeZone, accounts: accountsFromBuckets(summary?.buckets) }, { "cache-control": "no-store" });
-    } catch (error) {
-      // T3's error text can carry local paths; keep it in the log, not the response.
-      console.log(`usage accounts: ${String((error as Error)?.message ?? error)}`.slice(0, 200));
-      return send(res, 502, { error: "Usage summary unavailable. Try again in a moment." });
-    }
+    const answer = await usageAccounts.read({ since, until, timeZone });
+    return send(res, answer.status, answer.body, answer.status === 200 ? { "cache-control": "no-store" } : {});
   });
 
   router.get("/api/settings", async ({ res }) => {
@@ -466,6 +474,8 @@ export function createSettingsRoutes({
       if ("chatPermissions" in patch && typeof patch.chatPermissions !== "boolean") return send(res, 400, { error: "chatPermissions must be true or false" });
       if ("starReminderDismissed" in patch && typeof patch.starReminderDismissed !== "boolean") return send(res, 400, { error: "starReminderDismissed must be true or false" });
       if ("showToolActivity" in patch && typeof patch.showToolActivity !== "boolean") return send(res, 400, { error: "showToolActivity must be true or false" });
+      if ("showChatLimits" in patch && typeof patch.showChatLimits !== "boolean") return send(res, 400, { error: "showChatLimits must be true or false" });
+      if ("iosStatusBarStyle" in patch && !isIosStatusBarStyle(patch.iosStatusBarStyle)) return send(res, 400, { error: "iosStatusBarStyle must be default, black, or black-translucent" });
       if ("githubFeedback" in patch && !isGithubFeedbackMode(patch.githubFeedback)) return send(res, 400, { error: "githubFeedback must be ask, background, or off" });
       await writeJson(settingsStore.settingsPath, next);
       if ("updateChannel" in patch) {
@@ -476,7 +486,7 @@ export function createSettingsRoutes({
       if (next.beta.settleBotThreads && !current.beta.settleBotThreads) onSettleBotsEnabled();
       if (next.beta.profiles !== current.beta.profiles) await onProfilesToggled();
       if (next.githubFeedback !== current.githubFeedback) onGithubFeedbackChanged?.(next.githubFeedback);
-      if ("rules" in patch || "userName" in patch || "timezone" in patch || "codingWork" in patch || "desktop" in patch || next.beta.projects !== current.beta.projects || next.beta.executor !== current.beta.executor || next.githubFeedback !== current.githubFeedback) {
+      if ("rules" in patch || "userName" in patch || "timezone" in patch || "codingWork" in patch || "desktop" in patch || next.beta.projects !== current.beta.projects || next.beta.executor !== current.beta.executor || next.beta.myBrowser !== current.beta.myBrowser || next.githubFeedback !== current.githubFeedback) {
         await onAgentsMdChanged();
       }
       return send(res, 200, next);
@@ -547,5 +557,5 @@ export function createSettingsRoutes({
     return send(res, 200, await threadMeta.addVoiceCall(await readBody(req)));
   });
 
-  return { handle: router.handle };
+  return { handle: router.handle, clearUsageAccounts: () => usageAccounts.clear() };
 }

@@ -10,6 +10,20 @@ import type { LaunchDefaults } from "../rooms-threads.mts";
 import type { RoomsStore } from "../rooms.mts";
 import type { SendFn } from "./router.mts";
 
+/** A missing flag is legacy only on a recognizable descriptor for this machine. */
+export function roomFreshContext(environment: string, descriptor: unknown): boolean | null {
+  if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor)) return null;
+  const { environmentId, capabilities } = descriptor as Record<string, unknown>;
+  if (typeof environmentId !== "string" || !environmentId.trim()) return null;
+  if (environment !== "local" && environmentId !== environment) return null;
+  if (capabilities === undefined) return false;
+  if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities)) return null;
+  const prototype = Object.getPrototypeOf(capabilities);
+  if (prototype !== Object.prototype && prototype !== null) return null;
+  const flag = (capabilities as Record<string, unknown>).freshContext;
+  return flag === undefined ? false : typeof flag === "boolean" ? flag : null;
+}
+
 export function createGatewayRooms({
   rooms,
   environmentPool,
@@ -17,7 +31,6 @@ export function createGatewayRooms({
   listBots,
   getBot,
   launchDefaults,
-  freshContext,
   sendPush,
   maskText,
   send,
@@ -32,7 +45,6 @@ export function createGatewayRooms({
   listBots: () => Promise<Bot[]>;
   getBot: (slug: string) => Promise<Bot | null>;
   launchDefaults: () => Promise<LaunchDefaults>;
-  freshContext: () => Promise<boolean>;
   sendPush: (payload: PushPayload) => Promise<unknown>;
   maskText?: (text: string) => string;
   send: SendFn;
@@ -60,6 +72,8 @@ export function createGatewayRooms({
       const bot = speaker ? await getBot(speaker).catch(() => null) : null;
       await sendPush({
         ...payload,
+        ...(speaker ? { speaker } : {}),
+        ...(bot?.name ? { speakerName: bot.name } : {}),
         tag: payload.url,
         ...await roomIdentity(bot),
         timestamp: Date.now(),
@@ -82,12 +96,19 @@ export function createGatewayRooms({
       shape: bot.shape,
       avatarImage: (bot.avatarImage as string | null | undefined) ?? null,
       avatarPetdex: (bot.avatarPetdex as string | null | undefined) ?? null,
+      avatarAnimation: (bot.avatarAnimation as string | null | undefined) ?? null,
+      environmentId: bot.activeEnvironmentId ?? bot.environmentId,
       projectId: bot.projectId,
       mainThreadId: bot.mainThreadId,
       model: bot.model,
     })),
     launch: launchDefaults,
-    freshContext,
+    freshContext: async (environment) => roomFreshContext(environment, await environmentPool.descriptor(environment, 0)),
+    // Reset must use the machine it checked, even if routing changes during an RPC retry.
+    rpcForEnvironment: (environment) => ({
+      call: (tag, payload) => environmentPool.call(environment, tag, payload),
+      dispatch: (command) => environmentPool.dispatch(environment, command),
+    }),
     maskText,
     send: (res: ServerResponse, status: number, body: unknown, headers?: Record<string, string>) => send(res, status, body, headers),
     readBody,

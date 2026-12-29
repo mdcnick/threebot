@@ -55,7 +55,7 @@ Supported shared file types include images, videos, audio, plain text, PDFs, JSO
 
 ## 5. Remote Access & Phone OAuth on Android
 
-- **Tailscale (`*.ts.net`):** Install the Tailscale Android app, sign in to your tailnet, and enable the VPN toggle. Open `https://<machine>.<tailnet>.ts.net` (or your `svc:threebot` failover address) in Chrome and install the WebAPK. Tailscale Serve authenticates your account automatically.
+- **Tailscale (`*.ts.net`):** Install the Tailscale Android app, sign in to your tailnet, and enable the VPN toggle. Open `https://<machine>.<tailnet>.ts.net` (or your `svc:threebot` failover address) in Chrome and install the WebAPK. Tailscale Serve identifies you by your tailnet account; if you set a Threebot password, you also sign in with it on each device.
 - **Cloudflare Access:** Sign in with Google inside Chrome or the WebAPK. Set a long session duration (e.g., 1 month) in Cloudflare Zero Trust to avoid frequent re-authentication.
 - **MCP OAuth PKCE on Android:** When signing in to an OAuth MCP server (Claude/Codex) from Android, approving in Chrome redirects to `http://127.0.0.1:<port>/...` and shows **This site can't be reached** (expected, since the callback server lives on your T3 Code host). Copy the full failed URL from Chrome's address bar, switch back to Threebot's sign-in dialog, paste it, and submit to finish the PKCE exchange securely on the host.
 

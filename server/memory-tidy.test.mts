@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { memoryTidyPrompt, MEMORY_TIDY_PROMPT, MEMORY_TIDY_TITLE, findMemoryTidy, listScheduledTasks, memoryTidySchedule, setMemoryTidy, type MemoryTidyTask } from "./memory-tidy.mts";
+import { memoryTidyPrompt, MEMORY_TIDY_PROMPT, MEMORY_TIDY_TITLE, findMemoryTidy, listScheduledTasks, memoryTidySchedule, memoryTidyTime, setMemoryTidy, type MemoryTidyTask } from "./memory-tidy.mts";
 
 function fakeClient(tasks: MemoryTidyTask[]) {
   const calls: { tag: string; payload: Record<string, unknown> }[] = [];
@@ -39,6 +39,21 @@ test("the prompt uses the current memory model and its snapshot budget", () => {
 test("nightly and weekly schedules use the server clock and Monday for weekly", () => {
   assert.deepEqual(memoryTidySchedule("nightly"), { type: "fixed_time", timeOfDay: "03:30" });
   assert.deepEqual(memoryTidySchedule("weekly"), { type: "fixed_time", timeOfDay: "03:30", weekdays: [1] });
+  assert.deepEqual(memoryTidySchedule("weekly", "04:12"), { type: "fixed_time", timeOfDay: "04:12", weekdays: [1] });
+});
+
+test("memoryTidyTime is deterministic, stays in 03:00–04:29, and separates bots in a shared project", () => {
+  // Pinned vectors guard the SHA-256 uint32 BE % 90 mapping across both 03:xx and 04:xx halves.
+  assert.equal(memoryTidyTime({ projectId: "project-1", slug: "alpha" }), "03:36");
+  assert.equal(memoryTidyTime({ projectId: "project-1", slug: "delta" }), "04:05");
+  assert.notEqual(
+    memoryTidyTime({ projectId: "shared-project", slug: "alpha" }),
+    memoryTidyTime({ projectId: "shared-project", slug: "beta" }),
+  );
+  for (let i = 0; i < 60; i++) {
+    const time = memoryTidyTime({ projectId: `proj-${i}`, slug: `bot-${i}` });
+    assert.match(time, /^0(?:3:[0-5]\d|4:[0-2]\d)$/, `out of window: ${time}`);
+  }
 });
 
 test("creating the routine uses a dedicated fresh-session thread and auto-accept edits", async () => {
@@ -52,12 +67,13 @@ test("creating the routine uses a dedicated fresh-session thread and auto-accept
   assert.equal(upsert.enabled, true);
   assert.equal(upsert.title, MEMORY_TIDY_TITLE);
   assert.equal(upsert.prompt, MEMORY_TIDY_PROMPT);
-  assert.deepEqual(upsert.schedule, { type: "fixed_time", timeOfDay: "03:30" });
+  assert.deepEqual(upsert.schedule, { type: "fixed_time", timeOfDay: memoryTidyTime(bot) });
+  assert.equal("gateScript" in upsert, false);
   assert.deepEqual(upsert.modelSelection, modelSelection);
   assert.equal(upsert.createdBy, "user");
 });
 
-test("editing the frequency keeps the same task and its bound conversation", async () => {
+test("editing the frequency keeps the same task and its bound conversation, and staggers legacy 03:30", async () => {
   const client = fakeClient([task]);
   const result = await setMemoryTidy({ client, bot, frequency: "weekly", modelSelection });
   assert.equal(result.created, false);
@@ -66,7 +82,34 @@ test("editing the frequency keeps the same task and its bound conversation", asy
   assert.equal(upsert.requireExisting, true);
   assert.equal(upsert.threadId, "routine-thread");
   assert.equal(upsert.threadMode, "fresh_session");
-  assert.deepEqual(upsert.schedule, { type: "fixed_time", timeOfDay: "03:30", weekdays: [1] });
+  assert.deepEqual(upsert.schedule, { type: "fixed_time", timeOfDay: memoryTidyTime(bot), weekdays: [1] });
+  assert.equal("gateScript" in upsert, false);
+});
+
+test("a custom timeOfDay survives weekly -> off -> nightly, while non-fixed or invalid schedules get staggered", async () => {
+  const customTask: MemoryTidyTask = { ...task, schedule: { type: "fixed_time", timeOfDay: "05:15", weekdays: [1] } };
+  const c1 = fakeClient([customTask]);
+  await setMemoryTidy({ client: c1, bot, frequency: "off", modelSelection });
+  const c2 = fakeClient([{ ...customTask, enabled: false }]);
+  await setMemoryTidy({ client: c2, bot, frequency: "nightly", modelSelection });
+  const upsertCustom = c2.calls.find((call) => call.tag === "scheduledTasks.upsert")!.payload;
+  assert.deepEqual(upsertCustom.schedule, { type: "fixed_time", timeOfDay: "05:15" });
+
+  // Single-digit H:MM from T3/MCP is normalized: 5:15 is preserved as 05:15, while 3:30 is treated as legacy.
+  const cSingle = fakeClient([{ ...task, schedule: { type: "fixed_time", timeOfDay: "5:15" } }]);
+  await setMemoryTidy({ client: cSingle, bot, frequency: "weekly", modelSelection });
+  assert.deepEqual(cSingle.calls.find((call) => call.tag === "scheduledTasks.upsert")!.payload.schedule, { type: "fixed_time", timeOfDay: "05:15", weekdays: [1] });
+
+  const cLegacySingle = fakeClient([{ ...task, schedule: { type: "fixed_time", timeOfDay: "3:30" } }]);
+  await setMemoryTidy({ client: cLegacySingle, bot, frequency: "weekly", modelSelection });
+  assert.deepEqual(cLegacySingle.calls.find((call) => call.tag === "scheduledTasks.upsert")!.payload.schedule, { type: "fixed_time", timeOfDay: memoryTidyTime(bot), weekdays: [1] });
+
+  for (const badSchedule of [{ type: "interval", everyMs: 3_600_000 }, { type: "fixed_time", timeOfDay: "25:99" }]) {
+    const c = fakeClient([{ ...task, schedule: badSchedule }]);
+    await setMemoryTidy({ client: c, bot, frequency: "weekly", modelSelection });
+    const upsert = c.calls.find((call) => call.tag === "scheduledTasks.upsert")!.payload;
+    assert.deepEqual(upsert.schedule, { type: "fixed_time", timeOfDay: memoryTidyTime(bot), weekdays: [1] });
+  }
 });
 
 test("off pauses the routine and keeps it", async () => {

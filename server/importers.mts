@@ -18,6 +18,7 @@
 // files of the skill folders come in. A Bot later in the list therefore never loses its `SKILL.md` to the
 // hundreds of files a catalogue-like skill of an earlier Bot would spend the budget on.
 
+import { createHash } from "node:crypto";
 import { constants, type Dirent } from "node:fs";
 import { lstat, open, readdir, realpath, type FileHandle } from "node:fs/promises";
 import os from "node:os";
@@ -113,15 +114,50 @@ export type WorkspaceSource = "openclaw" | "hermes";
 export type ImportedFile = { name: string; text: string };
 /** One file beside a skill's `SKILL.md`, at its path inside the skill folder (`"scripts/build.py"`). */
 export type ImportedSkillFile = { path: string; text: string };
+/** A memory file, with the opaque key its row in the preview carries. */
+export type ImportedMemoryFile = ImportedFile & { key: string; /** Every key a row groups: identical copies Hermes keeps in two places. */ keys?: string[] };
 /** A skill is its `SKILL.md` and, for a skill folder, every file that ships with it. */
-export type ImportedSkill = ImportedFile & { files?: ImportedSkillFile[] };
+export type ImportedSkill = ImportedFile & { key: string; files?: ImportedSkillFile[] };
+/** The same skill as it is written: the key is only the browser's way of naming it. */
+export type WritableSkill = ImportedFile & { files?: ImportedSkillFile[] };
 export type ImportSkip = { path: string; reason: "link" | "outside" | "too-large" | "unsupported" | "limit" | "unreadable" | "secret" };
+
+/**
+ * What to import from one category (skills or memory) of one Bot. `all` keeps everything except the listed
+ * keys; `only` keeps just the listed ones, so an empty list keeps nothing. Both carry keys, never paths:
+ * the importer always discovers the files again and compares keys, it never turns one back into a path.
+ */
+export type CategorySelection = { mode: "all"; exclude: string[] } | { mode: "only"; include: string[] };
+export type BotSelection = { botKey: string; skills?: CategorySelection; memory?: CategorySelection };
+
+/** A key names one entry inside a Bot; the path it hashes never travels back to the server. */
+export const SKILL_KEY = /^s_[A-Za-z0-9_-]{43}$/;
+export const MEMORY_KEY = /^m_[A-Za-z0-9_-]{43}$/;
+const keyOfPath = (kind: "skill" | "memory", relativePath: string) =>
+  `${kind === "skill" ? "s" : "m"}_${createHash("sha256").update(`${kind}\0${relativePath}`).digest("base64url")}`;
+/** `s_…` for `skills/<name>/SKILL.md`, its path relative to the Bot's own folder, with `/` separators. */
+export const skillKey = (relativePath: string) => keyOfPath("skill", relativePath);
+/** `m_…` for `MEMORY.md`, `memories/MEMORY.md`, `memory/notes.md`… */
+export const memoryKey = (relativePath: string) => keyOfPath("memory", relativePath);
+
+/** What the browser is sent of one memory file: a bounded, sanitized fragment, never the whole text. */
+export type PreviewMemoryItem = { key: string; keys?: string[]; name: string; preview: string; truncated: boolean; bytes: number };
+/** What the browser is sent of one skill: what a row shows, and never the text of `SKILL.md` or its files. */
+export type PreviewSkillItem = { key: string; name: string; description: string; supportFileCount: number; files?: Array<{ path: string }> };
+
+/** The preview caps: enough to read a header, never a reason to send megabytes to the browser. */
+export const PREVIEW_LIMITS = {
+  memoryChars: 1024, instructionsChars: 1024, skillNameChars: 120, skillDescriptionChars: 300,
+  /** Preview text of every memory file in one answer, added up. */
+  memoryBytes: 256 * 1024,
+} as const;
+
 export type ImportedBotDraft = {
   /** Stable within one preview: the bot's folder relative to the root. */
   key: string;
   name: string;
   instructions: string;
-  memory: ImportedFile[];
+  memory: ImportedMemoryFile[];
   skills: ImportedSkill[];
   /** Support files that come along with this Bot's skills, and how many of them were left out. */
   skillFiles: number;
@@ -132,10 +168,21 @@ export type ImportedBotDraft = {
   skippedMemory: number;
   skippedSkills: number;
   skippedSkillFiles: number;
+  /** Entries the user left out, told apart from what the import couldn't read. */
+  excludedSkills?: number;
+  excludedMemory?: number;
+  /** Parts of this Bot the budget kept from the preview, so the dialog can offer to read it alone. */
+  incomplete?: { bot?: boolean; skills?: boolean; memory?: boolean };
 };
-export type WorkspacePreview = { source: WorkspaceSource; root: string; bots: ImportedBotDraft[]; skipped: ImportSkip[]; skippedTruncated?: boolean };
-/** Only read the Bots picked for an import, so the budget isn't spent on the ones left out. */
-export type WorkspaceOptions = { keys?: readonly string[] };
+/** Keys found for each Bot, so a selection that no longer matches the disk is caught before anything is written. */
+export type DiscoveredKeys = Map<string, { skills: Set<string>; memory: Set<string> }>;
+export type WorkspacePreview = {
+  source: WorkspaceSource; root: string; bots: ImportedBotDraft[]; skipped: ImportSkip[]; skippedTruncated?: boolean;
+  /** Never sent to the browser: it only exists to check selections on import. */
+  discovered?: DiscoveredKeys;
+};
+/** Only read the Bots (and the entries) picked for an import, so the budget isn't spent on the rest. */
+export type WorkspaceOptions = { keys?: readonly string[]; selections?: readonly BotSelection[] };
 
 export const IMPORT_LIMITS = {
   fileBytes: 256 * 1024, totalBytes: 4 * 1024 * 1024, files: 400, bots: 50, skipped: 500,
@@ -182,13 +229,20 @@ const inside = (root: string, target: string) => target === root || target.start
 type SkipRead = "memory" | "skill" | "skill-file";
 type SkipNote = { skip: ImportSkip; read: SkipRead | null; owner: string | null };
 /** Skips one Bot had that the retained list had no room for: its counts stay exact anyway. */
-type DroppedSkips = { total: number; memory: number; skills: number; skillFiles: number; limit: number };
-const noSkips = (): DroppedSkips => ({ total: 0, memory: 0, skills: 0, skillFiles: 0, limit: 0 });
+type DroppedSkips = { total: number; memory: number; skills: number; skillFiles: number; limit: number; limitMemory: number; limitSkills: number };
+const noSkips = (): DroppedSkips => ({ total: 0, memory: 0, skills: 0, skillFiles: 0, limit: 0, limitMemory: 0, limitSkills: 0 });
 /** One strict UTF-8 decoder for every read: a byte sequence that isn't text is not imported as if it were. */
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
-/** A skill folder found in a workspace, and where it sits so its support files can be read afterwards. */
-type FoundSkill = { name: string; text: string; sourceDir: string | null };
+/** A skill found in a workspace, where it sits so its support files can be read afterwards, and its key. */
+type FoundSkill = { key: string; name: string; text: string; sourceDir: string | null };
+
+/** What one Bot's selection keeps of one category; `null` keeps everything. */
+type Picks = { skills: CategorySelection | null; memory: CategorySelection | null };
+const keepsKey = (selection: CategorySelection | null, key: string) =>
+  !selection || (selection.mode === "all" ? !selection.exclude.includes(key) : selection.include.includes(key));
+const namesKey = (selection: CategorySelection | null, key: string) =>
+  Boolean(selection) && (selection!.mode === "all" ? selection!.exclude.includes(key) : selection!.include.includes(key));
 
 /** A reader bound to one real folder that refuses links and anything that resolves outside it. */
 async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
@@ -206,8 +260,23 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
   // Who is being read right now. A Bot's skips can't be told apart by their position in `notes`: the support
   // files of one Bot are read after the instructions, memory and `SKILL.md` of the next one.
   let owner: string | null = null;
+  // What the Bot being read keeps: set before each Bot, reset to everything for the reads that follow.
+  let picks: Picks = { skills: null, memory: null };
+  // Every key found for each Bot (whether kept or not), and the entries its selection left out.
+  const discovered = new Map<string, { skills: Set<string>; memory: Set<string> }>();
+  const excluded = new Map<string, { skills: number; memory: number }>();
   let files = 0, bytes = 0;
   const rel = (target: string) => path.relative(root, target).split(path.sep).join("/") || ".";
+  const discoveredFor = (key: string) => {
+    let entry = discovered.get(key);
+    if (!entry) { entry = { skills: new Set(), memory: new Set() }; discovered.set(key, entry); }
+    return entry;
+  };
+  const excludedFor = (key: string) => {
+    let entry = excluded.get(key);
+    if (!entry) { entry = { skills: 0, memory: 0 }; excluded.set(key, entry); }
+    return entry;
+  };
   const droppedFor = (key: string) => {
     let entry = dropped.get(key);
     if (!entry) { entry = noSkips(); dropped.set(key, entry); }
@@ -225,7 +294,11 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
       if (read === "memory") lost.memory++;
       if (read === "skill") lost.skills++;
       if (read === "skill-file") lost.skillFiles++;
-      if (reason === "limit") lost.limit++;
+      if (reason === "limit") {
+        lost.limit++;
+        if (read === "memory") lost.limitMemory++;
+        if (read === "skill") lost.limitSkills++;
+      }
       return;
     }
     noted.add(key);
@@ -324,30 +397,72 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
     return out;
   }
 
+  /**
+   * An entry found under `botDir`, by its key relative to the Bot's own folder. A key the selection names is
+   * checked to still exist (nothing is read: the user left it out), so a preview that no longer matches the
+   * disk is caught before anything is written. A key left out of the selection costs no read, no support-file
+   * walk, no slot of the file or byte budget and no skip: it is a decision, not something that went wrong.
+   */
+  async function wants(kind: "skill" | "memory", target: string, botDir: string): Promise<{ key: string; wanted: boolean; exists: boolean }> {
+    const key = keyOfPath(kind, path.relative(botDir, target).split(path.sep).join("/"));
+    const selection = kind === "skill" ? picks.skills : picks.memory;
+    const wanted = keepsKey(selection, key);
+    const named = namesKey(selection, key);
+    // A left-out entry costs no read, only a check that a regular file is really there: symlinks and folders
+    // are never counted as discovered entries, and a key whose file went away is caught before anything is imported.
+    if (named || !wanted) {
+      const info = await lstat(target).catch(() => null);
+      if (!info?.isFile()) return { key, wanted: false, exists: false };
+    }
+    const seen = discoveredFor(owner ?? "");
+    (kind === "skill" ? seen.skills : seen.memory).add(key);
+    if (!wanted) excludedFor(owner ?? "")[kind === "skill" ? "skills" : "memory"] += 1;
+    return { key, wanted, exists: true };
+  }
+
   /** Every Markdown file in a folder (one level), as memory or skill files. */
-  async function markdownIn(dir: string, read: SkipRead = "memory"): Promise<ImportedFile[]> {
+  async function markdownIn(dir: string, botDir: string, read: SkipRead = "memory"): Promise<ImportedMemoryFile[]> {
     const { files: names } = await entries(dir);
-    const out: ImportedFile[] = [];
+    const out: ImportedMemoryFile[] = [];
     for (const name of names) {
-      if (isSecretFileName(name)) { note(path.join(dir, name), "secret"); continue; }
-      if (!/\.(md|markdown|txt)$/i.test(name)) { note(path.join(dir, name), "unsupported"); continue; }
-      const value = await text(path.join(dir, name), read);
-      if (value !== null) out.push({ name, text: value });
+      const target = path.join(dir, name);
+      if (isSecretFileName(name)) { note(target, "secret"); continue; }
+      if (!/\.(md|markdown|txt)$/i.test(name)) { note(target, "unsupported"); continue; }
+      const { key, wanted } = await wants("memory", target, botDir);
+      if (!wanted) continue;
+      const value = await text(target, read);
+      if (value !== null) out.push({ key, name, text: value });
     }
     return out;
   }
 
+  /** One named memory file at the Bot's own level (`MEMORY.md`, `USER.md`), when the selection keeps it. */
+  async function memoryNamed(botDir: string, name: string): Promise<ImportedMemoryFile | null> {
+    const target = path.join(botDir, name);
+    const { key, wanted } = await wants("memory", target, botDir);
+    if (!wanted) return null;
+    const value = await text(target, "memory");
+    return value === null ? null : { key, name, text: value };
+  }
+
   /** Skills: `skills/<name>/SKILL.md`, or a loose `skills/<name>.md`. */
-  async function skillsIn(dir: string, read: SkipRead = "skill"): Promise<FoundSkill[]> {
+  async function skillsIn(dir: string, botDir: string, read: SkipRead = "skill"): Promise<FoundSkill[]> {
     const { files: loose, dirs } = await entries(dir);
     const out: FoundSkill[] = [];
     for (const name of dirs) {
-      const value = await text(path.join(dir, name, "SKILL.md"), read);
-      if (value !== null) out.push({ name, text: value, sourceDir: path.join(dir, name) });
+      const target = path.join(dir, name, "SKILL.md");
+      const { key, wanted } = await wants("skill", target, botDir);
+      if (!wanted) continue;
+      const value = await text(target, read);
+      if (value !== null) out.push({ key, name, text: value, sourceDir: path.join(dir, name) });
     }
     for (const name of loose.filter((n) => /\.md$/i.test(n))) {
-      const value = await text(path.join(dir, name), read);
-      if (value !== null) out.push({ name: name.replace(/\.md$/i, ""), text: value, sourceDir: null });
+      const target = path.join(dir, name);
+      if (isSecretFileName(name)) { note(target, "secret"); continue; }
+      const { key, wanted } = await wants("skill", target, botDir);
+      if (!wanted) continue;
+      const value = await text(target, read);
+      if (value !== null) out.push({ key, name: name.replace(/\.md$/i, ""), text: value, sourceDir: null });
     }
     return out;
   }
@@ -356,7 +471,7 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
    * Hermes skills: `skills/<name>/SKILL.md` and loose `skills/<name>.md` as above, plus the category folders
    * Hermes groups them in, `skills/<category>/<name>/SKILL.md` (one level). A name seen twice gets its category.
    */
-  async function nestedSkillsIn(dir: string, read: SkipRead = "skill"): Promise<FoundSkill[]> {
+  async function nestedSkillsIn(dir: string, botDir: string, read: SkipRead = "skill"): Promise<FoundSkill[]> {
     const { files: loose, dirs } = await entries(dir);
     const out: FoundSkill[] = [];
     const taken = new Set<string>();
@@ -368,16 +483,30 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
       out.push({ ...found, name: unique });
     };
     for (const name of dirs) {
-      const own = await text(path.join(dir, name, "SKILL.md"), read);
-      if (own !== null) { add(name, { name, text: own, sourceDir: path.join(dir, name) }); continue; }
+      const own = path.join(dir, name, "SKILL.md");
+      const direct = await wants("skill", own, botDir);
+      if (!direct.wanted && direct.exists) continue;
+      if (direct.wanted) {
+        const value = await text(own, read);
+        if (value !== null) { add(name, { key: direct.key, name, text: value, sourceDir: path.join(dir, name) }); continue; }
+      }
+      // Not this folder's own SKILL.md: Hermes' category folders hold their skills one level down, and each of
+      // them is left out by its own key, never by the folder's.
       for (const inner of (await entries(path.join(dir, name))).dirs) {
-        const value = await text(path.join(dir, name, inner, "SKILL.md"), read);
-        if (value !== null) add(inner, { name: inner, text: value, sourceDir: path.join(dir, name, inner) }, name);
+        const target = path.join(dir, name, inner, "SKILL.md");
+        const { key, wanted } = await wants("skill", target, botDir);
+        if (!wanted) continue;
+        const value = await text(target, read);
+        if (value !== null) add(inner, { key, name: inner, text: value, sourceDir: path.join(dir, name, inner) }, name);
       }
     }
     for (const name of loose.filter((n) => /\.md$/i.test(n))) {
-      const value = await text(path.join(dir, name), read);
-      if (value !== null) add(name.replace(/\.md$/i, ""), { name: name.replace(/\.md$/i, ""), text: value, sourceDir: null });
+      const target = path.join(dir, name);
+      if (isSecretFileName(name)) { note(target, "secret"); continue; }
+      const { key, wanted } = await wants("skill", target, botDir);
+      if (!wanted) continue;
+      const value = await text(target, read);
+      if (value !== null) add(name.replace(/\.md$/i, ""), { key, name: name.replace(/\.md$/i, ""), text: value, sourceDir: null });
     }
     return out;
   }
@@ -464,7 +593,7 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
 
   /** Pass 2 for one Bot: the support files of each skill folder, in the order its skills were found. */
   async function withSkillFiles(found: readonly FoundSkill[]): Promise<ImportedSkill[]> {
-    const skills: ImportedSkill[] = found.map((skill) => ({ name: skill.name, text: skill.text }));
+    const skills: ImportedSkill[] = found.map((skill) => ({ key: skill.key, name: skill.name, text: skill.text }));
     for (const [index, skill] of found.entries()) {
       if (!skill.sourceDir) continue;
       const files = await skillFilesIn(skill.sourceDir, skill.text, Buffer.byteLength(skill.text));
@@ -477,6 +606,7 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
   function forOwner(key: string | null) {
     const mine = notes.filter((entry) => entry.owner === key);
     const lost = dropped.get(key ?? "") ?? noSkips();
+    const left = excluded.get(key ?? "") ?? { skills: 0, memory: 0 };
     return {
       skipped: mine.map((entry) => entry.skip),
       skippedMemory: mine.filter((entry) => entry.read === "memory").length + lost.memory,
@@ -484,13 +614,22 @@ async function openRoot(rawRoot: string, allowedRoots: readonly string[]) {
       skippedSkillFiles: mine.filter((entry) => entry.read === "skill-file").length + lost.skillFiles,
       truncated: lost.total > 0,
       hitLimit: mine.some((entry) => entry.skip.reason === "limit") || lost.limit > 0,
+      // A limit only in one category says which part of this Bot the preview couldn't show.
+      limitMemory: mine.some((entry) => entry.skip.reason === "limit" && entry.read === "memory") || lost.limitMemory > 0,
+      limitSkills: mine.some((entry) => entry.skip.reason === "limit" && entry.read === "skill") || lost.limitSkills > 0,
+      excludedSkills: left.skills,
+      excludedMemory: left.memory,
     };
   }
 
   return {
-    root, rel, note, text, entries, markdownIn, skillsIn, nestedSkillsIn, skillFilesIn, withSkillFiles, forOwner,
+    root, rel, note, text, entries, markdownIn, memoryNamed, skillsIn, nestedSkillsIn, skillFilesIn, withSkillFiles, forOwner,
     /** Who the next read belongs to: a Bot's skips are its own, even when they arrive in two passes. */
     own: (key: string | null) => { owner = key; },
+    /** What the next Bot keeps; `null` on either side keeps everything. */
+    pick: (skills: CategorySelection | null, memory: CategorySelection | null) => { picks = { skills, memory }; },
+    /** Everything found for each Bot, kept and left out alike. */
+    discovered: () => discovered,
     skips: () => notes.map((entry) => entry.skip),
     /** Whether at least one skip was dropped because the retained list was full. */
     truncated: () => [...dropped.values()].some((entry) => entry.total > 0),
@@ -510,33 +649,45 @@ export function nameFromIdentity(identity: string | null, fallback: string): str
 
 const join = (...parts: Array<string | null | undefined>) => parts.map((part) => part?.trim()).filter(Boolean).join("\n\n");
 
+/** The parts of a Bot the preview couldn't read, only the ones that happened. */
+const incompleteParts = (bot: boolean, skills: boolean, memory: boolean) =>
+  bot || skills || memory
+    ? { ...(bot ? { bot: true } : {}), ...(skills ? { skills: true } : {}), ...(memory ? { memory: true } : {}) }
+    : undefined;
+
 /** An OpenClaw workspace is one Bot: its soul is the instructions, its memory and skills come along. */
 export async function previewOpenClaw(rawRoot: string, allowedRoots: readonly string[] = [os.homedir()], options?: WorkspaceOptions): Promise<WorkspacePreview> {
   const fs = await openRoot(rawRoot, allowedRoots);
   // The workspace is the one Bot: when it wasn't picked, there is nothing to read.
   if (options?.keys && !options.keys.includes(".")) return { source: "openclaw", root: fs.root, bots: [], skipped: [] };
+  const selection = new Map((options?.selections ?? []).map((picked) => [picked.botKey, picked])).get(".");
   fs.own(".");
+  fs.pick(selection?.skills ?? null, selection?.memory ?? null);
   const at = (name: string) => path.join(fs.root, name);
   const soul = await fs.text(at("SOUL.md"));
   const agents = await fs.text(at("AGENTS.md"));
   const identity = await fs.text(at("IDENTITY.md"));
   const user = await fs.text(at("USER.md"));
-  const memoryFile = await fs.text(at("MEMORY.md"), "memory");
-  const memory = [...(memoryFile !== null ? [{ name: "MEMORY.md", text: memoryFile }] : []), ...(await fs.markdownIn(at("memory")))];
-  const found = await fs.skillsIn(at("skills"));
+  const memoryFile = await fs.memoryNamed(fs.root, "MEMORY.md");
+  const memory = [...(memoryFile !== null ? [memoryFile] : []), ...(await fs.markdownIn(at("memory"), fs.root))];
+  const found = await fs.skillsIn(at("skills"), fs.root);
   // The skills' own files come after everything the Bot needs to be a Bot, all of it under the same budget.
   const skills = await fs.withSkillFiles(found);
   const instructions = join(soul, agents, user ? `## About the user\n\n${user}` : null);
   const own = fs.forOwner(".");
-  const bots: ImportedBotDraft[] = instructions || memory.length || skills.length
+  const incomplete = incompleteParts(own.hitLimit && !instructions && !memory.length && !skills.length, own.limitSkills, own.limitMemory);
+  const bots: ImportedBotDraft[] = instructions || memory.length || skills.length || own.excludedSkills || own.excludedMemory
     ? [{
       key: ".", name: nameFromIdentity(identity, "OpenClaw"), instructions, memory, skills, color: null,
       skillFiles: skills.reduce((total, skill) => total + (skill.files?.length ?? 0), 0),
       skipped: own.skipped, skippedMemory: own.skippedMemory, skippedSkills: own.skippedSkills, skippedSkillFiles: own.skippedSkillFiles,
       ...(own.truncated ? { skippedTruncated: true } : {}),
+      ...(own.excludedSkills ? { excludedSkills: own.excludedSkills } : {}),
+      ...(own.excludedMemory ? { excludedMemory: own.excludedMemory } : {}),
+      ...(incomplete ? { incomplete } : {}),
     }]
     : [];
-  return { source: "openclaw", root: fs.root, bots, skipped: fs.skips(), ...(fs.truncated() ? { skippedTruncated: true } : {}) };
+  return { source: "openclaw", root: fs.root, bots, skipped: fs.skips(), ...(fs.truncated() ? { skippedTruncated: true } : {}), discovered: fs.discovered() };
 }
 
 /**
@@ -555,48 +706,57 @@ export async function previewHermes(rawRoot: string, allowedRoots: readonly stri
   const waiting: Array<{ draft: ImportedBotDraft; found: FoundSkill[]; skills: ImportedSkill[] }> = [];
   // Only the picked profiles are read, so the file budget isn't spent on the ones left out of the import.
   const wanted = options?.keys ? new Set(options.keys) : null;
+  const selections = new Map((options?.selections ?? []).map((picked) => [picked.botKey, picked]));
 
   async function hermesBot(dir: string, fallbackName: string): Promise<ImportedBotDraft | null> {
     const key = fs.rel(dir);
     fs.own(key);
+    const selection = selections.get(key);
+    fs.pick(selection?.skills ?? null, selection?.memory ?? null);
     const at = (...parts: string[]) => path.join(dir, ...parts);
     const soul = await fs.text(at("SOUL.md"));
     const identity = await fs.text(at("IDENTITY.md"));
     const persona = await fs.text(at("PERSONA.md"));
-    const memory: ImportedFile[] = [];
-    const texts = new Map<string, Set<string>>();
+    const memory: ImportedMemoryFile[] = [];
+    const texts = new Map<string, Map<string, ImportedMemoryFile>>();
     const names = new Set<string>();
-    const addMemory = (file: ImportedFile, from: string) => {
+    const addMemory = (file: ImportedMemoryFile, from: string) => {
       // The same file kept in two places (Hermes moved MEMORY.md / USER.md into memories/): each text once,
-      // and a different copy is kept beside it under a free name instead of overwriting it.
-      const seen = texts.get(file.name.toLowerCase()) ?? new Set<string>();
+      // and a different copy is kept beside it under a free name instead of overwriting it. A row that groups
+      // identical copies carries every key it was found under, so unchecking it leaves none of them behind.
+      const seen = texts.get(file.name.toLowerCase()) ?? new Map<string, ImportedMemoryFile>();
       texts.set(file.name.toLowerCase(), seen);
-      if (seen.has(file.text.trim())) return;
-      seen.add(file.text.trim());
+      const same = seen.get(file.text.trim());
+      if (same) { same.keys = [...(same.keys ?? [same.key]), file.key]; return; }
       let name = file.name;
       for (let n = 1; names.has(name.toLowerCase()); n++) name = file.name.replace(/(\.[^.]+)?$/, (ext) => `-${from}${n > 1 ? `-${n}` : ""}${ext}`);
       names.add(name.toLowerCase());
-      memory.push({ name, text: file.text });
+      const entry = { ...file, name };
+      memory.push(entry);
+      seen.set(file.text.trim(), entry);
     };
-    for (const file of await fs.markdownIn(at("memories"))) addMemory(file, "memories");
+    for (const file of await fs.markdownIn(at("memories"), dir)) addMemory(file, "memories");
     for (const name of ["MEMORY.md", "USER.md"]) {
-      const value = await fs.text(at(name), "memory");
-      if (value !== null) addMemory({ name, text: value }, "root");
+      const file = await fs.memoryNamed(dir, name);
+      if (file !== null) addMemory(file, "root");
     }
-    for (const file of await fs.markdownIn(at("memory"))) addMemory(file, "memory");
-    const found = await fs.nestedSkillsIn(at("skills"));
-    const skills: ImportedSkill[] = found.map((skill) => ({ name: skill.name, text: skill.text }));
+    for (const file of await fs.markdownIn(at("memory"), dir)) addMemory(file, "memory");
+    const found = await fs.nestedSkillsIn(at("skills"), dir);
+    const skills: ImportedSkill[] = found.map((skill) => ({ key: skill.key, name: skill.name, text: skill.text }));
     const instructions = join(soul, identity ? `## Identity\n\n${identity}` : null, persona ? `## Persona\n\n${persona}` : null);
     const own = fs.forOwner(key);
-    const draft = (instructions: string, memory: ImportedFile[], skills: ImportedSkill[]): ImportedBotDraft => ({
+    const draft = (instructions: string, memory: ImportedMemoryFile[], skills: ImportedSkill[]): ImportedBotDraft => ({
       key, name: nameFromIdentity(identity, fallbackName.slice(0, 60)), instructions, memory, skills, color: null,
       // Filled in after the second pass: the support files of this Bot arrive after the next one's `SKILL.md`.
       skillFiles: 0, skipped: own.skipped, skippedMemory: own.skippedMemory, skippedSkills: own.skippedSkills,
       skippedSkillFiles: own.skippedSkillFiles, ...(own.truncated ? { skippedTruncated: true } : {}),
+      ...(own.excludedSkills ? { excludedSkills: own.excludedSkills } : {}),
+      ...(own.excludedMemory ? { excludedMemory: own.excludedMemory } : {}),
     });
     fs.own(null);
+    fs.pick(null, null);
     let result: ImportedBotDraft | null = null;
-    if (instructions || memory.length || skills.length) result = draft(instructions, memory, skills);
+    if (instructions || memory.length || skills.length || own.excludedSkills || own.excludedMemory) result = draft(instructions, memory, skills);
     // A profile the budget emptied is still offered, emptied: picked alone, it gets the whole budget.
     else if (own.hitLimit) result = draft("", [], []);
     if (result) waiting.push({ draft: result, found, skills });
@@ -639,9 +799,16 @@ export async function previewHermes(rawRoot: string, allowedRoots: readonly stri
     bot.draft.skippedSkillFiles = own.skippedSkillFiles;
     if (own.truncated) bot.draft.skippedTruncated = true;
     else delete bot.draft.skippedTruncated;
+    if (own.excludedSkills) bot.draft.excludedSkills = own.excludedSkills;
+    else delete bot.draft.excludedSkills;
+    if (own.excludedMemory) bot.draft.excludedMemory = own.excludedMemory;
+    else delete bot.draft.excludedMemory;
+    const incomplete = incompleteParts(own.hitLimit && !bot.draft.instructions && !bot.draft.memory.length && !bot.draft.skills.length, own.limitSkills, own.limitMemory);
+    if (incomplete) bot.draft.incomplete = incomplete;
+    else delete bot.draft.incomplete;
   }
   const bots = waiting.map((bot) => bot.draft);
-  return { source: "hermes", root: fs.root, bots, skipped: fs.skips(), ...(fs.truncated() ? { skippedTruncated: true } : {}) };
+  return { source: "hermes", root: fs.root, bots, skipped: fs.skips(), ...(fs.truncated() ? { skippedTruncated: true } : {}), discovered: fs.discovered() };
 }
 
 export function previewWorkspace(source: WorkspaceSource, root?: string, allowedRoots?: readonly string[], options?: WorkspaceOptions) {
@@ -655,7 +822,7 @@ export function previewWorkspace(source: WorkspaceSource, root?: string, allowed
 export type WorkspaceImportTarget = {
   createBot: (input: { name: string; instructions: string; color: string | null; source: WorkspaceSource }) => Promise<{ slug: string }>;
   writeMemory: (slug: string, file: ImportedFile) => Promise<void>;
-  writeSkill: (slug: string, skill: ImportedSkill) => Promise<void>;
+  writeSkill: (slug: string, skill: WritableSkill) => Promise<void>;
   /** Called once per Bot, after every memory and skill file is in place: the moment to project its skills. */
   afterBotImported?: (slug: string) => Promise<void>;
 };
@@ -678,11 +845,14 @@ export type ImportedBotResult = {
   skippedSkillFiles: number;
   skipped: ImportSkip[];
   skippedTruncated?: boolean;
+  /** Entries the user left out on purpose: never mixed with what the import couldn't read. */
+  excludedSkills?: number;
+  excludedMemory?: number;
 };
 export type NotImportedBotResult = {
   key: string;
   name: string;
-  reason: "limit" | "link" | "empty" | "not-found";
+  reason: "limit" | "link" | "empty" | "not-found" | "nothing-selected";
   skipped: ImportSkip[];
   skippedTruncated?: boolean;
 };
@@ -696,20 +866,49 @@ export type WorkspaceImportResult = {
 };
 
 /**
+ * Refuses a selection that no longer matches the disk. Every key it names must be an entry this read found, so a
+ * preview that went stale (a skill renamed, a memory deleted) is caught here, before the first Bot is created:
+ * nothing is half-imported behind a 409. A key the preview never showed, or one the budget kept from being found,
+ * lands here too, and looking again is the answer either way.
+ */
+function staleSelection(selections: ReadonlyMap<string, BotSelection>, discovered: DiscoveredKeys | undefined): void {
+  for (const [botKey, selection] of selections) {
+    const found = discovered?.get(botKey);
+    for (const [category, keys] of [
+      ["skills", selection.skills] as const,
+      ["memory", selection.memory] as const,
+    ]) {
+      if (!keys) continue;
+      for (const key of keys.mode === "all" ? keys.exclude : keys.include) {
+        if (!found?.[category].has(key)) {
+          throw failure("This preview is out of date. Look at the folder again, then choose what to import.", 409);
+        }
+      }
+    }
+  }
+}
+
+/**
  * Import the picked Bots. The preview is read again here (never taken from the browser), and only for those
  * keys, so the budget covers what's being imported instead of every Bot on the disk, and what lands is exactly
  * what's on disk now, under the same checks. File names are reduced to a safe base name.
+ *
+ * A selection is checked against what is really there before anything is created: every key it names must be an
+ * entry this read found, or the answer is a 409 asking to look again, with no half-made Bots behind it. An entry
+ * left out costs no read and no budget, and is never reported as skipped.
  *
  * A Bot with nothing to bring is never created: it's reported as not imported, with the skips behind it. One
  * Bot that fails to save doesn't take the others down with it.
  */
 export async function importWorkspace(
-  input: { source: WorkspaceSource; root?: string; keys: readonly string[]; allowedRoots?: readonly string[] },
+  input: { source: WorkspaceSource; root?: string; keys: readonly string[]; allowedRoots?: readonly string[]; selections?: readonly BotSelection[] },
   target: WorkspaceImportTarget,
 ): Promise<WorkspaceImportResult> {
   // One key, one Bot: the same key may arrive twice.
   const keys = [...new Set(input.keys)];
-  const preview = await previewWorkspace(input.source, input.root, input.allowedRoots, { keys });
+  const selections = new Map((input.selections ?? []).map((selection) => [selection.botKey, selection]));
+  const preview = await previewWorkspace(input.source, input.root, input.allowedRoots, { keys, ...(selections.size ? { selections: [...selections.values()] } : {}) });
+  staleSelection(selections, preview.discovered);
   const drafts = new Map(preview.bots.map((bot) => [bot.key, bot]));
   const imported: ImportedBotResult[] = [];
   const notImported: NotImportedBotResult[] = [];
@@ -721,9 +920,12 @@ export async function importWorkspace(
         ? (input.source === "openclaw" || (skip.path !== "profiles" && !skip.path.startsWith("profiles/")))
         : (skip.path === key || skip.path.startsWith(`${key}/`));
       const skipped = draft?.skipped ?? preview.skipped.filter(ownsSkip);
-      const reason: NotImportedBotResult["reason"] = skipped.some((skip) => skip.path === key && skip.reason === "link") ? "link"
-        : (draft || skipped.some((skip) => skip.reason === "limit")) ? "limit"
-          : skipped.length ? "empty" : "not-found";
+      const left = (draft?.excludedSkills ?? 0) + (draft?.excludedMemory ?? 0);
+      const skippedKept = (draft?.skippedMemory ?? 0) + (draft?.skippedSkills ?? 0);
+      const reason: NotImportedBotResult["reason"] = left && !skippedKept ? "nothing-selected"
+        : skipped.some((skip) => skip.path === key && skip.reason === "link") ? "link"
+          : (skipped.some((skip) => skip.reason === "limit") || (draft && !left)) ? "limit"
+            : skipped.length ? "empty" : "not-found";
       notImported.push({
         key, name: draft?.name ?? (key === "." ? (input.source === "hermes" ? "Hermes" : "OpenClaw") : path.basename(key)), reason, skipped,
         ...(draft?.skippedTruncated ? { skippedTruncated: true } : {}),
@@ -744,6 +946,8 @@ export async function importWorkspace(
         skillFiles: draft.skillFiles, skippedMemory: draft.skippedMemory, skippedSkills: draft.skippedSkills,
         skippedSkillFiles: draft.skippedSkillFiles, skipped: draft.skipped,
         ...(draft.skippedTruncated ? { skippedTruncated: true } : {}),
+        ...(draft.excludedSkills ? { excludedSkills: draft.excludedSkills } : {}),
+        ...(draft.excludedMemory ? { excludedMemory: draft.excludedMemory } : {}),
       });
     } catch (problem) {
       // What a person can act on (a name already taken, say) is said as it is; anything else is a bug here.

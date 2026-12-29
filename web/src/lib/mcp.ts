@@ -26,7 +26,7 @@ export type McpGatewayEntry = {
   name: string; signIn?: "signed-in" | "signed-out" | "no-sign-in" | "unreachable"; unavailable?: string; icon?: string;
   signedIn?: boolean; signedInAt?: string; signInRequired?: boolean;
 };
-export type McpGateway = { supported: boolean; enabled?: boolean; servers: McpGatewayEntry[] };
+export type McpGateway = { supported: boolean; enabled?: boolean; projectId?: string; servers: McpGatewayEntry[] };
 export type McpList = {
   supported: boolean;
   servers: Record<string, McpServer>;
@@ -59,6 +59,13 @@ export const notifyMcpChange = () => listeners.forEach((listener) => listener())
 const changed = notifyMcpChange;
 const name = (value: string) => encodeURIComponent(value);
 const envQuery = (environmentId?: string) => (environmentId && environmentId !== "local" ? `?environmentId=${encodeURIComponent(environmentId)}` : "");
+const gatewayQuery = (environmentId?: string, projectId?: string) => {
+  const params = new URLSearchParams();
+  if (environmentId && environmentId !== "local") params.set("environmentId", environmentId);
+  if (projectId) params.set("projectId", projectId);
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+};
 export const mcpApi = {
   list: (environmentId?: string) => req<McpList>(`/api/mcp${envQuery(environmentId)}`),
   save: (server: string, input: McpServerInput, environmentId?: string) => req<{ servers: Record<string, McpServer> }>(`/api/mcp/servers/${name(server)}${envQuery(environmentId)}`, { method: "PUT", body: JSON.stringify(input) }),
@@ -74,12 +81,15 @@ export const mcpApi = {
   /** Sync global MCP definitions across all online directly paired machines. */
   sync: (input: { names?: string[]; sourceEnvironmentId?: string; targetEnvironmentIds?: string[] } = {}) =>
     req<McpSyncResult>("/api/mcp/sync", { method: "POST", body: JSON.stringify(input) }),
-  gateway: (environmentId?: string) => req<McpGateway>(`/api/mcp/gateway${envQuery(environmentId)}`),
+  gateway: (environmentId?: string, projectId?: string) => req<McpGateway>(`/api/mcp/gateway${gatewayQuery(environmentId, projectId)}`),
   /** Each server's icon by name: T3's, else one Threebot's gateway found from the server's address. */
   icons: (environmentId?: string) => req<{ icons: Record<string, string> }>(`/api/mcp/icons${envQuery(environmentId)}`),
-  gatewaySignInStart: (server: string, environmentId?: string) => req(`/api/mcp/gateway/start${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server }) }).then(readSignInStart),
-  gatewaySignInComplete: (server: string, callbackUrl: string, environmentId?: string) => req(`/api/mcp/gateway/complete${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server, callbackUrl }) }).then(readSignInComplete),
-  gatewaySignOut: (server: string, environmentId?: string) => req<{ signedOut: boolean }>(`/api/mcp/gateway/sign-out${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server }) }),
+  gatewaySignInStart: (server: string, environmentId?: string, projectId?: string) =>
+    req(`/api/mcp/gateway/start${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server, ...(projectId ? { projectId } : {}) }) }).then(readSignInStart),
+  gatewaySignInComplete: (server: string, callbackUrl: string, environmentId?: string, projectId?: string) =>
+    req(`/api/mcp/gateway/complete${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server, callbackUrl, ...(projectId ? { projectId } : {}) }) }).then(readSignInComplete),
+  gatewaySignOut: (server: string, environmentId?: string, projectId?: string) =>
+    req<{ signedOut: boolean }>(`/api/mcp/gateway/sign-out${envQuery(environmentId)}`, { method: "POST", body: JSON.stringify({ name: server, ...(projectId ? { projectId } : {}) }) }),
   signInStart: (notice: McpSignInNotice) => req(`/api/mcp/sign-in/start${envQuery(notice.environmentId)}`, { method: "POST", body: JSON.stringify(signInTarget(notice)) }).then(readSignInStart),
   /** Whether the agent already finished the sign-in on its own page (a browser on the agent's machine). */
   signInCheck: (notice: McpSignInNotice) => req<{ signedIn: boolean }>(`/api/mcp/sign-in/check${envQuery(notice.environmentId)}`, { method: "POST", body: JSON.stringify(signInTarget(notice)) }),

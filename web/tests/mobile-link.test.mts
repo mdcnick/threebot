@@ -55,6 +55,17 @@ test("nothing set up leaves the chooser", () => {
   assert.deepEqual(mobileLink(state()), { kind: "none" });
 });
 
+test("landingOnly suppresses a Cloudflare quick-tunnel link so Get Threebot for mobile shows no app QR", () => {
+  assert.deepEqual(
+    mobileLink({ ...state({}, { enabled: true, url: "https://example.trycloudflare.com" }), landingOnly: true }),
+    { kind: "none" },
+  );
+  assert.deepEqual(
+    mobileLink({ ...state({ enabled: true, url: "https://mac.tail5678.ts.net" }, { enabled: true, url: "https://example.trycloudflare.com" }), landingOnly: true }),
+    { kind: "tailscale", url: "https://mac.tail5678.ts.net" },
+  );
+});
+
 test("the QR renderer produces SVG markup for the link", () => {
   assert.match(renderSVG("https://mac.tail5678.ts.net"), /<svg/);
 });

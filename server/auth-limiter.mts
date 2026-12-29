@@ -223,6 +223,11 @@ export function hasProxyHeaders(headers: IncomingHttpHeaders): boolean {
   return false;
 }
 
+/** Whether any proxy header is there at all, an empty one included: stricter than `hasProxyHeaders`, for tool servers no proxy may front. */
+export function fromProxy(headers: IncomingHttpHeaders): boolean {
+  return PROXY_HEADERS.some((name) => headers[name] !== undefined);
+}
+
 /**
  * True only when a request arrived directly over loopback without any proxy/tunnel
  * forwarding headers and with a loopback Host header (defending against DNS rebinding).

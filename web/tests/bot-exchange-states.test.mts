@@ -60,6 +60,13 @@ test("an exchange tracks the recipient run and only an actual return dispatch co
   const receiver = { ...received("completed",reply), items:{ in:{...message,runId:null}, out:reply } };
   assert.equal(classify(receiver), "replied","userMessageId works when older T3 omits runId");
 });
+test("#555: a thread's message to itself is never handoff evidence", () => {
+  // Alpha sent its own chat a message: no peer handoff from "a" to track there, replied or not.
+  const self = { ...message, id: "self", threadId: "a", senderThreadId: "a", runId: "own" };
+  const selfReply = { ...reply, id: "self-out", threadId: "a", runId: "own", input: { threadId: "a", message: "Again" }, output: { threadId: "a", messageId: "again" } };
+  const data = empty({ items: { self, "self-out": selfReply }, runs: { own: { id: "own", status: "completed", userMessageId: "dispatch" } } });
+  assert.equal(handoffStatus(data, "dispatch", "a", Date.parse(at) + 600000), "sent");
+});
 test("owner-approved handoffs only report outcomes the receiving thread confirms", () => {
   const status = (state: string, response?: typeof reply) => {
     const data = received(state, response);

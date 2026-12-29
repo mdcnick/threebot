@@ -7,6 +7,11 @@ import { environmentPath, type EnvironmentTarget } from "./environment-routes.mt
 import { encodeBody, isCompressible, pickEncoding } from "./static-compression.mts";
 import { createPendingQueue, MAX_CLIENT_BUFFERED_BYTES, MAX_UPSTREAM_BUFFERED_BYTES, MAX_WS_PAYLOAD, messageBytes, sendWithin } from "./ws-limits.mts";
 import type { HttpError } from "./routes/router.mts";
+import { createThrottledLog } from "./t3-transient.mts";
+import { environmentCheckFailure } from "./t3rpc.mts";
+
+// Every open chat tab reconnects while T3 restarts: one line per 30 s, not one per tab per retry.
+const upstreamErrors = createThrottledLog((line) => console.error(line), { windowMs: 30_000 });
 
 // ---------- T3 HTTP proxy ----------
 export async function proxyT3(req: IncomingMessage, res: ServerResponse, t3Path: string, target: EnvironmentTarget) {
@@ -69,7 +74,8 @@ export async function proxyT3(req: IncomingMessage, res: ServerResponse, t3Path:
     }
   } catch (error) {
     if (clientAborted) return;
-    throw error;
+    // A connection that failed its environment check (verified-t3-connection.mts) answers with its 409 or 503.
+    throw environmentCheckFailure(error) ?? error;
   } finally {
     res.off("close", abortUpstream);
   }
@@ -80,7 +86,7 @@ function proxyPreviewStream(req: IncomingMessage, socket: Duplex, head: Buffer, 
   wss.handleUpgrade(req, socket, head, (client) => {
     const target = new URL(environment.baseUrl.replace(/^http/, "ws") + "/api/preview-stream/ws");
     for (const [k, v] of url.searchParams) target.searchParams.set(k, v);
-    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
+    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` }, ...(environment.agent ? { agent: environment.agent } : {}) });
     const queue = createPendingQueue<{ data: RawData; binary: boolean }>(MAX_UPSTREAM_BUFFERED_BYTES);
     upstream.on("open", () => { for (const m of queue.drain()) sendWithin(upstream, m.data, MAX_UPSTREAM_BUFFERED_BYTES, { binary: m.binary }); });
     client.on("message", (data, isBinary) => {
@@ -126,9 +132,12 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
     target.searchParams.set("orchestrationProtocol", "2");
     target.searchParams.set("clientSurface", "web");
     target.searchParams.set("clientAppVersion", "bot-0.1.0");
-    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` } });
+    const upstream = new WebSocket(target, { headers: { authorization: `Bearer ${environment.token}` }, ...(environment.agent ? { agent: environment.agent } : {}) });
     const queue = createPendingQueue<RawData | string>(MAX_UPSTREAM_BUFFERED_BYTES);
-    upstream.on("open", () => { for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES); });
+    upstream.on("open", () => {
+      upstreamErrors.recover(`chat:${environment.baseUrl}`, "upstream ws: T3 answers again");
+      for (const m of queue.drain()) sendWithin(upstream, m, MAX_UPSTREAM_BUFFERED_BYTES);
+    });
     client.on("message", (data, isBinary) => {
       const msg = isBinary ? data : data.toString();
       if (upstream.readyState === WebSocket.OPEN) sendWithin(upstream, msg, MAX_UPSTREAM_BUFFERED_BYTES);
@@ -137,7 +146,7 @@ export async function upgradeT3(req: IncomingMessage, socket: Duplex, head: Buff
     upstream.on("message", (data, isBinary) => sendWithin(client, isBinary ? data : data.toString(), MAX_CLIENT_BUFFERED_BYTES));
     const closeBoth = () => { try { client.close(); } catch {} try { upstream.close(); } catch {} };
     upstream.on("close", closeBoth);
-    upstream.on("error", (e) => { console.error("upstream ws error", e.message); closeBoth(); });
+    upstream.on("error", (e) => { upstreamErrors.warn(`chat:${environment.baseUrl}`, `upstream ws error ${e.message}`); closeBoth(); });
     client.on("close", closeBoth);
     client.on("error", closeBoth);
   });

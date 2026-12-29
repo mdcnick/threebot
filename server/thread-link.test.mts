@@ -19,7 +19,7 @@ test('unlinked, expired, malformed and credential-bearing destinations are refus
 });
 test('public link metadata is shared between concurrent requests and cached without exposing the CLI output',async()=>{
  let calls=0;
- const resolve=createThreadLinkResolver({cli:'test-t3',exec:async(command,args)=>{calls++;assert.equal(command,'test-t3');assert.deepEqual(args,['environment','list','--json']);return{stdout:JSON.stringify(links)}}});
+ const resolve=createThreadLinkResolver({cli:'test-t3',exec:async(command,args,options)=>{calls++;assert.equal(command,'test-t3');assert.deepEqual(args,['environment','list','--json']);assert.equal(options.windowsHide,true);return{stdout:JSON.stringify(links)}}});
  const results=await Promise.all([resolve({environmentId:'mac',threadId:'one'}),resolve({environmentId:'mac',threadId:'two'})]);
  assert.equal(calls,1);assert.deepEqual(results,['https://mac.example.test/mac/one','https://mac.example.test/mac/two']);
  assert.equal(await resolve({environmentId:'mac',threadId:'three'}),'https://mac.example.test/mac/three');assert.equal(calls,1);

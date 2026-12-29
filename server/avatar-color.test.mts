@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DOMParser } from "linkedom";
 import config from "../shared/avatar-config.json" with { type: "json" };
@@ -85,7 +86,10 @@ test("the favicon renderer draws a hex fill, with an outline and painted eyes wh
 
 test("Bots are told they can set a hex colour", () => {
   const text = renderAgentsMd({ bot: { name: "Roka", slug: "roka", projectId: "p", mainThreadId: "t" }, settings: {}, botsRoot: "/bots" });
-  assert.match(text, /`color` is one of black, white, brown/);
-  assert.match(text, /"#rrggbb"/);
-  assert.match(text, /"color": "<a colour name, or #rrggbb>"/);
+  assert.match(text, /`color`, `shape`, `material` and `avatarDefinition` set your look \(`threebot_docs` slug `bot-avatars`\)/);
+  // The colour names and the hex form are in the guide AGENTS.md points to.
+  const guide = readFileSync(new URL("../docs/bot-avatars.md", import.meta.url), "utf8");
+  assert.match(guide, /a named colour \(`black`, `white`, `brown`/);
+  assert.match(guide, /any hex colour as `"#rrggbb"`/);
+  assert.match(guide, /"color": "<a colour name, or #rrggbb>"/);
 });

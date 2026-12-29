@@ -2,10 +2,10 @@
   "name": "bot-web",
   "private": true,
   "type": "module",
-  "version": "0.1.55",
+  "version": "0.1.68",
   "scripts": {
     "dev": "vite",
-    "test": "node --test --test-concurrency=1 --test-timeout=120000 tests/*.test.mts",
+    "test": "node --test --test-concurrency=4 --test-timeout=120000 tests/*.test.mts",
     "build": "npm run typecheck && npm run build:ball && vite build",
     "build:ball": "rolldown src/landing/ball.ts --file public/welcome/img/ball.js --format iife --minify",
     "typecheck": "tsrs -b --noEmit && tsrs -p tsconfig.sw.json && tsrs -p tsconfig.node.json",
@@ -17,16 +17,18 @@
     "fflate": "0.8.3",
     "katex": "^0.19.1",
     "lucide-react": "^1.64.0",
+    "mdast-util-gfm": "^3.1.0",
+    "mdast-util-math": "^3.0.0",
     "mermaid": "^12.2.0",
     "micromark-core-commonmark": "^2.0.4",
+    "micromark-extension-gfm": "^3.0.0",
+    "micromark-extension-math-extended": "^3.2.2",
     "open-bot-avatar": "0.5.2",
     "open-bot-avatar-legacy": "npm:open-bot-avatar@0.2.0",
     "pdfjs-dist": "6.4.299",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1",
-    "remark-math-extended": "^6.1.1",
     "shiki": "^4.5.0",
     "unicode-emoji-json": "^0.9.0",
     "uqr": "0.1.3",
@@ -38,7 +40,8 @@
     },
     "mermaid": {
       "katex": "$katex"
-    }
+    },
+    "parse5": "8.1.1"
   },
   "devDependencies": {
     "@babel/parser": "^8.0.10",
@@ -53,6 +56,6 @@
     "micromark-util-types": "^2.0.3",
     "tailwindcss": "^4.3.3",
     "tsrs": "0.22.0-ts7.1.0-beta",
-    "vite": "^8.3.5"
+    "vite": "^8.4.4"
   }
 }

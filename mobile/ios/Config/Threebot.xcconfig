@@ -1,0 +1,7 @@
+// Signing identity for the Threebot app target, read by project.yml. The defaults build unsigned for
+// the Simulator and in CI. To run on an iPhone with push notifications, copy Local.xcconfig.example
+// to Local.xcconfig (git-ignored) and set your own bundle ID and team there.
+THREEBOT_BUNDLE_ID = dev.threebot.mobile
+THREEBOT_DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

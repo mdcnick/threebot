@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { T3Client } from '../server/t3rpc.mts';
-import { parseLocalPwaOptions, startLocalPwaDev } from './local-pwa-dev.mts';
+import { parseLocalPwaOptions, startLocalPwaDev, startWithDefaultPorts } from './local-pwa-dev.mts';
 
 test('CLI rejects ambiguous origins and attempts to select a live backend', () => {
   assert.throws(() => parseLocalPwaOptions(['--pwa-port', '5180', '--hmr-port', '5180']), /must differ/);
@@ -83,6 +83,15 @@ test('occupied HMR port fails without stopping its owner', { timeout: 30000 }, a
     await assert.rejects(startLocalPwaDev({ pwaPort: 0, hmrPort }), /already in use/);
     assert.equal(await (await fetch(`http://127.0.0.1:${hmrPort}`)).text(), 'existing owner');
   } finally { await new Promise((resolve) => owner.close(resolve)); }
+});
+
+test('loops started at the same moment on the default ports each get their own', { timeout: 60000 }, async () => {
+  const started = await Promise.allSettled([1, 2, 3].map(() => startWithDefaultPorts({ scenario: 'basic' })));
+  const loops = started.filter((result) => result.status === 'fulfilled').map((result) => result.value);
+  try {
+    assert.deepEqual(started.filter((result) => result.status === 'rejected').map((result) => result.reason.message), []);
+    assert.equal(new Set(loops.flatMap((loop) => [loop.pwaUrl, loop.hmrUrl])).size, 6);
+  } finally { await Promise.all(loops.map((loop) => loop.close())); }
 });
 
 test('inherited backend and frontend environment values do not change fixture isolation', { timeout: 30000 }, async () => {

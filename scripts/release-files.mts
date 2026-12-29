@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Stage the same gateway, frontend and offline documentation for both release formats.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildShippedIssues, SHIPPED_ISSUES_FILE, SHIPPED_ISSUES_REPO, SHIPPED_ISSUES_SCHEMA, type GitRunner } from "../server/shipped-issues.mts";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 
@@ -40,6 +41,24 @@ export function stageAppSources(root: string, stage: string): void {
   for (const name of docs) cpSync(path.join(docsDir, name), path.join(stage, "docs", name));
 }
 
+/**
+ * Write server/shipped-issues.json into a staged app: the GitHub issues this build fixes, from the
+ * checkout's git history, so the installed app can say "your report shipped in this version" offline.
+ * Needs full history and tags (fetch-depth: 0). Without git it writes an empty manifest and warns.
+ */
+export async function stageShippedIssues(root: string, stage: string, version: string, { git, warn = (line: string) => console.warn(line) }: { git?: GitRunner; warn?: (line: string) => void } = {}): Promise<number> {
+  let manifest;
+  try {
+    manifest = await buildShippedIssues({ cwd: root, version, warn, ...(git ? { git } : {}) });
+  } catch (error) {
+    warn(`shipped-issues: no git history here (${error instanceof Error ? error.message.split("\n")[0] : String(error)}); writing an empty manifest.`);
+    manifest = { schema: SHIPPED_ISSUES_SCHEMA, repo: SHIPPED_ISSUES_REPO, version, issues: {} };
+  }
+  mkdirSync(path.join(stage, "server"), { recursive: true });
+  writeFileSync(path.join(stage, "server", SHIPPED_ISSUES_FILE), JSON.stringify(manifest) + "\n");
+  return Object.keys(manifest.issues).length;
+}
+
 type LockEntry = { dev?: boolean; optional?: boolean; devOptional?: boolean };
 
 // Allow optional platform packages to be absent. Reject copied development dependencies and stray top-level packages.
@@ -69,13 +88,16 @@ export function productionTreeProblems(serverDir: string): string[] {
 }
 
 if (import.meta.main ?? (process.argv[1] === fileURLToPath(import.meta.url))) {
-  const [command, target] = process.argv.slice(2);
+  const [command, target, versionArg] = process.argv.slice(2);
   if (command === "stage" && target) {
     stageAppSources(repoRoot, path.resolve(target));
+    const version = (versionArg ?? JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).version).replace(/^v/, "");
+    const count = await stageShippedIssues(repoRoot, path.resolve(target), version);
+    console.log(`shipped-issues: ${count} fixed issues recorded for v${version}`);
   } else if (command === "verify" && target) {
     const problems = productionTreeProblems(path.resolve(target));
     if (problems.length) throw new Error(problems.join("\n"));
   } else {
-    throw new Error("Usage: node scripts/release-files.mts stage <app-dir> | verify <server-dir>");
+    throw new Error("Usage: node scripts/release-files.mts stage <app-dir> [version] | verify <server-dir>");
   }
 }

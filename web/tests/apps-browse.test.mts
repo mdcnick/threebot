@@ -36,10 +36,10 @@ after(async () => { for (const channel of channels) { channel.port1.close(); cha
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-let root, host, list, puts, verifies, starts;
+let root, host, list, puts, verifies, starts, catalog;
 beforeEach(() => {
   list = { supported: true, servers: {}, projects: {} };
-  puts = []; verifies = []; starts = [];
+  puts = []; verifies = []; starts = []; catalog = null;
   useApp.setState({ bots: {}, machines: [], threadData: {}, executorConfigured: false });
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
     const method = (init.method ?? 'GET').toUpperCase();
@@ -47,7 +47,7 @@ beforeEach(() => {
     if (path === '/api/mcp' && method === 'GET') return json(list);
     if (path === '/api/mcp/icons' && method === 'GET') return json({ icons: {} });
     // The gateway's catalog is unreachable here: Browse uses the snapshot bundled with this version.
-    if (path.startsWith('/api/catalog')) return json({ error: 'offline' }, 503);
+    if (path.startsWith('/api/catalog')) return catalog ? json(catalog) : json({ error: 'offline' }, 503);
     if (path === '/api/mcp/gateway/start' && method === 'POST') { starts.push(JSON.parse(String(init.body)).name); return json({ authorizationUrl: 'https://auth.test/approve', signedInAt: null }); }
     if (path === '/api/mcp/verify' && method === 'POST') {
       verifies.push(JSON.parse(String(init.body)));
@@ -120,6 +120,44 @@ test('Connect on an HTTP app saves it once, at once, and starts its sign-in', as
   assert.match(dialog()?.textContent ?? '', /Sign in to notion/u);
   await click(button('Cancel', dialog()));
   assert.equal(labeled('Manage Notion')?.textContent, 'Connected', 'the card now manages it');
+});
+
+test('a manual-OAuth app asks for its client credentials before saving, then starts its sign-in', async () => {
+  // Asana-style entry: no shared Threebot app, so each user registers their own client.
+  catalog = {
+    source: 'remote',
+    index: {
+      schemaVersion: 'threebot-catalog-v1', catalogRepo: 'swk-tools/threebot-catalog', templates: [],
+      connectors: [{
+        schemaVersion: 'threebot-connector-v1', id: 'asana', name: 'Asana', description: 'Asana tasks over the hosted MCP server.',
+        category: 'Data', trustTier: 'official-http-oauth', transport: 'http', requiresReview: false, vendor: 'Asana',
+        homepage: 'https://asana.com', docsUrl: 'https://developers.asana.com', tags: ['tasks'], url: 'https://mcp.asana.com/mcp',
+        auth: { type: 'oauth', clientRegistration: 'manual', clientSecretRequired: true, setupUrl: 'https://developers.asana.com/docs/mcp', note: 'Create an OAuth app in the Asana console.' },
+      }],
+    },
+  };
+  await browse();
+  await click(labeled('Connect Asana'));
+  const setup = dialog()!;
+  assert.match(setup.textContent ?? '', /Create an OAuth app in the Asana console/u);
+  assert.ok(setup.querySelector('a[href="https://developers.asana.com/docs/mcp"]'), 'links to the vendor setup page');
+  assert.deepEqual(puts, [], 'nothing is saved before the client is entered');
+
+  const field = (label: string) => setup.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  const type = async (input: HTMLInputElement, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+  };
+  await type(field('Client ID'), 'client-1');
+  await type(field('Client secret'), 'shh');
+  await click(setup.querySelector('[aria-label="Connect Asana"]'));
+  assert.deepEqual(puts, [{ name: 'asana', body: { enabled: true, url: 'https://mcp.asana.com/mcp', oauth: { clientId: 'client-1', clientSecret: { secret: 'shh' } } } }]);
+  assert.deepEqual(starts, ['asana'], 'Connect reaches the OAuth sign-in it needs');
+  assert.match(dialog()?.textContent ?? '', /Sign in to asana/u);
+  await click(button('Cancel', dialog()));
+  assert.equal(labeled('Manage Asana')?.textContent, 'Connected');
 });
 
 test('GitHub opens the server form with what its sign-in needs, since it does not let apps register themselves', async () => {

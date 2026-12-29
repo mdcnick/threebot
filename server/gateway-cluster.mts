@@ -14,14 +14,15 @@ import type { AuditInput } from "./db.mts";
 import type { EnvironmentPool } from "./environment-pool.mts";
 import { createHandoffService } from "./handoff.mts";
 import { createOutageAlerts, type BotWork } from "./machine-alerts.mts";
-import { createMachines, type Machine, type PeerLink } from "./machines.mts";
+import { createMachines, remoteNodeOrigin, type Machine, type PeerLink } from "./machines.mts";
 import type { Bot, BotPatch } from "./main-bot.mts";
 import { createNodeSync, type NodeSync } from "./node-sync.mts";
-import { remoteAppOrigin, type TailscalePeer } from "./remote-access.mts";
+import type { TailscalePeer } from "./remote-access.mts";
 import type { EventStream } from "./routes/events.mts";
 import type { T3Adapter } from "./t3-adapter.mts";
 import { createT3Mcp } from "./t3-mcp.mts";
-import { pickReadyModel, type T3ProviderSummary } from "./t3-setup.mts";
+import { hasProviderReport, parseModelSelection, resolveTargetModel, sameTargetModel, type ModelSelection } from "./target-model.mts";
+import type { T3ProviderSummary } from "./t3-setup.mts";
 import type { readRoutes } from "./machines.mts";
 
 export interface ClusterNodeSyncDeps {
@@ -35,6 +36,57 @@ export interface ClusterNodeSyncDeps {
   applyFile: (rel: string, write: () => Promise<boolean>) => Promise<boolean>;
   /** Called with applied paths after node-sync's file lock is released (e.g. re-projecting shared skills). */
   onApplied?: (paths: string[]) => Promise<unknown> | unknown;
+  /** Local T3 environmentId so this host preserves its live bindings on placed Bots at the same epoch. */
+  localEnvironmentId?: () => Promise<string | null | undefined>;
+  /** Configured remote T3 routes so offline upgrade fallback never treats a paired remote host as local. */
+  configuredRoutes?: () => Promise<Record<string, unknown>>;
+}
+
+type NodeRemoteAccess = { tailscale?: {
+  url?: string | null;
+  serving?: boolean;
+  dnsName?: string | null;
+  enabled?: boolean;
+  fromEnv?: boolean;
+  running?: boolean;
+  savedServe?: { httpsPort: number; dnsName: string | null };
+  savedServiceName?: string;
+  service?: { url?: string | null; name?: string; enabled?: boolean };
+} } | null;
+
+export function primaryNodeAddress(access: NodeRemoteAccess, appUrl: string) {
+  const tailscale = access?.tailscale;
+  const serveUrl = tailscale?.serving ? remoteNodeOrigin(tailscale.url ?? "") : null;
+  if (serveUrl) return serveUrl;
+
+  const configuredUrl = remoteNodeOrigin(appUrl);
+  if (!configuredUrl) return null;
+  const { hostname, port } = new URL(configuredUrl);
+  const host = hostname.replace(/\.$/, "");
+  const sameAddress = (other: string | null | undefined) => {
+    const origin = remoteNodeOrigin(other ?? "");
+    if (!origin) return false;
+    const url = new URL(origin);
+    return url.hostname.replace(/\.$/, "") === host && url.port === port;
+  };
+  if (sameAddress(tailscale?.url)) return null; // Serve reports this exact route as inactive.
+  const savedServe = tailscale?.savedServe;
+  if (savedServe && host.endsWith(".ts.net") && Number(port || 443) === savedServe.httpsPort &&
+    (!savedServe.dnsName || host === savedServe.dnsName.toLowerCase().replace(/\.$/, ""))) return null;
+  if ((tailscale?.enabled || tailscale?.fromEnv) && host.endsWith(".ts.net")) {
+    const localHost = tailscale.dnsName?.toLowerCase().replace(/\.$/, "");
+    // A stopped daemon may report neither its name nor a Serve URL. The configured tailnet
+    // address still cannot be used to redeem tickets on this node.
+    if (tailscale.running !== true && (!localHost || localHost === host)) return null;
+    if (tailscale.fromEnv && host === localHost && !tailscale.url) return null;
+  }
+  // A shared Service can send redemption to a gateway other than the one that minted the ticket.
+  const service = tailscale?.service;
+  const serviceName = tailscale?.savedServiceName ?? service?.name;
+  const sharedName = serviceName?.replace(/^svc:/, "");
+  const shared = sameAddress(service?.url) ||
+    (sharedName && host.endsWith(".ts.net") && host.split(".")[0] === sharedName);
+  return shared ? null : configuredUrl;
 }
 
 export function createGatewayNodeSync(deps: ClusterNodeSyncDeps) {
@@ -48,6 +100,8 @@ export function createGatewayNodeSync(deps: ClusterNodeSyncDeps) {
     beforeManifest: deps.beforeManifest,
     applyFile: deps.applyFile,
     onApplied: deps.onApplied,
+    localEnvironmentId: deps.localEnvironmentId,
+    configuredRoutes: deps.configuredRoutes,
   });
 
   function syncAfter<Args extends unknown[], Result>(change: (...args: Args) => Promise<Result>) {
@@ -67,6 +121,7 @@ export interface GatewayClusterDeps {
   port: number;
   version: string;
   appUrl: string;
+  landingOnly: boolean;
   secondaryProfile: boolean;
   remoteOnly: boolean;
   getLocalToken: () => string;
@@ -83,7 +138,7 @@ export interface GatewayClusterDeps {
   saveBot: (slug: string, patch: BotPatch) => Promise<Bot>;
   botWorkOn: (environmentId: string) => Promise<BotWork[]>;
   environmentForThread: (threadId: string) => Promise<string | null>;
-  remoteAccessStatus: () => Promise<{ tailscale?: { url?: string | null } } | null>;
+  remoteAccessStatus: () => Promise<NodeRemoteAccess>;
   settingsOrDefaults: () => Promise<{ autoReview?: boolean; defaultModel?: unknown; locale?: string }>;
   nodeSync: NodeSync;
   events: EventStream;
@@ -97,6 +152,7 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
     port,
     version,
     appUrl,
+    landingOnly,
     secondaryProfile,
     remoteOnly,
     getLocalToken,
@@ -145,9 +201,11 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
   });
 
   async function selfNodeInfo(): Promise<{ id: string; label: string; url: string }> {
-    const desc = await localDescriptor().catch(() => null);
-    const access = await remoteAccessStatus().catch(() => null);
-    const url = access?.tailscale?.url ?? remoteAppOrigin(appUrl) ?? `http://127.0.0.1:${port}`;
+    const [desc, access] = await Promise.all([
+      localDescriptor().catch(() => null),
+      secondaryProfile ? null : remoteAccessStatus().catch(() => null),
+    ]);
+    const url = primaryNodeAddress(access, !secondaryProfile && !landingOnly ? appUrl : "") ?? `http://127.0.0.1:${port}`;
     return { id: desc?.environmentId ?? "local", label: desc?.label ?? "Threebot", url };
   }
 
@@ -162,10 +220,11 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
     return { ok: true, bytes: content.length };
   }
 
-  async function handleFailoverBot(slug: string, input: { targetEnvironmentId?: string; userMessage?: string }) {
+  async function handleFailoverBot(slug: string, input: { targetEnvironmentId?: string; userMessage?: string; modelSelection?: unknown }) {
     const bot = await getBot(slug);
     if (!bot) throw Object.assign(new Error("Bot not found"), { status: 404 });
     if (bot.adopted) throw Object.assign(new Error("Adopted project Bots are pinned to their host machine."), { status: 409 });
+    const requested = parseModelSelection(input.modelSelection);
     const localId = await localEnvironmentId().catch(() => null);
     const { machines: allMachines } = await machines.list({ maxAge: 5_000 });
     const target = input.targetEnvironmentId
@@ -176,12 +235,48 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
     const prevLabel = allMachines.find((m) => m.environmentId === prevEnvId)?.label ?? prevEnvId;
     const settings = await settingsOrDefaults();
     const targetAdapter = environmentPool.adapter(target.local ? "local" : target.environmentId);
-    const discoveredModel = (!bot.model && !settings.defaultModel)
-      ? await targetAdapter.call<{ providers?: T3ProviderSummary[] }>("server.getConfig", {}).then((c) => pickReadyModel(c?.providers)).catch(() => null)
-      : null;
-    const modelSelection = bot.model ?? settings.defaultModel ?? discoveredModel ?? { instanceId: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "medium" }] };
+    // Read the target's config and projects before creating or launching anything.
+    const [cfg, snap] = await Promise.all([
+      targetAdapter.call<{ providers?: T3ProviderSummary[] }>("server.getConfig", {}),
+      targetAdapter.getShellSnapshot(false),
+    ]).catch((cause) => {
+      throw Object.assign(new Error(`Couldn't read models or projects from ${target.label}.`), {
+        status: 502,
+        code: "TARGET_READ_FAILED",
+        targetEnvironmentId: target.environmentId,
+        targetLabel: target.label,
+        cause,
+      });
+    });
+    const providers = hasProviderReport(cfg) ? cfg.providers : undefined;
+    const existing = (snap.projects ?? []).find((p) => p.workspaceRoot === bot.workspaceRoot && !p.archivedAt);
+    // A pending Bot model (not launched yet) is the user's latest explicit choice and outranks an old project default.
+    let pending: ModelSelection | undefined;
+    if (!requested && bot.model !== undefined && bot.model !== null) {
+      try {
+        pending = parseModelSelection(bot.model);
+      } catch {
+        pending = undefined;
+      }
+    }
+    const modelSelection = resolveTargetModel({
+      requested: requested ?? pending,
+      existingProjectDefault: existing?.defaultModelSelection,
+      providers,
+      allowReadyFallback: false,
+      targetEnvironmentId: target.environmentId,
+      targetLabel: target.label,
+    });
     const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
     await ensureBotGitRepo(bot.workspaceRoot).catch(() => {});
+    if (existing && !sameTargetModel(existing.defaultModelSelection, modelSelection)) {
+      await targetAdapter.call("projects.mutate", {
+        type: "project.update",
+        commandId: randomUUID(),
+        projectId: existing.id,
+        defaultModelSelection: modelSelection,
+      });
+    }
     const result = await executeBotFailover({
       bot,
       targetEnvironmentId: target.environmentId,
@@ -193,8 +288,6 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
       localId,
       dispatchOnTarget: (cmd) => targetAdapter.dispatch(cmd),
       findOrCreateProject: async (workspaceRoot, title) => {
-        const snap = await targetAdapter.getShellSnapshot(false).catch(() => ({ projects: [] }));
-        const existing = (snap.projects ?? []).find((p) => p.workspaceRoot === workspaceRoot && !p.archivedAt);
         if (existing) return existing.id;
         const projectId = randomUUID();
         await targetAdapter.call("projects.mutate", {

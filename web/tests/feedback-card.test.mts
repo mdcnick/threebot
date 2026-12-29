@@ -42,14 +42,11 @@ const bundle = await buildOnce({
     load: (id) => (id === "\0feedback-card"
       ? `export { createElement as h, act } from 'react';
          export { createRoot } from 'react-dom/client';
-         export {
-           ThreadFeedbackCards,
-           GithubFeedbackSettings,
-           ReportBugLink,
-           buildManualIssueLink,
-           buildBugReportUrl,
-           MAX_ISSUE_URL_LENGTH,
-         } from ${JSON.stringify(`${src}components/FeedbackCard.tsx`)};
+         export { ThreadFeedbackCards } from ${JSON.stringify(`${src}components/FeedbackCard.tsx`)};
+         export { buildManualIssueLink, MAX_ISSUE_URL_LENGTH } from ${JSON.stringify(`${src}components/FeedbackThread.tsx`)};
+         export { GithubFeedbackSettings, ReportBugLink, buildBugReportUrl } from ${JSON.stringify(`${src}components/FeedbackSettings.tsx`)};
+         export { WhatsNewModal } from ${JSON.stringify(`${src}components/WhatsNewDialog.tsx`)};
+         export { chatDraft } from ${JSON.stringify(`${src}lib/chatDrafts.ts`)};
          export { useApp } from ${JSON.stringify(`${src}store.ts`)};
          export { notifyFeedbackChange } from ${JSON.stringify(`${src}store/events.ts`)};`
       : undefined),
@@ -337,4 +334,181 @@ test("GithubFeedbackSettings renders 3-state select and gh status", async () => 
     await flush();
   });
   assert.equal(chosen, "ask");
+});
+
+function sampleShipped(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "ship-1",
+    threadId: "thread-1",
+    botSlug: "helper",
+    botName: "Helper",
+    kind: "bug",
+    title: "Quick Tunnel link goes stale",
+    repo: "swk-tools/threebot",
+    issueNumber: 359,
+    issueUrl: "https://github.com/swk-tools/threebot/issues/359",
+    shippedInVersion: "0.1.56",
+    shippedNotifiedAt: "2026-12-14T10:00:00Z",
+    ...overrides,
+  };
+}
+
+const click = async (el: Element | null | undefined) => {
+  assert.ok(el, "element to click");
+  await mod.act(async () => { (el as HTMLElement).click(); await flush(); });
+};
+const buttonNamed = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(text));
+const type = async (input: HTMLInputElement, value: string) => {
+  await mod.act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await flush();
+  });
+};
+
+test("after opening on GitHub, a browser-filed issue can be linked by number (and bad input is refused locally)", async () => {
+  let proposal = sampleProposal();
+  const links: unknown[] = [];
+  fetchHandler = async (url, init) => {
+    if (url.startsWith("/api/feedback?")) {
+      return Response.json({ mode: "ask", repo: "swk-tools/threebot", gh: { installed: false, authenticated: false, login: null }, environment: { version: "0.1.55", channel: "stable", platform: "linux", arch: "x64" }, proposals: [proposal], shipped: [] });
+    }
+    if (url === "/api/feedback/prop-1/link" && init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      links.push(body);
+      proposal = sampleProposal({ status: "sent", issueNumber: 359, issueUrl: "https://github.com/swk-tools/threebot/issues/359" });
+      return Response.json({ proposal, mode: "ask" });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  await mod.act(async () => { root.render(mod.h(mod.ThreadFeedbackCards, { threadId: "thread-1" })); await flush(); });
+
+  // The prefilled body carries the safe environment footer.
+  const open = host.querySelector('a[href^="https://github.com/swk-tools/threebot/issues/new"]') as HTMLAnchorElement;
+  assert.match(new URL(open.href).searchParams.get("body") ?? "", /_Filed from Threebot v0\.1\.55 · Stable · Linux x64 · browser tab · desktop \(Bug report\)_/);
+  assert.equal(host.querySelector("[data-feedback-link]"), null, "no link box before the issue is opened");
+  open.addEventListener("click", (e) => e.preventDefault());
+  await click(open);
+  const input = host.querySelector("[data-feedback-link] input") as HTMLInputElement;
+  assert.ok(input, "link box after Open on GitHub");
+
+  await type(input, "https://github.com/other/repo/issues/359");
+  await click(buttonNamed("Link"));
+  assert.equal(links.length, 0, "a cross-repo link never reaches the server");
+  assert.match(host.querySelector('[role="alert"]')?.textContent ?? "", /issue number like 359/);
+
+  await type(input, "#359");
+  await click(buttonNamed("Link"));
+  assert.deepEqual(links, [{ issue: "#359" }]);
+  assert.match(host.textContent ?? "", /Filed #359/);
+});
+
+test("likely duplicates show on the card and can be followed instead of filing", async () => {
+  let proposal = sampleProposal({ duplicates: [{ number: 364, title: "Stale Quick Tunnel link after a failed start", url: "https://evil.example/x" }] });
+  let linked: unknown = null;
+  fetchHandler = async (url, init) => {
+    if (url.startsWith("/api/feedback?")) return Response.json({ mode: "ask", repo: "swk-tools/threebot", gh: { installed: true, authenticated: true, login: "octocat" }, proposals: [proposal] });
+    if (url === "/api/feedback/prop-1/link") {
+      linked = JSON.parse(String(init?.body));
+      proposal = sampleProposal({ status: "sent", issueNumber: 364, issueUrl: "https://github.com/swk-tools/threebot/issues/364" });
+      return Response.json({ proposal, mode: "ask" });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  await mod.act(async () => { root.render(mod.h(mod.ThreadFeedbackCards, { threadId: "thread-1" })); await flush(); });
+  const box = host.querySelector("[data-feedback-duplicates]");
+  assert.ok(box);
+  assert.match(box.textContent ?? "", /Possibly already reported.*#364 · Stale Quick Tunnel link/);
+  // The link is rebuilt from the number, never the server-supplied URL.
+  assert.equal((box.querySelector("a") as HTMLAnchorElement).href, "https://github.com/swk-tools/threebot/issues/364");
+  await click(buttonNamed("Follow #364"));
+  assert.deepEqual(linked, { issue: "#364" });
+  assert.match(host.textContent ?? "", /Filed #364/);
+});
+
+test("a shipped report shows inline with Looks fixed, Still seeing it and a draft-only Ask", async () => {
+  const proposal = sampleProposal({ status: "sent", issueNumber: 359, issueUrl: "https://github.com/swk-tools/threebot/issues/359" });
+  let shipped = [sampleShipped({ id: "prop-1" })];
+  const acks: unknown[] = [];
+  fetchHandler = async (url, init) => {
+    if (url.startsWith("/api/feedback?")) return Response.json({ mode: "ask", repo: "swk-tools/threebot", gh: { installed: true, authenticated: true, login: "octocat" }, environment: { version: "0.1.56", channel: "stable", platform: "darwin", arch: "arm64" }, proposals: [proposal], shipped });
+    if (url === "/api/feedback/prop-1/ack" && init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      acks.push(body);
+      shipped = [];
+      return Response.json({ id: "prop-1", shippedAck: body.ack });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  const bot = { slug: "helper", mainThreadId: "thread-1", name: "Helper" };
+  await mod.act(async () => { root.render(mod.h(mod.ThreadFeedbackCards, { threadId: "thread-1", bot })); await flush(); });
+  const card = host.querySelector('[data-card-state="shipped"]');
+  assert.ok(card);
+  assert.match(card.textContent ?? "", /Shipped in Threebot v0\.1\.56/);
+  assert.match(card.textContent ?? "", /Quick Tunnel link goes stale · #359/);
+  // The shipped card replaces the "Filed #359" receipt.
+  assert.equal(host.querySelector('[data-card-state="sent"]'), null);
+  const still = card.querySelector("[data-shipped-still]") as HTMLAnchorElement;
+  assert.equal(still.href, "https://github.com/swk-tools/threebot/issues/359#new_comment_field");
+  assert.equal(still.target, "_blank");
+  assert.match(still.rel, /noopener/);
+
+  // Ask Helper: only a composer draft, nothing is sent, and a half-written message is kept.
+  mod.chatDraft(bot, "thread-1").setText("half-written note");
+  await click(card.querySelector("[data-shipped-ask]"));
+  assert.match(mod.chatDraft(bot, "thread-1").getSnapshot().text, /^half-written note\n\nMy report #359 \("Quick Tunnel link goes stale"\) shipped in Threebot v0\.1\.56\./);
+  assert.deepEqual(acks, []);
+
+  await click(card.querySelector("[data-shipped-fixed]"));
+  assert.deepEqual(acks, [{ ack: "fixed" }]);
+  assert.equal(host.querySelector('[data-card-state="shipped"]'), null);
+});
+
+test("Still seeing it answers still_broken and an archived chat offers no Ask button", async () => {
+  const acks: unknown[] = [];
+  fetchHandler = async (url, init) => {
+    if (url.startsWith("/api/feedback?")) return Response.json({ mode: "ask", repo: "swk-tools/threebot", gh: { installed: false, authenticated: false, login: null }, proposals: [], shipped: [sampleShipped()] });
+    if (url === "/api/feedback/ship-1/ack") { acks.push(JSON.parse(String(init?.body))); return Response.json({ id: "ship-1", shippedAck: "still_broken" }); }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  await mod.act(async () => { root.render(mod.h(mod.ThreadFeedbackCards, { threadId: "thread-1", readOnly: true, bot: { slug: "helper", mainThreadId: "thread-1", name: "Helper" } })); await flush(); });
+  assert.equal(host.querySelector("[data-shipped-ask]"), null);
+  const still = host.querySelector("[data-shipped-still]") as HTMLAnchorElement;
+  still.addEventListener("click", (e) => e.preventDefault());
+  await click(still);
+  assert.deepEqual(acks, [{ ack: "still_broken" }]);
+});
+
+test("What's New leads with 'From your reports' when the user's reports shipped", async () => {
+  const acks: unknown[] = [];
+  fetchHandler = async (url, init) => {
+    if (url === "/api/feedback/shipped") return Response.json({ version: "0.1.56", environment: {}, shipped: [sampleShipped(), sampleShipped({ id: "ship-2", issueNumber: 346, title: "Android back closes the picker", issueUrl: "javascript:alert(1)" })], pendingUpdate: null });
+    if (url.endsWith("/ack")) { acks.push([url, JSON.parse(String(init?.body))]); return Response.json({ ok: true }); }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  await mod.act(async () => {
+    root.render(mod.h(mod.WhatsNewModal, { release: { version: "0.1.56", notes: "## Highlights\n- Faster.", url: "https://github.com/swk-tools/threebot/releases/tag/v0.1.56", publishedAt: null }, onClose: () => {} }));
+    await flush();
+  });
+  const section = document.querySelector("[data-from-your-reports]");
+  assert.ok(section, "callout rendered");
+  assert.match(section.textContent ?? "", /From your reports/);
+  assert.match(section.textContent ?? "", /Quick Tunnel link goes stale · #359/);
+  assert.match(section.textContent ?? "", /Android back closes the picker · #346/);
+  // A non-GitHub URL never becomes a link.
+  assert.equal([...section.querySelectorAll("a")].some((a) => a.getAttribute("href")?.startsWith("javascript:")), false);
+  await click(section.querySelector("[data-shipped-fixed]"));
+  assert.deepEqual(acks, [["/api/feedback/ship-1/ack", { ack: "fixed" }]]);
+  assert.doesNotMatch(document.querySelector("[data-from-your-reports]")?.textContent ?? "", /#359/);
+});
+
+test("What's New shows no callout when nothing shipped or the request fails", async () => {
+  fetchHandler = async () => { throw new Error("offline"); };
+  await mod.act(async () => {
+    root.render(mod.h(mod.WhatsNewModal, { release: { version: "0.1.56", notes: "## Highlights\n- Faster.", url: "", publishedAt: null }, onClose: () => {} }));
+    await flush();
+  });
+  assert.equal(document.querySelector("[data-from-your-reports]"), null);
+  assert.match(document.body.textContent ?? "", /What's new in v0\.1\.56/);
 });

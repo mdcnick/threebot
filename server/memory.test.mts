@@ -98,17 +98,15 @@ test("topic notes list and read only regular Markdown files under notes", async 
     assert.equal(await readMemoryNote(botDir, "Work notes.md"), "# Work\n");
     assert.equal(await readMemoryNote(botDir, "../MEMORY.md"), null);
     assert.equal(await readMemoryNote(botDir, "link.md"), null);
-    if (process.platform !== "win32") {
-      // A `memory` folder that links out of the Bot's folder hides its notes.
-      const other = path.join(root, "other");
-      await mkdir(path.join(other, "memory", "notes"), { recursive: true });
-      await writeFile(path.join(other, "memory", "notes", "secret.md"), "outside");
-      const linked = path.join(root, "linked-bot");
-      await mkdir(linked);
-      await symlink(path.join(other, "memory"), path.join(linked, "memory"));
-      assert.deepEqual(await listMemoryNotes(linked), []);
-      assert.equal(await readMemoryNote(linked, "secret.md"), null);
-    }
+    // A `memory` folder that links out of the Bot's folder hides its notes.
+    const other = path.join(root, "other");
+    await mkdir(path.join(other, "memory", "notes"), { recursive: true });
+    await writeFile(path.join(other, "memory", "notes", "secret.md"), "outside");
+    const linked = path.join(root, "linked-bot");
+    await mkdir(linked);
+    await symlink(path.join(other, "memory"), path.join(linked, "memory"), process.platform === "win32" ? "junction" : "dir");
+    assert.deepEqual(await listMemoryNotes(linked), []);
+    assert.equal(await readMemoryNote(linked, "secret.md"), null);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

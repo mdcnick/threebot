@@ -11,7 +11,7 @@ import { useApp } from "../store";
 import { useT } from "../i18n";
 import { copyText } from "../lib/t3";
 import { FEATURED_ACCOUNTS, OTHER_ACCOUNTS, type AccountProvider } from "../lib/firstRun";
-import { t3Extensions, watchProviderAuth, type ProviderAuthSession, type ProviderAuthStep, type ProviderCliFallback } from "../lib/t3Extensions";
+import { ExtensionError, t3Extensions, watchProviderAuth, type ProviderAuthSession, type ProviderAuthStep, type ProviderCliFallback } from "../lib/t3Extensions";
 import type { Provider } from "../lib/types";
 
 type CardState =
@@ -61,6 +61,40 @@ function TerminalStep({ step, onSend }: { step: Extract<ProviderAuthStep, { kind
         <Pill type="submit">{t("common.send")}</Pill>
       </form>
     </div>
+  );
+}
+
+/**
+ * The paste-back for a browser sign-in: the address the page ended on, or a one-time code (T3 Code 0.1.17+,
+ * e.g. Claude signed in remotely). Its parent keys it by session, interaction, paste kind and page, so a new
+ * one starts empty on its first render and a pasted code can never show in a plain address field, even for a
+ * frame. The code field is uncontrolled: the code stays in the input alone, never in React state or the
+ * DOM's `value` attribute.
+ */
+function OAuthCallbackForm({ callbackKind, onComplete }: { callbackKind?: "url" | "code"; onComplete: (value: string) => Promise<void> }) {
+  const code = callbackKind === "code";
+  const [value, setValue] = useState(""); // the address
+  const [hasCode, setHasCode] = useState(false);
+  const codeInput = useRef<HTMLInputElement | null>(null);
+  return (
+    <form className="flex gap-2" data-auth-step="callback" onSubmit={(event) => {
+      event.preventDefault();
+      // Taken out of the field before the call: a failed or cancelled sign-in leaves nothing behind.
+      const pasted = (code ? codeInput.current?.value ?? "" : value).trim();
+      if (codeInput.current) codeInput.current.value = "";
+      setHasCode(false);
+      setValue("");
+      if (pasted) void onComplete(pasted);
+    }}>
+      {code ? (
+        <input ref={codeInput} type="password" autoComplete="off" spellCheck={false} aria-label="Paste the code" defaultValue="" onChange={(event) => setHasCode(event.target.value.trim() !== "")} placeholder="Paste the code"
+          className={inputClass} />
+      ) : (
+        <input aria-label="Address the sign-in page ended on" value={value} onChange={(event) => setValue(event.target.value)} placeholder="Paste the address you ended on"
+          className={inputClass} />
+      )}
+      <Pill type="submit" disabled={code ? !hasCode : !value.trim()}>Finish</Pill>
+    </form>
   );
 }
 
@@ -131,18 +165,50 @@ export function ProviderConnect({
   const [answer, setAnswer] = useState("");
   const stopWatching = useRef<(() => void) | null>(null);
   const announced = useRef(false);
-  useEffect(() => () => stopWatching.current?.(), []);
+  /** The sign-in this card shows now (null when none), and whether the card is still mounted. */
+  const shown = useRef<ProviderAuthSession | null>(null);
+  /** Bumped whenever what's shown actually changes (a repeated identical update leaves it alone). */
+  const shownVersion = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; stopWatching.current?.(); }; }, []);
 
   const show = (session: ProviderAuthSession) => {
+    const prev = shown.current;
+    if (!prev || prev.id !== session.id || prev.status !== session.status || prev.updatedAt !== session.updatedAt || prev.error !== session.error
+      || JSON.stringify(prev.step) !== JSON.stringify(session.step)) shownVersion.current++;
+    shown.current = session;
     setState({ kind: "session", session });
     if (session.status === "signed-in" && !announced.current) { announced.current = true; onConnected?.(provider.id); }
     if (finished(session)) { stopWatching.current?.(); stopWatching.current = null; }
   };
-  const run = async (work: () => Promise<{ session: ProviderAuthSession }>) => {
-    try { show((await work()).session); setAnswer(""); }
-    catch (error) { setState({ kind: "error", message: error instanceof Error ? error.message : "That didn't work. Try again." }); }
+  /**
+   * A session read on the side (not from the live updates): shown only if it is still this card's sign-in
+   * and not older than what's shown, and never over a finished one. A late read can't undo "Connected".
+   */
+  const showIfCurrent = (session: ProviderAuthSession) => {
+    const stale = (prev: ProviderAuthSession | null) => !prev || prev.id !== session.id || finished(prev) || prev.updatedAt > session.updatedAt;
+    if (!mounted.current || stale(shown.current)) return;
+    show(session);
+  };
+  /**
+   * An answer to something this card asked: like `showIfCurrent`, it lands only on the sign-in it was
+   * for, while that sign-in is unfinished. A failure is shown only if nothing shown has changed since the
+   * request started: if the live updates moved on (a new step, "Connected"), the late failure is about a
+   * screen the user no longer sees, and changes nothing.
+   */
+  const run = async (work: () => Promise<{ session: ProviderAuthSession } | null>, fixedError?: string) => {
+    const version = shownVersion.current;
+    try { const result = await work(); if (result) showIfCurrent(result.session); setAnswer(""); }
+    catch (error) {
+      const now = shown.current;
+      if (!mounted.current || version !== shownVersion.current || (now && finished(now))) return;
+      setState({ kind: "error", message: fixedError ?? (error instanceof Error ? error.message : "That didn't work. Try again.") });
+    }
   };
   const start = async (methodId?: string) => {
+    setAnswer("");
+    shown.current = null;
+    shownVersion.current++;
     setState({ kind: "busy" });
     announced.current = false;
     try {
@@ -174,6 +240,8 @@ export function ProviderConnect({
   const methods = session?.methods ?? [];
   const signedIn = alreadyConnected || session?.status === "signed-in";
   const detail = readySummary(matchedProviders);
+  // Whatever was typed belongs to one step (the api-key field here; the paste-back form keeps its own).
+  useEffect(() => { setAnswer(""); }, [session?.id, step?.kind]);
 
   return (
     <div
@@ -254,11 +322,16 @@ export function ProviderConnect({
                 </a>
               )}
               {step.pasteCallback ? (
-                <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void run(() => t3Extensions.authComplete(session.id, answer.trim())); }}>
-                  <input aria-label="Address the sign-in page ended on" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the address you ended on"
-                    className={inputClass} />
-                  <Pill type="submit" disabled={!answer.trim()}>Finish</Pill>
-                </form>
+                <OAuthCallbackForm key={`${session.id}:${step.interactionId ?? ""}:${step.callbackKind ?? "url"}:${step.authorizationUrl}`} callbackKind={step.callbackKind}
+                  onComplete={(value) => run(async () => {
+                    try { return await t3Extensions.authComplete(session.id, value, step.interactionId); }
+                    catch (error) {
+                      // T3 replaced the step before this page heard (it polls): nothing was sent, so show the new one.
+                      if (!(step.interactionId && error instanceof ExtensionError && error.status === 409)) throw error;
+                      showIfCurrent((await t3Extensions.authGet(session.id)).session);
+                      return null;
+                    }
+                  }, step.callbackKind === "code" ? "That didn't work. Check the code and try again." : undefined)} />
               ) : step.auto ? (
                 <p className="text-[12.5px] text-muted" role="status">{t("providers.connect.autoWaiting")}</p>
               ) : <Pill variant="soft" onClick={() => void run(() => t3Extensions.authComplete(session.id))}>I've signed in</Pill>}
@@ -284,7 +357,7 @@ export function ProviderConnect({
             </form>
           )}
           {step.kind === "progress" && <p className="flex items-center gap-2 text-[12.5px] text-muted" role="status"><Spinner size={12} />{step.message}</p>}
-          <button type="button" className="text-[12px] text-muted underline" onClick={() => void run(() => t3Extensions.authCancel(session.id))}>Cancel</button>
+          <button type="button" className="text-[12px] text-muted underline" onClick={() => { setAnswer(""); void run(() => t3Extensions.authCancel(session.id)); }}>Cancel</button>
         </div>
       )}
     </div>

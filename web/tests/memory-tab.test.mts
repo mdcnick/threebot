@@ -41,7 +41,7 @@ const revision = (text: string) => `r${text.length}:${text.slice(-8)}`;
 let root, host, disk, puts, tidies, notes;
 beforeEach(() => {
   useApp.setState({ tasks: [] });
-  disk = { bot: "# Alpha memory\n\n## People\n- **Ana** runs payroll.\n", shared: "" };
+  disk = { bot: "# Alpha memory\n\n## People\n- **Ana** runs payroll.\n", shared: "", instructionsSize: undefined as { file: string; bytes: number; warnAt: number; cutAt?: number; clipped?: string[] } | undefined };
   puts = [];
   tidies = [];
   notes = {};
@@ -73,6 +73,7 @@ beforeEach(() => {
       bot: { path: "memory/MEMORY.md", text: disk.bot, revision: revision(disk.bot), snapshot: measureMemorySnapshot(disk.bot, "bot") },
       shared: { path: ".botapp/shared-memory.md", text: disk.shared, revision: revision(disk.shared), snapshot: measureMemorySnapshot(disk.shared, "shared") },
       tidyPrompt: "Tidy your memory now.\n",
+      instructionsSize: disk.instructionsSize,
     }), { status: 200 });
   }) as typeof fetch;
   host = document.createElement("main"); document.body.append(host); root = createRoot(host);
@@ -229,6 +230,30 @@ test("an edit the Bot made meanwhile is never overwritten without asking", async
   assert.equal(disk.bot, "# Alpha memory\n\n- Bot edit\n- Mine\n");
 });
 
+test("a draft can't change or be dropped while it is saving", async () => {
+  const served = globalThis.fetch;
+  let finish = () => {};
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (init?.method === "PUT") await new Promise<void>((resolve) => { finish = resolve; });
+    return served(url, init);
+  }) as typeof fetch;
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  const mine = section("Alpha")!;
+  await click(button("Edit", mine));
+  const editor = mine.querySelector("textarea") as HTMLTextAreaElement;
+  await type(editor, "- First\n");
+  assert.equal(editor.readOnly, false);
+  await click(button("Save", mine));
+  // A successful save closes the editor, so anything typed or reopened meanwhile would vanish.
+  assert.equal(editor.readOnly, true);
+  assert.equal(button("Cancel", mine)?.disabled, true);
+  finish();
+  await settle();
+  assert.equal(mine.querySelector("textarea"), null);
+  assert.equal(disk.bot, "- First\n");
+});
+
 test("only one file is open in the editor at a time, so a draft is never dropped", async () => {
   await act(async () => root.render(h(MemoryTab, { bot })));
   await settle();
@@ -290,6 +315,101 @@ test("the tidy model row keeps its own conversation and shows the chosen model",
   assert.match(host.textContent ?? "", /Tidy model/u);
   assert.match(host.textContent ?? "", /Runs in its own conversation on this model/u);
   assert.match(host.textContent ?? "", /tidy-model/u);
+});
+
+test("picking the tidy model already shown saves it when the routine still stores another account", async () => {
+  const running = { instanceId: "account-2", model: "big", options: [] };
+  const task = {
+    id: "task-9", title: "Tidy memory", prompt: "Tidy.", projectId: "p-alpha", enabled: true, threadId: "t-tidy", threadMode: "fresh_session",
+    schedule: { type: "fixed_time", timeOfDay: "03:30" }, workspaceStrategy: { type: "root" }, runtimeMode: "full-access", interactionMode: "default", runCount: 0,
+    modelSelection: { instanceId: "account-1", model: "big", options: [] },
+  };
+  const providers = ["account-1", "account-2"].map((instanceId) => ({ instanceId, driver: "claudeAgent", displayName: instanceId, enabled: true, status: "ready", models: [{ slug: "big", name: "Big" }] }));
+  const sent: Array<[string, Record<string, unknown>]> = [];
+  const saved = { call: t3.call, dispatch: t3.dispatch };
+  t3.call = (async (tag: string, payload: Record<string, unknown> = {}) => { sent.push([tag, payload]); return { task: { ...task, ...payload } }; }) as typeof t3.call;
+  t3.dispatch = (async (command: Record<string, unknown>) => { sent.push(["dispatch", command]); return { sequence: 1 }; }) as typeof t3.dispatch;
+  try {
+    await act(async () => useApp.setState({ tasks: [task], threads: {}, providers, toast: null }));
+    await act(async () => root.render(h(MemoryTab, { bot: { ...bot, projectId: "p-alpha" } })));
+    await settle();
+    assert.equal(host.querySelector("#tidy-saved-model"), null, "nothing to compare until the conversation has loaded");
+    await act(async () => useApp.setState({ threads: { "t-tidy": { modelSelection: running } } }));
+    assert.equal(host.querySelector("#tidy-saved-model")?.textContent, "Saved model: Big (1). Pick Big (2) again to update it.");
+    await click(host.querySelector(".model-trigger") ?? undefined);
+    await click([...document.querySelectorAll(".model-row")].find((row) => row.getAttribute("aria-checked") === "true"));
+    await settle();
+    const writes = sent.filter(([tag]) => tag === "scheduledTasks.upsert" || tag === "dispatch");
+    assert.deepEqual(writes.map(([tag]) => tag), ["scheduledTasks.upsert"], "the conversation already runs it");
+    assert.deepEqual(writes[0][1].modelSelection, running);
+    assert.equal(writes[0][1].threadId, "t-tidy");
+    assert.equal(host.querySelector("#tidy-saved-model"), null, "nothing extra once both agree");
+  } finally { Object.assign(t3, saved); }
+});
+
+test("an option picked before the tidy conversation has loaded still reaches that conversation", async () => {
+  const stored = { instanceId: "account-1", model: "big", options: [{ id: "effort", value: "high" }] };
+  const task = {
+    id: "task-9", title: "Tidy memory", prompt: "Tidy.", projectId: "p-alpha", enabled: true, threadId: "t-tidy", threadMode: "fresh_session",
+    schedule: { type: "fixed_time", timeOfDay: "03:30" }, workspaceStrategy: { type: "root" }, runtimeMode: "full-access", interactionMode: "default", runCount: 0, modelSelection: stored,
+  };
+  const optionDescriptors = [{ id: "effort", type: "select", label: "Effort", options: [{ id: "low", label: "Low" }, { id: "high", label: "High" }] }];
+  const providers = [{ instanceId: "account-1", driver: "claudeAgent", displayName: "account-1", enabled: true, status: "ready", models: [{ slug: "big", name: "Big", capabilities: { optionDescriptors } }] }];
+  const writes: string[] = [];
+  const saved = { call: t3.call, dispatch: t3.dispatch };
+  t3.call = (async (tag: string, payload: Record<string, unknown> = {}) => { if (tag === "scheduledTasks.upsert") writes.push(tag); return { task: { ...task, ...payload } }; }) as typeof t3.call;
+  t3.dispatch = (async (command: { type: string }) => { writes.push(command.type); return { sequence: 1 }; }) as typeof t3.dispatch;
+  try {
+    await act(async () => useApp.setState({ tasks: [task], threads: {}, providers, toast: null }));
+    await act(async () => root.render(h(MemoryTab, { bot: { ...bot, projectId: "p-alpha" } })));
+    await settle();
+    await click(host.querySelector(".model-trigger") ?? undefined);
+    await click([...document.querySelectorAll('.mp-seg [role="radio"]')].find((option) => option.textContent === "High"));
+    await settle();
+    assert.deepEqual(writes, ["thread.model-selection.set", "scheduledTasks.upsert"]);
+  } finally { Object.assign(t3, saved); }
+});
+
+test("option buttons on a disabled or signed-out tidy account never write to the routine", async () => {
+  const optionDescriptors = [
+    { id: "effort", type: "select", label: "Effort", options: [{ id: "low", label: "Low" }, { id: "high", label: "High" }] },
+    { id: "fastMode", type: "boolean", label: "Fast" },
+  ];
+  const running = { instanceId: "account-2", model: "big", options: [{ id: "effort", value: "high" }] };
+  const task = {
+    id: "task-9", title: "Tidy memory", prompt: "Tidy.", projectId: "p-alpha", enabled: true, threadId: "t-tidy", threadMode: "fresh_session",
+    schedule: { type: "fixed_time", timeOfDay: "03:30" }, workspaceStrategy: { type: "root" }, runtimeMode: "full-access", interactionMode: "default", runCount: 0,
+    modelSelection: { instanceId: "account-1", model: "big", options: [{ id: "effort", value: "low" }] },
+  };
+  const unavailable = [
+    { label: "disabled", provider: { instanceId: "account-2", driver: "claudeAgent", displayName: "account-2", enabled: false, status: "ready", models: [{ slug: "big", name: "Big", capabilities: { optionDescriptors } }] } },
+    { label: "signed-out", provider: { instanceId: "account-2", driver: "claudeAgent", displayName: "account-2", enabled: true, status: "unavailable", auth: { status: "unauthenticated" }, models: [{ slug: "big", name: "Big", capabilities: { optionDescriptors } }] } },
+  ];
+  const writes: string[] = [];
+  const saved = { call: t3.call, dispatch: t3.dispatch };
+  t3.call = (async (tag: string, payload: Record<string, unknown> = {}) => { if (tag === "scheduledTasks.upsert") writes.push(tag); return { task: { ...task, ...payload } }; }) as typeof t3.call;
+  t3.dispatch = (async (command: { type: string }) => { writes.push(command.type); return { sequence: 1 }; }) as typeof t3.dispatch;
+  try {
+    for (const { label, provider } of unavailable) {
+      const providers = [
+        { instanceId: "account-1", driver: "claudeAgent", displayName: "account-1", enabled: true, status: "ready", models: [{ slug: "big", name: "Big", capabilities: { optionDescriptors } }] },
+        provider,
+      ];
+      await act(async () => useApp.setState({ tasks: [task], threads: { "t-tidy": { modelSelection: running } }, providers, toast: null }));
+      await act(async () => root.render(h(MemoryTab, { bot: { ...bot, projectId: "p-alpha" } })));
+      await settle();
+      await click(host.querySelector(".model-trigger") ?? undefined);
+      const radio = [...document.querySelectorAll('.mp-seg [role="radio"]')].find((option) => option.textContent === "High") as HTMLButtonElement | undefined;
+      const toggle = document.querySelector('.mp-flag[role="switch"]') as HTMLButtonElement | undefined;
+      assert.ok(radio && toggle, label);
+      assert.equal(radio.disabled, true, `${label} radio is disabled`);
+      assert.equal(toggle.disabled, true, `${label} switch is disabled`);
+      await click(radio);
+      await click(toggle);
+      await settle();
+      assert.deepEqual(writes, [], `${label} account must not write on option click`);
+    }
+  } finally { Object.assign(t3, saved); }
 });
 
 test("a linked machine's tidy routine: the picker lists that machine's accounts only, and the change is written there", async () => {
@@ -515,4 +635,48 @@ test("the conflict banner keeps its priority beside the draft's limit notice", a
   await click(button("Load theirs", mine));
   assert.equal((mine.querySelector("textarea") as HTMLTextAreaElement).value, "# Alpha memory\n\n- Bot edit\n");
   assert.equal(Boolean(notice(mine, "Draft exceeds the session limit")), false);
+});
+
+test("the Memory tab warns when the instructions file memory is copied into passes 22 KB", async () => {
+  const warning = () => host.querySelector(".instructions-size-warning");
+  // An older gateway sends no size: no warning.
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  assert.equal(warning(), null);
+  await act(async () => root.unmount());
+
+  disk.instructionsSize = { file: "AGENTS.md", bytes: 21_999, warnAt: 22_000 };
+  root = createRoot(host);
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  assert.equal(warning(), null, "under the threshold, nothing to say");
+  await act(async () => root.unmount());
+
+  disk.instructionsSize = { file: "AGENTS.md", bytes: 23_552, warnAt: 22_000 };
+  root = createRoot(host);
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  const text = warning()?.textContent ?? "";
+  assert.equal(warning()?.getAttribute("role"), "status");
+  assert.match(text, /Alpha’s instructions file \(AGENTS\.md\) is 23\.0 KB/u);
+  assert.match(text, /Antigravity stops at 24 KB and Codex at 32 KB/u);
+  assert.match(text, /Your instructions and the safety rules come first/u);
+  assert.match(text, /Tidy Alpha’s memory below, or shorten its instructions in the Instructions tab\./u);
+});
+
+test("the Memory tab names what a 24 KB cut drops from the instructions file", async () => {
+  const warning = () => host.querySelector(".instructions-size-warning");
+  disk.instructionsSize = { file: "AGENTS.override.md", bytes: 26_000, warnAt: 22_000, cutAt: 24_576, clipped: ["memory", "project"] };
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  assert.equal(warning()?.getAttribute("role"), "status");
+  assert.match(warning()?.textContent ?? "", /\(AGENTS\.override\.md\) is 25\.4 KB[\s\S]*missed by those providers: Alpha’s memory and the project’s own instructions\./u);
+  await act(async () => root.unmount());
+
+  disk.instructionsSize = { file: "AGENTS.md", bytes: 30_000, warnAt: 22_000, cutAt: 24_576, clipped: ["instructions", "guide", "memory"] };
+  root = createRoot(host);
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  assert.equal(warning()?.getAttribute("role"), "alert");
+  assert.match(warning()?.textContent ?? "", /your standing instructions, Threebot’s guide to its tools and Alpha’s memory\./u);
 });

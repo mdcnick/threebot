@@ -1,0 +1,389 @@
+<!doctype html>
+<!-- generated-by: scripts/sync-docs.mts -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Remote Access, Linked Machines &amp; Node Sync — Threebot Docs</title>
+<meta name="description" content="Compare remote access, T3 machine linking and node sync, then connect a phone, a second computer or a failover node step by step, with fixes for common errors." />
+<meta name="theme-color" content="#0b0a12" />
+<meta name="color-scheme" content="dark" />
+<link rel="canonical" href="https://threebot.dev/docs/remote-connections/" />
+<link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
+<link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
+<meta property="og:title" content="Remote Access, Linked Machines &amp; Node Sync — Threebot Docs" />
+<meta property="og:description" content="Compare remote access, T3 machine linking and node sync, then connect a phone, a second computer or a failover node step by step, with fixes for common errors." />
+<meta property="og:type" content="article" />
+<meta property="og:url" content="https://threebot.dev/docs/remote-connections/" />
+<meta property="og:image" content="https://threebot.dev/welcome/img/og.png?v=2" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" href="/welcome/img/favicon-32.png" type="image/png" sizes="32x32" />
+<link rel="apple-touch-icon" href="/welcome/img/apple-touch-icon.png" />
+<link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://threebot.dev/docs/remote-connections/#article",
+      "headline": "Remote connections: phone access, linked machines and node sync",
+      "description": "Compare remote access, T3 machine linking and node sync, then connect a phone, a second computer or a failover node step by step, with fixes for common errors.",
+      "url": "https://threebot.dev/docs/remote-connections/",
+      "mainEntityOfPage": "https://threebot.dev/docs/remote-connections/",
+      "inLanguage": "en",
+      "articleSection": "Mobile",
+      "isAccessibleForFree": true,
+      "image": "https://threebot.dev/welcome/img/og.png?v=2",
+      "author": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Threebot",
+        "url": "https://threebot.dev/"
+      },
+      "about": {
+        "@id": "https://threebot.dev/#app"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Threebot",
+          "item": "https://threebot.dev/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://threebot.dev/docs/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Remote connections: phone access, linked machines and node sync",
+          "item": "https://threebot.dev/docs/remote-connections/"
+        }
+      ]
+    }
+  ]
+}
+</script>
+<style>
+@font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
+:root {
+  --bg: #0b0a12; --side: #0e0c17; --chat: #131122; --raise: #1a1729; --elev: #211d33;
+  --fg: #f2f0fb; --muted: #f2f0fbb8; --faint: #f2f0fb6e; --line: #f2f0fb14; --line-strong: #f2f0fb26;
+  --pill: #f2f0fb; --pill-fg: #121020; --pill-soft: #f2f0fb1f; --card: #f2f0fb0a;
+  --violet: #A97EFE; --done: #00C972; --wrap: 1120px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 76px; background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 400 16.5px/1.65 "Rubik", -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; text-decoration: none; }
+h1, h2, h3, h4, p, ul, ol, pre, table { margin: 0; }
+img { display: block; max-width: 100%; height: auto; }
+.wrap { width: min(var(--wrap), 100% - 32px); margin-inline: auto; }
+
+/* Nav */
+.nav { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); border-bottom: 1px solid var(--line); }
+.nav .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+.brand { display: inline-flex; align-items: center; gap: 9px; margin-right: auto; font-size: 18px; font-weight: 500; letter-spacing: -.01em; }
+.brand img { width: 26px; height: 26px; }
+.nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
+.nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
+.nav .links { display: flex; align-items: center; gap: 24px; }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
+.btn.soft { background: var(--pill-soft); color: var(--fg); }
+.btn.sm { height: 34px; padding-inline: 14px; }
+
+/* Layout */
+.layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 56px; padding: 48px 0 80px; align-items: start; }
+.toc { position: sticky; top: 84px; display: grid; gap: 6px; padding-right: 12px; max-height: calc(100vh - 104px); overflow-y: auto; }
+.toc-title { margin-bottom: 6px; font-size: 12px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.toc a { font-size: 14px; color: var(--muted); padding: 4px 0; transition: color .15s; }
+.toc a.sub { padding-left: 12px; font-size: 13px; color: var(--faint); }
+.toc a:hover, .toc a[aria-current="page"] { color: var(--fg); }
+.toc-sep { height: 1px; background: var(--line); margin: 10px 0; }
+
+/* Article */
+article { min-width: 0; max-width: 780px; }
+.eyebrow { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+h1 { font-size: clamp(34px, 4.4vw, 48px); line-height: 1.08; font-weight: 500; letter-spacing: -.03em; }
+.lede { margin-top: 16px; font-size: 19px; line-height: 1.55; color: var(--muted); }
+.meta-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+
+section { margin-top: 52px; padding-top: 32px; border-top: 1px solid var(--line); }
+.guide-body { margin-top: 36px; padding-top: 28px; border-top: 1px solid var(--line); }
+h2 { font-size: clamp(24px, 2.8vw, 30px); line-height: 1.18; font-weight: 500; letter-spacing: -.022em; margin-top: 36px; margin-bottom: 14px; }
+section h2:first-child, .guide-body h2:first-child { margin-top: 0; }
+h3 { font-size: 18px; line-height: 1.35; font-weight: 500; margin-top: 24px; margin-bottom: 8px; }
+h4 { font-size: 16px; line-height: 1.35; font-weight: 500; margin-top: 18px; margin-bottom: 6px; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 32px 0; }
+article p { color: var(--muted); }
+article p + p, article ul + p, article ol + p, article pre + p, article .table-wrap + p, article .callout + p { margin-top: 14px; }
+article strong, article b { color: var(--fg); font-weight: 500; }
+article a:not(.btn):not(.guide-card) { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+article a:not(.btn):not(.guide-card):hover { text-decoration-color: var(--violet); }
+article ul, article ol { margin-top: 14px; padding-left: 20px; display: grid; gap: 10px; color: var(--muted); }
+article li::marker { color: var(--violet); }
+.sub-item { margin-top: 6px; padding-left: 12px; color: var(--muted); }
+
+/* Code & callout */
+code { font: 400 13.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 2px 6px; border-radius: 6px; background: var(--raise); color: var(--fg); }
+pre { margin-top: 14px; padding: 16px 18px; border-radius: 14px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); overflow-x: auto; }
+pre code { padding: 0; background: none; font-size: 13.5px; line-height: 1.55; color: var(--fg); }
+.callout { margin-top: 18px; padding: 16px 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+.callout p { font-size: 15px; }
+
+/* Tables */
+.table-wrap { margin-top: 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14.5px; text-align: left; }
+th, td { padding: 12px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font-weight: 500; color: var(--fg); background: var(--card); white-space: nowrap; }
+td { color: var(--muted); }
+td:first-child { color: var(--fg); font-weight: 500; }
+
+/* Guide cards */
+.guide-group { margin-top: 24px; }
+.guide-group-title { font-size: 12px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); margin-bottom: 10px; }
+.guide-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.guide-card { display: grid; gap: 6px; padding: 18px 20px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .15s, background .15s; }
+.guide-card:hover { background: var(--raise); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.guide-card-title { font-size: 16px; font-weight: 500; color: var(--fg); }
+.guide-card-summary { font-size: 14px; line-height: 1.5; color: var(--muted); }
+.guide-card-slug { font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--violet); }
+
+/* FAQ cards */
+.faq-list { display: grid; gap: 18px; margin-top: 18px; }
+.faq-item { padding: 20px 22px; border-radius: 18px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+.faq-item h3 { margin-top: 0; margin-bottom: 8px; font-size: 17px; }
+.faq-item p { font-size: 15.5px; }
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; padding: 28px 0 44px; border-top: 1px solid var(--line); font-size: 13px; color: var(--faint); }
+footer a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 880px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 28px; padding-top: 32px; }
+  .toc { position: static; max-height: none; padding: 16px 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+}
+@media (max-width: 760px) {
+  html { scroll-padding-top: 112px; }
+  .nav .wrap { flex-wrap: wrap; height: auto; column-gap: 12px; row-gap: 0; }
+  .nav .brand { height: 56px; }
+  .nav .links { order: 9; flex: 1 0 100%; gap: 4px; margin: 0 -4px; padding: 0 0 9px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .nav .links::-webkit-scrollbar { display: none; }
+  .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
+}
+</style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/welcome/img/mark.webp" width="26" height="26" alt="" />Threebot</a>
+    <div class="links">
+      <a href="/#how">How it works</a>
+      <a href="/catalog/">Catalog</a>
+      <a href="/stats/">Stats</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/vs/grok-bot/" class="opt">vs Grok Bot</a>
+      <a href="/vs/openclaw/" class="opt">vs OpenClaw</a>
+      <a href="/hermes/" class="opt">For Hermes</a>
+      <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
+    </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
+    <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
+  </div>
+</nav>
+
+<main class="wrap layout">
+  <aside class="toc" aria-label="On this page">
+    <div class="toc-title">On this page</div>
+    <a href="#short-answer">Short answer</a>
+    <a href="#the-three-connection-types">The three connection types</a>
+    <a class="sub" href="#1-remote-access">1. Remote access</a>
+    <a class="sub" href="#2-t3-machine-linking">2. T3 machine linking</a>
+    <a class="sub" href="#3-threebot-node-sync-and-failover">3. Threebot node sync and failover</a>
+    <a href="#which-one-do-i-need">Which one do I need?</a>
+    <a href="#glossary">Glossary</a>
+    <a href="#guided-setup-in-the-app">Guided setup in the app</a>
+    <a href="#walkthrough-your-phone-over-tailscale">Walkthrough: your phone over Tailscale</a>
+    <a class="sub" href="#fallback-a-cloudflare-link">Fallback: a Cloudflare link</a>
+    <a class="sub" href="#shared-failover-url">Shared failover URL</a>
+    <a href="#walkthrough-a-mac-and-a-windows-pc">Walkthrough: a Mac and a Windows PC</a>
+    <a class="sub" href="#direct-pairing-with-a-code">Direct pairing with a code</a>
+    <a href="#walkthrough-two-threebot-nodes">Walkthrough: two Threebot nodes</a>
+    <a href="#troubleshooting">Troubleshooting</a>
+    <a class="sub" href="#threebot-unreachable-http-502">Threebot unreachable (HTTP 502)</a>
+    <a class="sub" href="#tailscale-https-certificates">Tailscale HTTPS certificates</a>
+    <a class="sub" href="#firewall-and-port-checks">Firewall and port checks</a>
+    <a class="sub" href="#relay-vs-private-address">Relay vs. private address</a>
+    <a class="sub" href="#join-code-rejected-or-expired">Join code rejected or expired</a>
+    <a class="sub" href="#machine-stays-on-the-linked-route">Machine stays on the linked route</a>
+    <div class="toc-sep"></div>
+    <div class="toc-title">All guides</div>
+    <a href="/docs/">Documentation Hub</a>
+    <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
+    <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
+    <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
+    <a href="/docs/mobile-android/">Mobile Setup — Android</a>
+    <a href="/docs/remote-connections/" aria-current="page">Remote connections: phone access, linked machines and node sync</a>
+    <a href="/docs/routines/">Routines</a>
+    <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
+    <a href="/docs/themes/">Themes &amp; Customizability</a>
+    <a href="/docs/bot-avatars/">Bot avatars: shapes, colours and drawn avatars</a>
+    <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
+    <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
+    <a href="/docs/harnesses/">Harnesses</a>
+    <a href="/docs/connected-apps/">Connected apps: Executor and Google OAuth setup</a>
+    <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</a>
+    <a href="/docs/self-hosting/">Self-hosting</a>
+    <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>
+    <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing Guide</a>
+    <a href="/docs/vault/">Vault: how Bots sign in and use API tokens</a>
+    <a href="/docs/troubleshooting/">Troubleshooting</a>
+    <a href="/docs/architecture/">Architecture</a>
+    <a href="/docs/packaging-decision/">Packaging decision: standalone companion app</a>
+    <a href="/docs/external-memory/">External memory: opt-in retain</a>
+  </aside>
+
+  <article id="top">
+    <div class="eyebrow">Mobile · Threebot Docs</div>
+    <h1>Remote connections: phone access, linked machines and node sync</h1>
+    <p class="lede">Threebot connects to other devices in three different ways, and this guide explains which one you need, what each device does and how to set it up.</p>
+    <div class="meta-links">
+      <a class="btn" href="/#install">Install Threebot</a>
+      <a class="btn soft" href="/docs/">All docs</a>
+      <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/remote-connections.md" rel="noopener">View Markdown</a>
+      <a class="btn soft" href="/llms.txt">llms.txt</a>
+    </div>
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
+
+    <div class="guide-body">
+<p>Each connection type solves a different problem. You can use one, two or all three at the same time; none of them needs the others. <strong>Settings → Machines → Guided setup</strong> walks you through any of them in the app, with live checks at every step.</p>
+<h2 id="short-answer">Short answer</h2>
+<ol><li><strong>Want to use Threebot from your phone or another browser?</strong> Turn on <a href="#1-remote-access">Remote access</a>: Tailscale for a private link, or a Cloudflare link if you can&#39;t install Tailscale.</li><li><strong>Have a second computer with T3 Code, such as a Mac and a Windows PC, and want Bots to code there?</strong> Use <a href="#2-t3-machine-linking">T3 machine linking</a>.</li><li><strong>Run Threebot on two computers and want the same Bots, memory and Vault on both, so you can resume on the other when one is off?</strong> Use <a href="#3-threebot-node-sync-and-failover">Threebot node sync and failover</a>.</li></ol>
+<p>Not sure? Open <strong>Settings → Machines</strong>. The three cards at the top show a <strong>Recommended for you</strong> badge based on what is already set up.</p>
+<h2 id="the-three-connection-types">The three connection types</h2>
+<div class="table-wrap"><table><thead><tr><th></th><th>Remote access</th><th>T3 machine linking</th><th>Threebot node sync &amp; failover</th></tr></thead><tbody><tr><td>What it is</td><td>A web address for this Threebot that works away from this computer</td><td>A connection between two computers that both run T3 Code</td><td>A sync partnership between two computers that both run Threebot</td></tr><tr><td>Use it when</td><td>You want to chat with your Bots, approve requests and get push notifications from your phone or another browser</td><td>You want Bots to run coding work, read files and move threads on another computer</td><td>You want the same Bots, memory and Vault on two computers, so you can resume on the other when one is off</td></tr><tr><td>What it needs</td><td>Tailscale on this computer and your phone, or a Threebot password for a Cloudflare link</td><td>T3 Code on both computers, linked in T3 Code or paired directly</td><td>Threebot on both computers, each with a private HTTPS address (usually Tailscale)</td></tr><tr><td>What you can do</td><td>Use the full app from anywhere: chat, approvals, Work, push</td><td>Pick where coding work runs, hand threads off, see files and live threads</td><td>Keep Bot profiles, memory, context snapshots and the encrypted Vault in sync, and use <strong>Switch to</strong> when a Threebot gateway goes offline (<strong>Continue on</strong> is separate — see T3 machine linking)</td></tr><tr><td>Where to set it up</td><td>Settings → Remote access</td><td>Settings → Machines → Machines</td><td>Settings → Machines → Threebot node sync &amp; failover</td></tr></tbody></table></div>
+<h3 id="1-remote-access">1. Remote access</h3>
+<p>Remote access gives this Threebot an HTTPS address your phone or another computer can open. The agents still run on this computer; the other device is a remote control.</p>
+<ul><li><strong>Tailscale (private, recommended).</strong> Tailscale builds a private network between your own devices. Threebot gets an address like <code>https://my-mac.tail1234.ts.net</code> that only your Tailscale account can open. It doesn&#39;t change.</li><li><strong>Cloudflare link (public).</strong> A <code>https://&lt;random&gt;.trycloudflare.com</code> address that works from any network without an account. Anyone with the link sees your Threebot sign-in page, so it needs a password, and it changes every time Threebot restarts.</li><li><strong>Your own domain.</strong> A fixed public address on your own domain with Google sign-in, through Cloudflare Access. See <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>.</li></ul>
+<h3 id="2-t3-machine-linking">2. T3 machine linking</h3>
+<p>T3 machine linking connects this computer&#39;s T3 Code to T3 Code on another computer, for example your Mac and a Windows PC. Once linked, Bots can run repos, builds and tests on the other computer, and you can move threads between them.</p>
+<p>A linked machine reaches Threebot in one of two ways (the <strong>route</strong>):</p>
+<ul><li><strong>Linked route (&quot;Through T3&#39;s link&quot;).</strong> T3 Code relays messages between the two computers. Threebot can read and message the other computer&#39;s threads, but not open its files or live threads.</li><li><strong>Direct route (&quot;Direct&quot;).</strong> Threebot talks to the other computer&#39;s T3 Code itself, with its own session. Live threads, files, MCP servers and handoffs all work. Full-access T3 links upgrade to direct in one click (<strong>Connect</strong>); other links pair with a code from <code>t3 auth pairing create</code>.</li></ul>
+<p><strong>Settings → Machines → Where coding work runs</strong> picks which computer Bots use for coding work, and where the work goes while it&#39;s asleep.</p>
+<h3 id="3-threebot-node-sync-and-failover">3. Threebot node sync and failover</h3>
+<p>Node sync connects two <strong>Threebot</strong> installations (two nodes). Synced snapshots preserve Bot profiles, memory, context snapshots, shared skills and the encrypted Vault across both computers. Takeover is not automatic, and the two outage actions work in different situations:</p>
+<ul><li><strong>Switch to</strong> appears when the current Threebot gateway itself is offline. It opens the other online Threebot node so you can keep working with the synced state.</li><li><strong>Continue on</strong> appears when the current Threebot gateway is still reachable, the Bot&#39;s current host machine is asleep or offline, and another local or directly linked T3 machine is online. Node sync is not a prerequisite for <strong>Continue on</strong> — it relies on a reachable gateway and an online local or directly linked T3 machine.</li></ul>
+<p>Node sync is separate from machine linking: linking shares <strong>T3 Code</strong> work between computers; node sync shares <strong>Threebot&#39;s own data</strong> between two Threebots. Two nodes are often linked machines too, but don&#39;t have to be.</p>
+<h2 id="which-one-do-i-need">Which one do I need?</h2>
+<ul><li>&quot;I want to chat with my Bots on my iPhone.&quot; → Remote access.</li><li>&quot;My Bots run on my Mac, but my code lives on my Windows PC.&quot; → T3 machine linking.</li><li>&quot;I run Threebot on a NAS and on my laptop, and want the laptop to keep going when the NAS is down.&quot; → Node sync, plus the <a href="#shared-failover-url">shared failover URL</a> so your phone follows whichever is up.</li><li>&quot;I want all of that.&quot; → Set up Remote access first, then link the machines, then sync the nodes. Each step builds on the address the previous one set up.</li></ul>
+<h2 id="glossary">Glossary</h2>
+<ul><li><strong>Tailscale.</strong> A free (for personal use) app that puts your devices on a private network, called a <em>tailnet</em>. Only devices signed in to your account can reach each other. Each device gets a fixed name ending in <code>.ts.net</code>.</li><li><strong>HTTPS certificates (Tailscale).</strong> A tailnet setting that lets Tailscale give your devices real <code>https://</code> addresses. Phones need HTTPS to install Threebot as an app and get push notifications.</li><li><strong>Cloudflare tunnel.</strong> A program (<code>cloudflared</code>) that gives this computer a public HTTPS address without opening ports on your router. Threebot&#39;s <strong>Cloudflare link</strong> is a free &quot;quick tunnel&quot; that changes on every restart.</li><li><strong>Gateway.</strong> The Threebot server on a computer (the <code>threebot up</code> process, port <code>3780</code> by default). &quot;Threebot unreachable&quot; means another computer can see the machine but not its gateway.</li><li><strong>Node.</strong> One Threebot installation taking part in node sync. A <em>primary</em> node creates the join code; the other node joins it.</li><li><strong>Join code.</strong> A one-time code like <code>TB-ABC123-DEF456-789XYZ</code> that the primary node creates. The other node enters it, with the primary&#39;s address, within 10 minutes to join. It works once.</li><li><strong>Pairing code.</strong> A one-time code from T3 Code on the <em>other</em> computer (<code>t3 auth pairing create</code>) that gives Threebot a direct route to it. Different from a join code: pairing codes are for T3 machine linking, join codes for node sync.</li><li><strong>Direct vs. linked route.</strong> How Threebot reaches another T3 machine. <em>Linked</em> goes through T3 Code&#39;s own link (read and message threads). <em>Direct</em> is Threebot&#39;s own session there (live threads, files, MCP and handoffs).</li><li><strong>Private vs. relay address.</strong> A private address (<code>100.x.y.z</code> on Tailscale, <code>192.168.x.y</code> or <code>10.x.y.z</code> at home) only your devices can reach. A relay or public address goes through the internet. Node sync only joins private addresses unless you allow a public one explicitly.</li></ul>
+<h2 id="guided-setup-in-the-app">Guided setup in the app</h2>
+<p>Open <strong>Settings → Machines</strong> (or <strong>Settings → Remote access</strong>) and choose <strong>Guided setup</strong>. Pick your goal:</p>
+<ol><li><strong>Open Threebot on my phone or another browser</strong> (Remote access)</li><li><strong>Connect another computer for coding &amp; handoffs</strong> (T3 machine linking)</li><li><strong>Sync Bots &amp; failover across two Threebot computers</strong> (Threebot node sync)</li></ol>
+<p>Each step says which device it happens on (<strong>On this computer</strong>, <strong>On your other computer</strong>, <strong>On your phone</strong>), shows the exact address, code or command to copy, and runs live checks. When a check fails, it says what went wrong and what to try next, and links back to the matching section of this guide.</p>
+<p>The walkthroughs below are the same steps, written out.</p>
+<h2 id="walkthrough-your-phone-over-tailscale">Walkthrough: your phone over Tailscale</h2>
+<p><strong>On this computer</strong> (the one running Threebot):</p>
+<ol><li>Install <a href="https://tailscale.com/download" rel="noopener">Tailscale</a> and sign in.</li><li>In the <a href="https://login.tailscale.com/admin/dns" rel="noopener">Tailscale admin → DNS</a>, turn on <strong>MagicDNS</strong> and <strong>HTTPS Certificates</strong>.</li><li>In Threebot, open <strong>Settings → Remote access</strong> and turn on <strong>Tailscale</strong>. Threebot shows its address, such as <code>https://my-mac.tail1234.ts.net</code>, and a QR code.</li></ol>
+<p><strong>On your phone:</strong></p>
+<ol><li>Install Tailscale and sign in with the <strong>same account</strong>.</li><li>Scan the QR code (or open the address) in <strong>Safari</strong> on iPhone or <strong>Chrome</strong> on Android.</li><li>Add it to your Home Screen, open Threebot from the new icon, and turn on <strong>Settings → Notifications → Push notifications</strong>.</li></ol>
+<p>The phone install, push and what works from the phone are covered in <a href="/docs/phone-access/">Use T3 Code from your phone</a>.</p>
+<h3 id="fallback-a-cloudflare-link">Fallback: a Cloudflare link</h3>
+<p>Use this when you can&#39;t install Tailscale on the phone, for example on a work phone.</p>
+<p><strong>On this computer:</strong></p>
+<ol><li>Open <strong>Settings → Remote access</strong> and set a <strong>Password</strong> (at least 8 characters). Anyone with the link sees the sign-in page.</li><li>Turn on <strong>Cloudflare link</strong>. Threebot downloads <code>cloudflared</code> if needed and shows a <code>trycloudflare.com</code> address and QR code.</li></ol>
+<p><strong>On your phone:</strong> scan the QR code and sign in with the password. The address changes when Threebot restarts, so scan again after a restart.</p>
+<h3 id="shared-failover-url">Shared failover URL</h3>
+<p>With two Threebot computers on the same tailnet, <strong>Settings → Remote access → Shared failover URL (Tailscale Service)</strong> gives them one permanent address, <code>https://threebot.&lt;tailnet&gt;.ts.net</code>, that opens whichever is up. Turn it on on both. Tailscale only lets <em>tagged</em> machines host it, and an admin approves each host. Details: <a href="/docs/self-hosting/#reaching-it-from-your-phone">Self-hosting → Reaching it from your phone</a>.</p>
+<h2 id="walkthrough-a-mac-and-a-windows-pc">Walkthrough: a Mac and a Windows PC</h2>
+<p>Here the Mac runs Threebot and the Windows PC is the second computer. Swap them if yours is the other way round.</p>
+<p><strong>On your other computer</strong> (the Windows PC):</p>
+<ol><li>Install and open <a href="https://t3.codes" rel="noopener">T3 Code</a>, and sign in to a provider.</li><li>Install Tailscale with the same account as the Mac, so the two computers can reach each other privately. (Being on the same home network also works.)</li></ol>
+<p><strong>On this computer</strong> (the Mac):</p>
+<ol><li>In <strong>T3 Code</strong>, open <strong>Settings → Connections → Linked environments</strong> and link the Windows PC.</li><li>In Threebot, open <strong>Settings → Machines</strong>. The Windows PC appears in <strong>Machines</strong>, first as <strong>Through T3&#39;s link</strong>.</li><li>Choose <strong>Connect</strong> to upgrade to a direct route (full-access links), or <strong>Pair</strong> for a code (below).</li><li>Under <strong>Where coding work runs</strong>, set <strong>Preferred machine</strong> to the Windows PC. Bots now start coding work there, and fall back to the Mac while it&#39;s asleep.</li></ol>
+<h3 id="direct-pairing-with-a-code">Direct pairing with a code</h3>
+<p>When <strong>Connect</strong> isn&#39;t offered, or the link isn&#39;t full access:</p>
+<p><strong>On your other computer</strong>, open a terminal and run:</p>
+<pre><code class="language-sh">t3 auth pairing create</code></pre>
+<p>It prints a one-time pairing code.</p>
+<p><strong>On this computer</strong>, in <strong>Settings → Machines</strong>, choose <strong>Pair</strong> next to that machine, paste the code and choose <strong>Pair</strong>. The machine&#39;s row changes to <strong>Direct: live threads, files, MCP &amp; handoffs</strong>.</p>
+<h2 id="walkthrough-two-threebot-nodes">Walkthrough: two Threebot nodes</h2>
+<p>Here the NAS is the <strong>primary</strong> node (the one whose Bots and Vault you keep) and the laptop <strong>joins</strong> it.</p>
+<p><strong>On both computers:</strong></p>
+<ol><li>Install Threebot and run <code>threebot up</code>.</li><li>Turn on Tailscale in <strong>Settings → Remote access</strong>, so each node has a private HTTPS address. The joining node needs one too: the primary calls back to it during the join.</li></ol>
+<p><strong>On the primary</strong> (the NAS):</p>
+<ol><li>Open <strong>Settings → Machines → Threebot node sync &amp; failover</strong> and choose <strong>Generate join code</strong>.</li><li>Copy <strong>This node&#39;s private address</strong> and the code. The code works once, for 10 minutes.</li></ol>
+<p><strong>On the joining computer</strong> (the laptop):</p>
+<ol><li>Open <strong>Settings → Machines → Threebot node sync &amp; failover → Join another node</strong>. If the primary&#39;s address is detected, it shows as a button; otherwise paste it.</li><li>Paste the join code and choose <strong>Join</strong>. The laptop syncs right away and lists the NAS as a peer.</li></ol>
+<p>Join from the computer with the <strong>empty</strong> Vault. A node with no Vault yet adopts the primary&#39;s Vault key, so the synced Vault opens on both; a node that already has its own Vault keeps its own key and can&#39;t read the primary&#39;s.</p>
+<p>After joining, nodes sync on their own; <strong>Sync now</strong> syncs immediately. To make your phone follow whichever node is up, add the <a href="#shared-failover-url">shared failover URL</a>.</p>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<h3 id="threebot-unreachable-http-502">Threebot unreachable (HTTP 502)</h3>
+<p><strong>What it means:</strong> T3 Code sees the other computer, but its Threebot gateway didn&#39;t answer. HTTP 502 usually means Tailscale (or another proxy) is forwarding to a port where Threebot isn&#39;t running.</p>
+<p><strong>What to try:</strong></p>
+<ol><li>On that computer, run <code>threebot status</code>. If Threebot is stopped, start it with <code>threebot up</code>, or restart it with <code>threebot service restart</code>. <code>threebot doctor</code> prints a fix for anything else it finds.</li><li>On that computer, open <strong>Settings → Machines → Guided setup</strong> and choose <strong>Repair Tailscale link</strong> (or run <code>threebot tailscale on</code> / restart Tailscale). Avoid turning Tailscale off in <strong>Settings → Remote access</strong> if that computer hosts a shared failover URL (<code>svc:threebot</code>), because turning Tailscale off clears the saved Service.</li><li>Make sure only one Threebot runs there and that port <code>3780</code> isn&#39;t taken by something else (<a href="/docs/troubleshooting/#gateway-won-t-start-or-port-3780-is-already-in-use">Gateway won&#39;t start</a>).</li><li>Back on this computer, choose <strong>Check again</strong> in the guided setup, or reopen <strong>Settings → Machines</strong>.</li></ol>
+<h3 id="tailscale-https-certificates">Tailscale HTTPS certificates</h3>
+<p><strong>&quot;HTTPS certificates are off for your tailnet&quot;:</strong> open <a href="https://login.tailscale.com/admin/dns" rel="noopener">Tailscale admin → DNS</a>, turn on <strong>MagicDNS</strong> and <strong>HTTPS Certificates</strong>, then turn Tailscale on again in <strong>Settings → Remote access</strong>. The first certificate can take up to a minute. On NixOS, TrueNAS, Synology or userspace Tailscale, set <code>TAILSCALE_SOCKET</code> in <code>~/.threebot/.env</code> (see <a href="/docs/troubleshooting/#tailscale-serve-issues">Troubleshooting</a>).</p>
+<h3 id="firewall-and-port-checks">Firewall and port checks</h3>
+<ul><li>Threebot listens on <code>127.0.0.1:3780</code> by default; Tailscale Serve forwards to it on one of ports 443, 8443, 8444, 8445 or 9443. Nothing needs to be open on your router.</li><li>A local firewall (Windows Defender Firewall, macOS firewall, <code>ufw</code>) must allow Tailscale. On Windows, allow <strong>Tailscale</strong> on private networks when asked.</li><li>Cloudflare links need outbound TCP 7844 (HTTP/2) to Cloudflare.</li><li>To check from the other computer, open the node&#39;s address in a browser. You should see the Threebot app or its sign-in page. A browser error page means the address or Tailscale is the problem, not Threebot.</li></ul>
+<h3 id="relay-vs-private-address">Relay vs. private address</h3>
+<p>Node sync only joins addresses that resolve to private network addresses, such as Tailscale&#39;s <code>100.64.0.0/10</code> or a home <code>192.168.x.x</code>. If the join code panel says <strong>This node&#39;s public address</strong>, the other node would reach it over the internet. Either use the Tailscale address instead, or, on purpose, set <code>THREEBOT_CLUSTER_PEER_ORIGINS</code> on each node to the other node&#39;s exact HTTPS origin and restart. Tailscale traffic sent through a DERP relay still counts as private: it stays encrypted end to end, it&#39;s just slower.</p>
+<h3 id="join-code-rejected-or-expired">Join code rejected or expired</h3>
+<p>Join codes work once and expire after 10 minutes. Generate a new one on the primary and paste it straight away. Check you pasted the <strong>primary&#39;s</strong> address, not the joining computer&#39;s own, and that the joining computer has its own Tailscale address turned on.</p>
+<h3 id="machine-stays-on-the-linked-route">Machine stays on the linked route</h3>
+<p>If <strong>Connect</strong> isn&#39;t offered or fails, the T3 link isn&#39;t full access, or the other computer is asleep. Wake it, then pair with a code from <code>t3 auth pairing create</code> (<a href="#direct-pairing-with-a-code">Direct pairing with a code</a>). Machines need T3 Code 0.1.9 or later to appear in <strong>Settings → Machines</strong> through T3&#39;s link.</p>
+<p>More connection problems: <a href="/docs/troubleshooting/#6-tailscale-cloudflare-remote-access">Troubleshooting → Tailscale &amp; Cloudflare Remote Access</a>.</p>
+    </div>
+  </article>
+</main>
+
+<footer class="wrap">
+  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
+  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
+</footer>
+<script src="/welcome/img/install-box.js" defer></script>
+<script src="/welcome/img/count.js" defer></script>
+</body>
+</html>

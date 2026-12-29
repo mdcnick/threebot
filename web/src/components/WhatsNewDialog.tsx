@@ -1,6 +1,9 @@
+import { useEffect, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { ReleaseNotesView, type ReleaseSummary } from "./ReleaseNotes";
+import { ShippedReportsCallout } from "./ShippedReports";
 import { Modal, Pill } from "./ui";
+import { api, type ShippedSummary } from "../lib/api";
 import { normalizeVersion } from "../lib/whatsNew";
 
 export * from "../lib/whatsNew";
@@ -20,6 +23,15 @@ export type WhatsNewModalProps = {
 export function WhatsNewModal({ release, fallbackSummary, onClose }: WhatsNewModalProps) {
   const versionLabel = normalizeVersion(release.version) ?? release.version.replace(/^v/, "");
   const hasNotes = release.notes.trim().length > 0;
+  // "From your reports": issues the user filed through Threebot that this version fixes (offline match).
+  const [reports, setReports] = useState<ShippedSummary | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.feedbackShipped(undefined, controller.signal).then((data) => {
+      if (data && Array.isArray(data.shipped)) setReports(data);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   return (
     <Modal
@@ -33,6 +45,13 @@ export function WhatsNewModal({ release, fallbackSummary, onClose }: WhatsNewMod
       }
     >
       <div data-whats-new-modal="" className="dialog-body scroll-thin flex-auto px-5 py-4">
+        {reports && reports.shipped.length > 0 && (
+          <ShippedReportsCallout
+            reports={reports.shipped}
+            environment={reports.environment}
+            onResolved={(id) => setReports((prev) => prev && { ...prev, shipped: prev.shipped.filter((item) => item.id !== id) })}
+          />
+        )}
         {!hasNotes && fallbackSummary && (
           <p className="mb-3 text-[13.5px] leading-5 text-muted">{fallbackSummary}</p>
         )}

@@ -7,7 +7,7 @@ import es from '../../shared/i18n/locales/es.mts';
 const modules = ['botMessages','transcript','remarkBotLinks','navigation'].map(name=>fileURLToPath(new URL(`../src/lib/${name}.ts`,import.meta.url)));
 const bundle=await buildOnce({configFile:false,logLevel:'silent',plugins:[{name:'messages-test',resolveId:id=>id.endsWith('virtual:messages-test')?'\0messages-test':undefined,load:id=>id==='\0messages-test'?modules.map(path=>`export * from ${JSON.stringify(path)};`).join('\n'):undefined}],build:{ssr:'virtual:messages-test',write:false},ssr:{noExternal:true}});
 const entry=entryChunk(bundle);assert.ok(entry);
-const {shortToolName,botDelivery,botExchange,observedPeerStreak,parseThreadLink,buildEntries,describeActivity,withBackground,sameActivity,remarkBotLinks,navigationFor,navigationUrl,readNavigation,restoreNavigation}=await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
+const {shortToolName,botDelivery,botExchange,observedPeerStreak,isExchangePeer,parseThreadLink,buildEntries,describeActivity,withBackground,sameActivity,remarkBotLinks,navigationFor,navigationUrl,readNavigation,restoreNavigation}=await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
 const at='2026-10-30T01:00:00Z';
 const bot={slug:'alpha',name:'Alpha',mainThreadId:'a',color:'teal',shape:'blob',workspaceRoot:'/alpha'};
 const other={...bot,slug:'beta',name:'Beta',mainThreadId:'b'};
@@ -167,6 +167,97 @@ test('observed peer streak stops at human messages and deduplicates deliveries',
  const summarized=messages.flatMap((m,n)=>[m,item({id:`summary-${n}`,type:'assistant_message',ordinal:n,text:'Sent.',startedAt:at})]);
  assert.equal(observedPeerStreak(summarized,'a','b'),8);
 });
+test('#555: a send to its own chat is never a peer Bot delivery, exchange or streak',()=>{
+ const self=sent({input:{threadId:'a',message:'From Alpha: Start the search'},output:{threadId:'a',messageId:'self-1'}});
+ assert.equal(botDelivery(self),null);
+ assert.equal(botDelivery(sent({input:{threadId:'a',environmentId:'local',message:'x'},output:{threadId:'a'}})),null);
+ assert.equal(botDelivery(sent({input:{threadId:'a',environmentId:'env-mac',message:'x'},output:{threadId:'a'}}),'env-mac'),null,'its own machine named explicitly');
+ // A thread on another machine pairs with nothing here by its bare id, even a Bot's: no delivery between them.
+ assert.equal(botDelivery(sent({input:{threadId:'a',environmentId:'env-mac',message:'x'},output:{threadId:'a',messageId:'m'}})),null);
+ assert.equal(botDelivery(sent({input:{threadId:'b',environmentId:'env-mac',message:'x'},output:{threadId:'b',messageId:'m'}})),null);
+ assert.equal(botDelivery(sent({input:{threadId:'b',environmentId:'env-gw',message:'x'},output:{threadId:'b',messageId:'m'}}),'env-gw').recipientThreadId,'b','its own machine by id');
+ const echoed=item({id:'echo',type:'user_message',threadId:'a',senderThreadId:'a',messageId:'self-1',text:'From Alpha: Start the search',createdBy:'agent'});
+ assert.deepEqual(botExchange([self,echoed],'a','a'),[]);
+ assert.equal(observedPeerStreak([self,echoed],'a','a'),0);
+ // Self-messages are neither peer messages nor human ones: they leave a real exchange's streak as it is.
+ const messages=Array.from({length:3},(_,n)=>sent({id:`send-${n}`,ordinal:n,output:{threadId:'b',messageId:`m-${n}`}}));
+ assert.equal(observedPeerStreak([...messages,{...self,ordinal:5},{...echoed,ordinal:6}],'a','b'),3);
+ assert.deepEqual(botExchange([...messages,self,echoed],'a','b').map(e=>e.id),['m-0','m-1','m-2']);
+});
+test('#555: the chat shows a message it sent itself as this chat, never as another Bot or thread',()=>{
+ const self=sent({id:'self-send',input:{threadId:'a',message:'From Alpha: Start the search'},output:{threadId:'a',messageId:'self-1'}});
+ const echoed=item({id:'echo',type:'user_message',ordinal:2,threadId:'a',senderThreadId:'a',messageId:'self-1',text:'From Alpha: Start the search',createdBy:'agent'});
+ for(const context of [ctx,{...ctx,threadTitle:()=>'Alpha main'}]){
+  const entries=buildEntries([self,echoed],context);
+  assert.equal(entries.filter(e=>e.kind==='bot-event').length,0,'no "Sent to Alpha" or "from Alpha" peer row');
+  assert.deepEqual(entries.filter(e=>e.kind==='thread-report').map(e=>[e.title,e.self,e.sender,e.summary]),[['this chat',true,null,'Start the search']]);
+  assert.equal(entries.some(e=>e.kind==='thread-report'&&e.title==='Another thread'),false);
+ }
+ // With tool activity on, the send is an ordinary tool call.
+ const withTools=buildEntries([self,echoed],{...ctx,toolCallSummary:(i)=>({id:i.id,at:i.completedAt,name:'t3_thread_send'})});
+ assert.deepEqual(withTools.filter(e=>e.kind==='tool-group').flatMap(e=>e.calls.map(c=>c.id)),['self-send']);
+ // Its live step isn't "Checking with another Bot"; a send to another Bot still is.
+ assert.equal(describeActivity({items:[{...self,status:'running'}],run:run()}).key,'chat.activity.tool');
+ assert.equal(describeActivity({items:[sent({status:'running'})],run:run()}).key,'chat.activity.otherBot');
+ // Another Bot's messages keep their peer rows.
+ const peer=item({type:'user_message',id:'incoming',ordinal:3,threadId:'a',senderThreadId:'b',messageId:'peer-1',text:'From Beta: Ready',createdBy:'agent'});
+ assert.equal(buildEntries([self,echoed,peer],ctx).find(e=>e.kind==='bot-event').bots[0].slug,'beta');
+});
+test('#555: a send naming this machine by its id is still to itself, and another machine never names a Bot here',()=>{
+ const named=sent({id:'named',input:{threadId:'a',environmentId:'env-gw',message:'From Alpha: Again'},output:{threadId:'a',messageId:'self-2'}});
+ // A local thread: the gateway's own id comes from the machines list.
+ const local={...ctx,localEnvironmentId:'env-gw'};
+ assert.equal(buildEntries([named],local).filter(e=>e.kind==='bot-event').length,0);
+ assert.equal(describeActivity({items:[{...named,status:'running'}],run:run(),environmentId:'env-gw'}).key,'chat.activity.tool');
+ // A thread shown from another machine names that machine.
+ assert.equal(buildEntries([named],{...ctx,environmentId:'env-gw'}).filter(e=>e.kind==='bot-event').length,0);
+ // Another machine's thread with the same id as a Bot here is not that Bot, nor this chat.
+ const elsewhere=sent({id:'elsewhere',input:{threadId:'b',environmentId:'env-mac',message:'Hi'},output:{threadId:'b',messageId:'far'}});
+ const mirrored=sent({id:'mirrored',input:{threadId:'a',environmentId:'env-mac',message:'Hi'},output:{threadId:'a',messageId:'far-2'}});
+ assert.equal(buildEntries([elsewhere,mirrored],local).filter(e=>e.kind==='bot-event').length,0);
+ assert.equal(describeActivity({items:[{...mirrored,status:'running'}],run:run(),environmentId:'env-gw'}).key,'chat.activity.otherBot');
+ // A send to Beta that names their shared machine still counts in their exchange and streak.
+ const toBeta=sent({id:'to-beta',input:{threadId:'b',environmentId:'env-gw',message:'From Alpha: Hi Beta'},output:{threadId:'b',messageId:'gw-1'}});
+ assert.deepEqual(botExchange([toBeta],'a','b','env-gw').map(e=>e.text),['Hi Beta']);
+ assert.equal(observedPeerStreak([toBeta],'a','b','env-gw'),1);
+ assert.deepEqual(botExchange([toBeta],'a','b'),[],'without the machine id, an explicit id is another machine');
+ // A send to a third Bot on another machine ends the pair's run, as a send to any other thread does.
+ const pairRun=Array.from({length:7},(_,n)=>sent({id:`pair-${n}`,ordinal:n,startedAt:`2026-10-30T01:00:0${n}Z`,output:{threadId:'b',messageId:`p-${n}`}}));
+ const remote=sent({id:'to-gamma',ordinal:7,startedAt:'2026-10-30T01:00:07Z',input:{threadId:'g',environmentId:'env-mac',message:'Hi'},output:{threadId:'g',messageId:'far'}});
+ const next=sent({id:'pair-8',ordinal:8,startedAt:'2026-10-30T01:00:08Z',output:{threadId:'b',messageId:'p-8'}});
+ assert.equal(observedPeerStreak([...pairRun,remote,next],'a','b','env-gw'),1);
+ assert.equal(observedPeerStreak([...pairRun,next],'a','b','env-gw'),8);
+ // Only a proven remote send ends it: a result naming another thread proves nothing.
+ const unproven={...remote,id:'unproven',output:{threadId:'elsewhere',messageId:'x'}};
+ assert.equal(observedPeerStreak([...pairRun,unproven,next],'a','b','env-gw'),8);
+ assert.deepEqual(botExchange([...pairRun,remote,next],'a','b','env-gw').map(e=>e.id).includes('far'),false);
+ // T3 compacts a large input to a summary without its target: never "Checking with another Bot" then.
+ assert.equal(describeActivity({items:[item({toolName:'t3_thread_send',status:'running',input:'[input omitted: 20 KB]'})],run:run()}).key,'chat.activity.tool');
+ assert.equal(describeActivity({items:[item({toolName:'t3_thread_send',status:'running',input:{message:'x'}})],run:run()}).key,'chat.activity.tool');
+});
+test('#555: a fork names its parent chat for a message the parent sent itself',()=>{
+ const inherited=item({id:'echo',type:'user_message',threadId:'a',senderThreadId:'a',messageId:'self-1',text:'From Alpha: Start the search',createdBy:'agent'});
+ const fork=buildEntries([inherited],{...ctx,threadId:'fork'}).find(e=>e.kind==='thread-report');
+ assert.deepEqual([fork.title,fork.self],['the parent chat',true]);
+ assert.equal(buildEntries([inherited],{...ctx,threadId:'a'}).find(e=>e.kind==='thread-report').title,'this chat');
+});
+test('#555: no exchange pairs a Bot with itself or with a record holding its own chat',()=>{
+ assert.equal(isExchangePeer(bot,bot),false);
+ assert.equal(isExchangePeer(bot,{...bot,slug:'alpha-copy'}),false);
+ assert.equal(isExchangePeer(bot,{...bot,slug:'alpha-copy',environmentId:'local'}),false);
+ assert.equal(isExchangePeer(bot,{...bot,slug:'alpha-mac',activeEnvironmentId:'env-mac'}),true,'same id, another machine');
+ assert.equal(isExchangePeer(bot,other),true);
+ assert.equal(isExchangePeer(bot,undefined),false);
+ // This gateway named by its id on one record and "local" on the other is still one machine.
+ assert.equal(isExchangePeer(bot,{...bot,slug:'alpha-copy',environmentId:'env-gw'},'env-gw'),false);
+ assert.equal(isExchangePeer({...bot,activeEnvironmentId:'local'},{...bot,slug:'alpha-copy',activeEnvironmentId:'env-gw'},'env-gw'),false);
+ assert.equal(isExchangePeer(bot,{...bot,slug:'alpha-mac',environmentId:'env-mac'},'env-gw'),true);
+ const route=navigationFor({selected:'alpha',selectedThreadId:null,exchangeBotSlug:'alpha',detailsOpen:false,dialog:null},true);
+ assert.equal(restoreNavigation(readNavigation(route),bots).exchangeBotSlug,null);
+ assert.equal(restoreNavigation(readNavigation(route),{...bots,'alpha-copy':{...bot,slug:'alpha-copy'}}).exchangeBotSlug,null);
+ const copyRoute=navigationFor({selected:'alpha',selectedThreadId:null,exchangeBotSlug:'alpha-copy',detailsOpen:false,dialog:null},true);
+ assert.equal(restoreNavigation(readNavigation(copyRoute),{...bots,'alpha-copy':{...bot,slug:'alpha-copy'}}).exchangeBotSlug,null);
+});
 test('peer rows merge across hidden tool calls between them',()=>{
  const items=[sent(),item({id:'tool',ordinal:2,toolName:'search',input:{},output:'x'}),sent({id:'two',ordinal:3,output:{threadId:'b',messageId:'two'}})];
  assert.deepEqual(buildEntries(items,ctx).filter(e=>e.kind==='bot-event').map(e=>e.count),[2]);
@@ -238,9 +329,25 @@ test('file-backed page revisions share the first card identity, while inline pag
  assert.deepEqual(entries.map(e => [e.id, e.attachmentId]), [['first', 'v2'], ['inline', 'i1'], ['other', 'o1']]);
 });
 
+test('a Windows page file re-rendered with other slashes or drive case replaces its card in place', () => {
+ const page = (id, ordinal, path, attachmentId) => item({ id, ordinal, toolName: 'html_render', input: { path }, output: { htmlRender: { attachmentId, title: 'Report', height: 480 } } });
+ const entries = buildEntries([page('first', 1, 'C:\\Users\\me\\bot\\report.html', 'v1'), page('other', 2, 'C:\\Users\\me\\bot\\other.html', 'o1'), page('second', 3, 'c:/users/me/bot/Report.html', 'v2'), page('third', 4, 'C:/Users/me/bot/./report.html', 'v3'), page('drive', 5, 'D:\\Users\\me\\bot\\report.html', 'd1')], ctx).filter(e => e.kind === 'page');
+ assert.deepEqual(entries.map(e => [e.id, e.attachmentId, e.artifactPath]), [['first', 'v3', 'C:\\Users\\me\\bot\\report.html'], ['other', 'o1', 'C:\\Users\\me\\bot\\other.html'], ['drive', 'd1', 'D:\\Users\\me\\bot\\report.html']]);
+});
+
 test('a later render of the same page file still hides that run\'s Library copy', () => {
  const page = (id, ordinal, runId, attachmentId) => item({ id, ordinal, runId, toolName: 'html_render', input: { path: '/report.html' }, output: { htmlRender: { attachmentId, title: 'Report', height: 480 } } });
  const saved = (id, ordinal, runId) => item({ id, ordinal, runId, type: 'file_change', fileName: `${bot.workspaceRoot}/library/report.html` });
  const entries = buildEntries([page('first', 1, 'run-1', 'v1'), saved('copy-1', 2, 'run-1'), page('second', 3, 'run-2', 'v2'), saved('copy-2', 4, 'run-2')], ctx);
  assert.deepEqual(entries.filter(e => e.kind === 'page' || e.kind === 'file').map(e => e.id), ['first']);
+});
+test('a side chat shows a message from its own main chat as a thread report',()=>{
+ const incoming=item({type:'user_message',threadId:'side',senderThreadId:'a',createdBy:'agent',text:'From Alpha: Check this'});
+ const outgoing=sent({id:'send',threadId:'side',ordinal:2,input:{threadId:'a',message:'Done'},output:{threadId:'a',messageId:'reply'}});
+ const entries=buildEntries([incoming,outgoing],{...ctx,threadId:'side',threadTitle:()=> 'Alpha',toolCallSummary:i=>({id:i.id,at:i.completedAt,name:'t3_thread_send'})});
+ assert.equal(entries.some(e=>e.kind==='bot-event'),false);
+ const report=entries.find(e=>e.kind==='thread-report');
+ assert.equal(report.sender.threadId,'a');
+ assert.equal(report.summary,'Check this');
+ assert.equal(entries.find(e=>e.kind==='tool-group').calls[0].id,outgoing.id);
 });

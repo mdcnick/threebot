@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { ArrowLeft, Check, Hand, Monitor, Pin, PinOff, Plus, Scan, X, ZoomIn } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, Eye, Hand, Monitor, MonitorOff, MousePointer2, Pin, PinOff, Plus, Scan, X, ZoomIn } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { IconButton, Spinner } from "./ui";
@@ -8,10 +8,11 @@ import { useT } from "../i18n";
 import { botMainThreadKey, botStatus, openDialog, useApp } from "../store";
 import { closeBrowser, openBrowser } from "../lib/previewApi";
 import { dockComputer, followTab, markComputerOpened, rememberComputerTab, setComputerZoom, useComputerDock } from "../lib/computerDock";
+import { asksForTakeover, requestQuestions } from "../lib/runtimeRequests";
 import { threadTarget } from "../lib/t3";
 import type { Bot } from "../lib/types";
 
-import { ComputerScreen, useBrowser, useDesktop, type ComputerControl } from "./Computer";
+import { ComputerNotice, ComputerScreen, useBrowser, useDesktop, type ComputerControl, type ComputerFeed } from "./Computer";
 import { computerFitsBesideChat } from "./ComputerDock";
 import "./Computer.css";
 
@@ -56,6 +57,15 @@ export function ComputerView({ bot, threadId, variant, actions }: { bot: Bot; th
   const followed = useRef<{ tabId: string | null; signatures: ReadonlyMap<string, string> | null }>({ tabId: memory?.tabId ?? null, signatures: null });
   const [controlTarget, setControlTarget] = useState<string | null>(null);
   const [ownership, setOwnership] = useState<ComputerControl | null>(null);
+  const [feed, setFeed] = useState<ComputerFeed>("connecting");
+  // Only a pending takeover question in this conversation warrants prompting for control.
+  const takeover = useApp(s => {
+    const request = s.threads[threadId]?.pendingRuntimeRequest;
+    if (request?.kind !== "user_input" || !request.blocking) return false;
+    const data = s.threadData[threadId];
+    const item = Object.values(data?.items ?? {}).find(item => item.type === "user_input_request" && item.requestId === request.id);
+    return requestQuestions(item?.questions).some(asksForTakeover);
+  });
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const status = useApp(s => botStatus(bot, s));
@@ -121,62 +131,90 @@ export function ComputerView({ bot, threadId, variant, actions }: { bot: Bot; th
       const opened = await openBrowser(threadId, tab?.profileId ?? undefined);
       setPinnedId(opened.tabId);
       await refresh();
-    } catch (error) { setError(error instanceof Error ? error.message : t("computer.openFailed")); }
+    } catch (err) { setError(err instanceof Error && err.message ? err.message : t("computer.openFailed")); }
     finally { setPending(false); }
   };
   const closeTab = async () => {
     if (!tab || pending) return;
     setPending(true); setError(null); returnControl();
     try { await closeBrowser(threadId, tab.tabId); await refresh(); }
-    catch (error) { setError(error instanceof Error ? error.message : t("computer.closeTabFailed")); }
+    catch (err) { setError(err instanceof Error && err.message ? err.message : t("computer.closeTabFailed")); }
     finally { setPending(false); }
   };
-  const statusText = controlling ? t("computer.youControl") : control ? ownership?.canOperate === false ? t("computer.readOnly") : ownership?.controller === "another-viewer" ? t("computer.anotherViewer") : t("computer.requesting") : ownership?.controller === "another-viewer" ? t("computer.anotherViewer") : t("computer.watching");
-  const detail = tab ? pinned ? t("computer.pinned") : t("computer.following", { name: bot.name }) : null;
+  const disconnected = state.kind === "error" || feed === "error" || feed === "gone";
+  const needsYou = !control && !disconnected && takeover && ownership?.controller !== "another-viewer";
+  const statusText = controlling ? t("computer.youControl")
+    : disconnected ? t("common.disconnected")
+    : control && ownership?.canOperate === false ? t("computer.readOnly")
+    : ownership?.controller === "another-viewer" ? t("computer.anotherViewer")
+    : control ? t("computer.requesting")
+    : needsYou ? t("nav.needsYou")
+    : feed === "live" ? `${t("computer.watching")} · ${t("common.live")}`
+    : feed === "paused" ? t("common.paused")
+    : feed === "reconnecting" ? t("computer.reconnecting") : t("common.connecting");
+  const StatusIcon = controlling ? MousePointer2 : needsYou || disconnected ? CircleAlert : Eye;
+  const detail = pinned ? t("computer.pinned") : control ? null : t("computer.following", { name: bot.name });
   const linked = !!threadTarget(threadId).environmentId;
   const avatar = controlling
-    ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={full ? 28 : 22} state="waiting" />
-    : <ActivityAvatar threadId={threadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={full ? 28 : 22} />;
-  const button = clsx("inline-flex shrink-0 items-center gap-2 rounded-full border border-white/15 bg-white/10 text-white disabled:opacity-40", full ? "min-h-11 px-4 text-[15px]" : "min-h-9 px-3 text-[13px]");
+    ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={full ? 28 : 22} state="waiting" />
+    : <ActivityAvatar threadId={threadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={full ? 28 : 22} />;
+  const openButton = <button type="button" className="computer-primary" onClick={() => void open()} disabled={pending || state.kind !== "ready"}>
+    {pending ? <Spinner size={14} /> : <Plus size={16} aria-hidden="true" />}
+    {pending ? t("computer.opening") : tab ? t("computer.openTab") : t("computer.openBrowser")}
+  </button>;
+  const retry = <button type="button" className="computer-primary" onClick={() => void refresh()}>{t("computer.retry")}</button>;
   const label = full ? t("computer.dialogLabel", { name: bot.name }) : t("computer.panelLabel", { name: bot.name });
   return <div ref={root} role={full ? "dialog" : "region"} aria-modal={full || undefined} aria-label={label}
-    data-controlling={controlling || undefined}
+    data-controlling={controlling || undefined} data-needs-you={needsYou || undefined}
     onFocusCapture={() => { focusInside.current = true; }}
     onBlurCapture={event => { if (event.relatedTarget instanceof Node && !root.current?.contains(event.relatedTarget)) focusInside.current = false; }}
-    className={clsx("computer-view flex flex-col bg-black text-white", full ? "fixed inset-0 z-50" : "min-h-0 flex-1")}
-    style={full ? { paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" } : undefined}>
-    <header className={clsx("flex shrink-0 items-center", full ? "min-h-20 gap-3 px-4 py-4" : "h-12 gap-2 pr-1.5 pl-3")}>
-      {full && <button type="button" aria-label={t("computer.backToChat")} onClick={close} className="grid size-11 shrink-0 place-items-center rounded-full border border-white/15 bg-white/10"><ArrowLeft size={23} /></button>}
+    className={clsx("computer-view flex flex-col", full ? "computer-fullscreen fixed inset-0 z-50" : "min-h-0 flex-1")}
+    style={full ? { paddingTop: "env(safe-area-inset-top)", paddingRight: "env(safe-area-inset-right)", paddingBottom: "env(safe-area-inset-bottom)", paddingLeft: "env(safe-area-inset-left)" } : undefined}>
+    <header className="computer-toolbar flex shrink-0 items-center gap-1 px-2 py-1.5">
+      {full && <button type="button" aria-label={t("computer.backToChat")} onClick={close} className="computer-nav-button"><ArrowLeft size={23} /></button>}
       {avatar}
-      <span className={clsx("min-w-0 flex-1 truncate", full ? "text-[18px]" : "text-[13.5px]")}>{bot.name}</span>
-      {tab && <IconButton aria-label={t("computer.actualSize")} aria-pressed={zoom === "actual"} title={zoom === "actual" ? t("computer.fit") : t("computer.actualSize")} onClick={() => setComputerZoom(zoom === "actual" ? "fit" : "actual")} className="text-white/70">{zoom === "actual" ? <Scan size={16} /> : <ZoomIn size={16} />}</IconButton>}
+      <span className="mx-1 min-w-0 flex-1 truncate text-[15px] font-medium">{bot.name}</span>
+      {tab && <IconButton aria-label={t("computer.actualSize")} aria-pressed={zoom === "actual"} title={zoom === "actual" ? t("computer.fit") : t("computer.actualSize")} onClick={() => setComputerZoom(zoom === "actual" ? "fit" : "actual")}>{zoom === "actual" ? <Scan size={16} /> : <ZoomIn size={16} />}</IconButton>}
       {actions}
     </header>
-    {tab && <div className={clsx("flex shrink-0 items-center gap-1.5 pb-2 text-[12px] text-white/55", full ? "px-4" : "px-2")}>
-      <IconButton aria-label={t("computer.pinTab")} aria-pressed={pinned} title={pinned ? t("computer.followBot", { name: bot.name }) : t("computer.pinTab")} onClick={() => setPinnedId(pinned ? null : tab.tabId)} className={pinned ? "text-white" : "text-white/70"}>{pinned ? <PinOff size={16} /> : <Pin size={16} />}</IconButton>
-      <select aria-label={t("computer.tabs")} value={tab.tabId} onChange={event => { returnControl(); setPinnedId(event.target.value); }} className="h-9 min-w-0 flex-1 truncate rounded-full bg-white/10 px-3 text-white outline-none">
-        {tabs.map(tab => <option key={tab.tabId} value={tab.tabId}>{tab.title || tab.url || t("computer.newTab")} · {profileName(t, tab.profileId)}</option>)}
+    {tab && <div className="flex shrink-0 items-center gap-1 px-2 pb-2">
+      <IconButton aria-label={t("computer.pinTab")} aria-pressed={pinned} title={pinned ? t("computer.followBot", { name: bot.name }) : t("computer.pinTab")} onClick={() => setPinnedId(pinned ? null : tab.tabId)}>{pinned ? <PinOff size={16} /> : <Pin size={16} />}</IconButton>
+      <select title={tab.url || tab.title} aria-label={t("computer.tabs")} value={tab.tabId} onChange={event => { returnControl(); setPinnedId(event.target.value); }} className="computer-field min-w-0 flex-1 truncate px-2 text-[13px]">
+        {tabs.map(tab => <option key={tab.tabId} value={tab.tabId}>{tab.title || tab.url || t("computer.newTab")}{tab.title && tab.url && tab.title !== tab.url ? ` · ${tab.url}` : ""} · {profileName(t, tab.profileId)}</option>)}
       </select>
-      <IconButton aria-label={t("computer.openTab")} disabled={pending || state.kind !== "ready"} onClick={() => void open()} className="text-white/70"><Plus size={18} /></IconButton>
-      <IconButton aria-label={t("computer.closeTab")} disabled={pending || state.kind !== "ready"} onClick={() => void closeTab()} className="text-white/70"><X size={18} /></IconButton>
+      <IconButton aria-label={t("computer.openTab")} disabled={pending || state.kind !== "ready"} onClick={() => void open()}><Plus size={18} /></IconButton>
+      <IconButton aria-label={t("computer.closeTab")} disabled={pending || state.kind !== "ready"} onClick={() => void closeTab()}><X size={18} /></IconButton>
     </div>}
-    <main className="relative flex min-h-0 flex-1 flex-col">
-      {state.kind === "error" && <div role="alert" className="shrink-0 bg-white/10 p-3 text-[13px] text-white/75">{state.message}<button type="button" onClick={() => void refresh()} className="ml-3 underline">{t("computer.retry")}</button></div>}
-      {error && <p role="alert" className="shrink-0 p-3 text-[13px] text-white/75">{error}</p>}
-      {tab?.status === "Loading" && <div className="computer-loading-bar"><span className="sr-only" role="status">{t("computer.loadingPage")}</span></div>}
-      {tab?.error && <p role="status" className="shrink-0 break-words px-4 py-2 text-[13px] text-white/65">{tab.download ? t("computer.downloadStarted", { file: tab.download.fileName }) : t("computer.pageFailed", { error: tab.error })}</p>}
-      {state.kind === "loading" ? <div className="grid flex-1 place-items-center"><Spinner size={20} /></div> : tab ? <ComputerScreen key={`${streamKey}:${control}`} threadId={threadId} tabId={tab.tabId} url={tab.url} interactive={control} zoom={zoom} keyboardPanel={full || coarsePointer()} onControl={setOwnership} className="min-h-0 flex-1" /> : <div className="grid flex-1 place-items-center px-6 text-center text-[15px] text-white/60"><div><Monitor size={30} className="mx-auto mb-4 opacity-60" /><p>{state.kind === "error" ? t("computer.unavailable") : t("computer.noTabs")}</p><p className="mx-auto mt-2 max-w-72 text-[13px] leading-5">{index?.tabs.some(tab => tab.runtime !== "server") ? t("computer.desktopBrowserHint") : t("computer.openHint")}</p>{state.kind === "ready" && <button type="button" onClick={() => void open()} disabled={pending} className="mx-auto mt-5 inline-flex min-h-11 items-center gap-2 rounded-full border border-white/15 bg-white/10 px-4 text-white disabled:opacity-40">{pending ? <Spinner size={14} /> : <Plus size={16} />} {pending ? t("computer.opening") : t("computer.openBrowser")}</button>}</div></div>}
-    </main>
-    <footer className={clsx("flex shrink-0 items-center justify-between gap-3", full ? "min-h-20 px-4 py-4" : "min-h-14 px-3 py-2")}>
-      <div className="min-w-0 text-[12px] text-white/50">
-        <span role="status" className={clsx("block truncate", controlling && "font-medium text-white")}>{tab ? statusText : t("computer.browser")}</span>
-        {tab && <span className="block truncate">{[detail, profileName(t, tab.profileId), linked ? t("computer.linkedEnvironment") : null].filter(Boolean).join(" · ")}</span>}
+    <div className="computer-content relative flex flex-1 flex-col">
+      {state.kind === "loading" ? <ComputerNotice icon={<Spinner size={22} />} title={t("computer.checking")} /> : tab ? <>
+        {state.kind === "error" && <div role="alert" className="computer-message">{state.message || t("computer.unavailable")}{retry}</div>}
+        {error && <p role="alert" className="computer-message">{error}</p>}
+        {tab.status === "Loading" && <div className="computer-loading-bar"><span className="sr-only" role="status">{t("computer.loadingPage")}</span></div>}
+        {tab.error && <p role="status" className="computer-message">{tab.download ? t("computer.downloadStarted", { file: tab.download.fileName }) : t("computer.pageFailed", { error: tab.error })}</p>}
+        <ComputerScreen key={streamKey} threadId={threadId} tabId={tab.tabId} url={tab.url}
+          interactive={control} zoom={zoom} zoomFactor={tab.zoomFactor} keyboardPanel={full || coarsePointer()}
+          onControl={setOwnership} onFeed={setFeed} closedAction={openButton} className="min-h-0 flex-1" />
+      </> : state.kind === "error" ? (
+        <ComputerNotice error icon={<MonitorOff size={28} />} title={t("computer.unavailable")} detail={state.message}>{retry}</ComputerNotice>
+      ) : (
+        <ComputerNotice icon={<Monitor size={28} />} error={!!error} title={error ?? t("computer.noTabs")}
+          detail={index?.tabs.some(tab => tab.runtime !== "server") ? t("computer.desktopBrowserHint") : t("computer.openHint")}>
+          {openButton}
+        </ComputerNotice>
+      )}
+    </div>
+    {tab && <footer className="computer-footer flex shrink-0 items-center justify-between gap-2 px-3 py-2.5">
+      <div className="min-w-0 text-[12px]">
+        <span role="status" className="computer-status">
+          <StatusIcon size={14} aria-hidden="true" />{statusText}
+        </span>
+        <span className="computer-secondary mt-1 block truncate">{[detail, profileName(t, tab.profileId), linked ? t("computer.linkedEnvironment") : null].filter(Boolean).join(" · ")}</span>
       </div>
       {/* One button that changes meaning keeps focus where it was across take and hand back. */}
-      {tab && <button ref={controlButton} type="button" onClick={() => { if (control) returnControl(); else { setOwnership(null); setHeldId(tab.tabId); setControlTarget(streamKey); } }} disabled={!control && (state.kind !== "ready" || pending)} className={button}>
+      <button ref={controlButton} type="button" onClick={() => { if (control) returnControl(); else { setOwnership(null); setHeldId(tab.tabId); setControlTarget(streamKey); } }} disabled={!control && (disconnected || pending)} className="computer-primary">
         {control ? <Check size={16} /> : <Hand size={16} />}{control ? controlling ? t("computer.handBack") : t("computer.cancel") : t("computer.takeControl")}
-      </button>}
-    </footer>
+      </button>
+    </footer>}
   </div>;
 }
 
@@ -196,13 +234,13 @@ function DesktopView({ bot, url }: { bot: Bot; url: string }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  return <div role="dialog" aria-modal="true" aria-label={t("computer.desktopLabel", { name: bot.name })} className="fixed inset-0 z-50 flex flex-col bg-black text-white" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+  return <div role="dialog" aria-modal="true" aria-label={t("computer.desktopLabel", { name: bot.name })} className="computer-view computer-fullscreen fixed inset-0 z-50 flex flex-col" style={{ paddingTop: "env(safe-area-inset-top)", paddingRight: "env(safe-area-inset-right)", paddingBottom: "env(safe-area-inset-bottom)", paddingLeft: "env(safe-area-inset-left)" }}>
     <header className="flex min-h-16 shrink-0 items-center gap-3 px-4 py-3">
-      <button type="button" aria-label={t("computer.backToChat")} onClick={close} className="grid size-11 shrink-0 place-items-center rounded-full border border-white/15 bg-white/10"><ArrowLeft size={23} /></button>
-      <ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={28} />
+      <button type="button" aria-label={t("computer.backToChat")} onClick={close} className="computer-nav-button"><ArrowLeft size={23} /></button>
+      <ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={28} />
       <span className="min-w-0 flex-1 truncate text-[18px]">{bot.name}</span>
-      <a href={url} target="_blank" rel="noreferrer" className="shrink-0 rounded-full border border-white/15 bg-white/10 px-4 py-2 text-[13px]">{t("computer.openInNewTab")}</a>
+      <a href={url} target="_blank" rel="noreferrer" className="computer-primary">{t("computer.openInNewTab")}</a>
     </header>
-    <iframe title={t("computer.desktopLabel", { name: bot.name })} src={url} allow="clipboard-read; clipboard-write; fullscreen" className="min-h-0 w-full flex-1 border-0 bg-black" />
+    <iframe title={t("computer.desktopLabel", { name: bot.name })} src={url} allow="clipboard-read; clipboard-write; fullscreen" className="min-h-0 w-full flex-1 border-0 bg-chat" />
   </div>;
 }

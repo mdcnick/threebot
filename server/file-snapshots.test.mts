@@ -232,6 +232,8 @@ test("rejects paths outside the workspace, symlinks out of bounds, missing scope
     await symlink(secret, path.join(workspace, "library", "escape.txt"));
     await assert.rejects(snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "m1", path: "library/escape.txt" }), /outside/);
   }
+  await symlink(outside, path.join(workspace, "library", "escape"), process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "m1", path: "library/escape/secret.txt" }), /outside/);
   await assert.rejects(snapshots.snapshot({ workspaceRoot: outside, threadId: "t1", itemId: "m1", path: "secret.txt" }), /not one of this machine/);
   await assert.rejects(snapshots.snapshot({ workspaceRoot: workspace, threadId: "", itemId: "m1", path: "library/x.txt" }), /conversation id/);
   await assert.rejects(snapshots.snapshot({ workspaceRoot: workspace, threadId: "t1", itemId: "", path: "library/x.txt" }), /message id/);

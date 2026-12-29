@@ -6,12 +6,15 @@ import { selectThread, setDetailsOpen, toast, useApp } from "../store";
 import { appendPrompt } from "../lib/chatDrafts";
 import { memoryApi, type MemoryFile, type MemoryFiles, type TidyFrequency } from "../lib/memory";
 import { measureMemorySnapshot, type MemoryProximity, type MemoryScope, type MemorySnapshotStats, type MemoryTruncation } from "../../../shared/memory-snapshot.mts";
-import { findTidyTask, tidyScheduleText, tidyState } from "../lib/memoryTidy";
-import { setRoutineModel } from "../lib/routines";
+import { findTidyTask, tidyScheduleText, tidyScheduleTime, tidyState } from "../lib/memoryTidy";
+import { saveRoutineModel, setRoutineModel } from "../lib/routines";
+import { modelSelectionsEqual } from "../lib/botModel";
 import { threadKey } from "../lib/t3";
 import { useScopedModelLabelData } from "../lib/useModelPickerData";
-import { ModelPicker, modelDisplayName } from "./ModelPicker";
+import { ModelPicker, modelDisplayName, savedModelNote } from "./ModelPicker";
+import { useT } from "../i18n";
 import { ExternalMemoryCard } from "./MemoryExternal";
+import { InstructionsSizeWarning } from "./InstructionsSizeWarning";
 import type { Bot, ModelSelection } from "../lib/types";
 
 // While no one is editing, the tab picks up the Bot's own edits on this beat.
@@ -19,6 +22,7 @@ const REFRESH_MS = 5_000;
 
 /** Details › Memory: the Bot's memory file and the shared one, as Markdown that both of you edit. */
 export function MemoryTab({ bot }: { bot: Bot }) {
+  const t = useT();
   const [files, setFiles] = useState<MemoryFiles | null>(null);
   const [error, setError] = useState("");
   const [notes, setNotes] = useState<string[]>([]);
@@ -74,15 +78,19 @@ export function MemoryTab({ bot }: { bot: Bot }) {
   const [modelBusy, setModelBusy] = useState(false);
   const owner = routine?.environmentId === "local" ? undefined : routine?.environmentId;
   const tidyThread = routine?.threadId ? threadKey({ threadId: routine.threadId, environmentId: owner }) : null;
-  const tidyModel = (tidyThread && threads[tidyThread]?.modelSelection) || routine?.modelSelection || null;
+  // What the loaded conversation runs on; until then the row falls back to the stored model.
+  const tidyRunning = tidyThread ? threads[tidyThread]?.modelSelection : undefined;
+  const tidyModel = tidyRunning ?? routine?.modelSelection ?? null;
   // The routine's machine names its models: a linked machine's accounts aren't this one's.
-  const { providers: tidyProviders } = useScopedModelLabelData({ environmentId: owner, watch: true });
+  const tidyModelData = useScopedModelLabelData({ environmentId: owner, watch: true });
+  const { providers: tidyProviders } = tidyModelData;
+  const tidySavedNote = savedModelNote(routine?.modelSelection, tidyRunning, tidyModelData, t);
   const changeTidyModel = async (selection: ModelSelection) => {
     // Both save the whole task; one at a time, so neither restores what the other just changed.
     if (!routine || modelBusy || tidyBusy) return;
     setModelBusy(true);
     try {
-      await setRoutineModel(routine, bot, selection);
+      await (modelSelectionsEqual(selection, tidyRunning) ? saveRoutineModel(routine, selection) : setRoutineModel(routine, bot, selection));
       toast(`Tidy runs on ${modelDisplayName(selection, tidyProviders)}.`);
     } catch (cause) {
       toast(cause instanceof Error ? cause.message : "Couldn't change the tidy model");
@@ -92,8 +100,15 @@ export function MemoryTab({ bot }: { bot: Bot }) {
     if (tidyBusy || modelBusy) return;
     setTidyBusy(next);
     try {
-      await memoryApi.tidy(bot.slug, next);
-      toast(next === "off" ? "Automatic tidy off" : next === "weekly" ? "Tidying every Monday at 03:30" : "Tidying every night at 03:30");
+      const result = await memoryApi.tidy(bot.slug, next);
+      const time = tidyScheduleTime(result.task?.schedule);
+      toast(
+        next === "off"
+          ? "Automatic tidy off"
+          : next === "weekly"
+            ? (time ? `Tidying every Monday at ${time}` : "Tidying every Monday")
+            : (time ? `Tidying every night at ${time}` : "Tidying every night"),
+      );
     } catch (cause) {
       toast(cause instanceof Error ? cause.message : "Couldn't change the tidy schedule");
     } finally { setTidyBusy(null); }
@@ -110,6 +125,7 @@ export function MemoryTab({ bot }: { bot: Bot }) {
       </div>
       <p className="mb-4 text-[12.5px] leading-relaxed text-muted">What {bot.name} remembers between sessions. It edits these files as it learns, and so can you. New sessions automatically load the beginning of these files, up to a limit.</p>
       {error && <div role="alert" className="mb-3 rounded-xl border border-line p-3 text-[13px] text-danger">Couldn't refresh memory: {error}</div>}
+      {files.instructionsSize && <InstructionsSizeWarning botName={bot.name} {...files.instructionsSize} fix={`Tidy ${bot.name}’s memory below, or shorten its instructions in the Instructions tab.`} />}
 
       <MemoryFileCard
         key={`${bot.slug}:bot`}
@@ -159,7 +175,7 @@ export function MemoryTab({ bot }: { bot: Bot }) {
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
           <div className="min-w-0 flex-1">
             <div className="text-[13px]">Tidy automatically</div>
-            <div className="text-[12px] text-muted">{tidyScheduleText(frequency)}{frequency !== "off" && frequency !== "custom" && " · in its own conversation"}</div>
+            <div className="text-[12px] text-muted">{tidyScheduleText(frequency, routine)}{frequency !== "off" && frequency !== "custom" && " · in its own conversation"}</div>
           </div>
           <div role="radiogroup" aria-label="Tidy frequency" className="flex items-center gap-1.5">
             {(["off", "weekly", "nightly"] as const).map((value) => (
@@ -174,7 +190,8 @@ export function MemoryTab({ bot }: { bot: Bot }) {
             <div className="text-[13px]">Tidy model</div>
             <p id="tidy-model-note" className="text-[12px] text-muted">Runs in its own conversation on this model.</p>
           </div>
-          <ModelPicker environmentId={owner} value={tidyModel} onChange={(selection) => void changeTidyModel(selection)} triggerClassName="min-h-11" describedBy="tidy-model-note" title="Tidy model" />
+          <ModelPicker environmentId={owner} value={tidyModel} onChange={(selection) => void changeTidyModel(selection)} onRepick={tidyRunning && tidySavedNote ? () => void changeTidyModel(tidyRunning) : undefined} triggerClassName="min-h-11" describedBy={`tidy-model-note${tidySavedNote && " tidy-saved-model"}`} title="Tidy model" />
+          {tidySavedNote && <p id="tidy-saved-model" className="basis-full break-words text-[12px] text-muted">{tidySavedNote}</p>}
         </div>}
         {routine?.threadId && <button type="button" aria-label={`View tidy runs for ${bot.name}`} className="mt-2 text-[12px] text-fg underline underline-offset-2" onClick={() => { selectThread(bot, routine.threadId!); setDetailsOpen(false); }}>View runs</button>}
       </div>
@@ -279,6 +296,7 @@ function MemoryFileCard({ title, file, empty, editing, locked, scope, onEdit, on
         aria-describedby={stats.truncated || stats.nearLimit !== "none" ? `${meterId} ${noticeId}` : meterId}
         className="memory-editor block w-full resize-y rounded-lg bg-transparent p-2 font-mono text-[12.5px] leading-[20px] outline-none"
         value={draft}
+        readOnly={saving}
         rows={rows}
         autoFocus
         spellCheck
@@ -291,7 +309,7 @@ function MemoryFileCard({ title, file, empty, editing, locked, scope, onEdit, on
         {botName} changed this file while you were editing.
         <div className="mt-2 flex flex-wrap gap-2">
           <Pill variant="soft" className="h-7 text-[12px]" disabled={saving} onClick={() => void save(conflict.revision)}>Save mine over it</Pill>
-          <Pill variant="soft" className="h-7 text-[12px]" onClick={useTheirs}>Load theirs</Pill>
+          <Pill variant="soft" className="h-7 text-[12px]" disabled={saving} onClick={useTheirs}>Load theirs</Pill>
         </div>
       </div>}
       <p id={meterId} className="mt-2 px-1 text-[12px] leading-relaxed text-muted">{meterText(stats, true)}</p>
@@ -301,7 +319,7 @@ function MemoryFileCard({ title, file, empty, editing, locked, scope, onEdit, on
       <span role="status" aria-live="polite" className="sr-only">{announcement}</span>
       <div className="mt-2 flex items-center gap-2 px-1">
         <span className="mr-auto text-[11.5px] text-muted">Markdown · ⌘S to save</span>
-        <Pill variant="soft" className="h-7 text-[12px]" onClick={cancel}>Cancel</Pill>
+        <Pill variant="soft" className="h-7 text-[12px]" disabled={saving} onClick={cancel}>Cancel</Pill>
         <Pill className="h-7 text-[12px]" disabled={saving || draft === file.text && !conflict} onClick={() => void save()}>{saving ? "Saving…" : "Save"}</Pill>
       </div>
     </div> : <>

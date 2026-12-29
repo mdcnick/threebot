@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
-import { Copy, ExternalLink, RefreshCw } from "lucide-react";
+import { Compass, Copy, ExternalLink, RefreshCw } from "lucide-react";
 import { api, type AccessState } from "../lib/api";
-import { toast } from "../store";
+import { OTHER_DOCS } from "../lib/remoteSetup";
+import { toast, useApp } from "../store";
+import { HelpTip, TitleWithHelp } from "./HelpTip";
 import { QrCode } from "./QrCode";
+import { RemoteSetupWizard } from "./RemoteSetupWizard";
 import { message } from "./RemoteAccess";
 import { Group, Row } from "./SettingsParts";
 import { IconButton, Pill, Spinner, Switch } from "./ui";
 
-const ACCESS_GUIDE = "https://github.com/swk-tools/threebot/blob/main/docs/cloudflare-access.md";
+const ACCESS_GUIDE = OTHER_DOCS.cloudflareAccess;
 
 async function copy(text: string) {
   try { await navigator.clipboard.writeText(text); toast("Link copied"); } catch { toast(text); }
@@ -39,6 +42,7 @@ export function RemoteAccessPane() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [password, setPassword] = useState("");
+  const [wizard, setWizard] = useState(false);
 
   const load = async () => {
     try { setState(await api.access()); setError(""); } catch (e) { setError(message(e)); }
@@ -58,7 +62,7 @@ export function RemoteAccessPane() {
 
   if (!state) return <>{error ? <p role="alert" className="text-[13px] text-danger">{error}</p> : <div role="status" className="grid h-24 place-items-center"><Spinner /></div>}</>;
   const passwordRow = (
-    <Row title="Password" desc={state.password.fromEnv ? "Set by BOT_PASSWORD in .env." : state.password.set ? "Set. Changing it signs out every other device." : state.localOnly ? "Require a password to open this profile." : "Anyone with a public link sees the sign-in page first, so set a password before turning one on."}>
+    <Row title={<TitleWithHelp topic="password">Password</TitleWithHelp>} desc={state.password.fromEnv ? "Set by BOT_PASSWORD in .env." : state.password.set ? "Set. Changing it signs out every other device." : state.localOnly ? "Require a password to open this profile." : "Anyone with a public link sees the sign-in page first, so set a password before turning one on."}>
       {!state.password.fromEnv && <form className="flex max-w-full flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); const value = password; setPassword(""); void act("password", () => api.setPassword(value)); }}>
         <input type="password" autoComplete="new-password" aria-label={state.password.set ? "New password" : "Password"} placeholder={state.password.set ? "New password" : "Password"} minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} className="settings-input w-40" />
         <Pill type="submit" variant="soft" disabled={busy !== null || password.length < 8}>{busy === "password" ? "Saving…" : "Save"}</Pill>
@@ -105,27 +109,33 @@ export function RemoteAccessPane() {
   }
 
   return <>
-    <p className="mb-5 text-[13px] leading-5 text-muted">Open Threebot on your phone and other computers. Tailscale keeps it private to your own devices. A Cloudflare link works from anywhere and asks for a password.</p>
+    <p className="mb-3 text-[13px] leading-5 text-muted">Open Threebot on your phone and other computers. Tailscale keeps it private to your own devices. A Cloudflare link works from anywhere and asks for a password.</p>
+    <div className="remote-access-guide mb-5 flex flex-wrap items-center gap-2 rounded-xl bg-active px-3.5 py-3 text-[12.5px] text-muted">
+      <span className="min-w-0 flex-1">Remote access is one of three ways Threebot connects. Linking another computer or syncing two Threebots lives in Machines.<HelpTip topic="connectionTypes" /></span>
+      <Pill variant="soft" onClick={() => useApp.setState({ settingsPane: "machines" })}>Compare connection types</Pill>
+      <Pill onClick={() => setWizard(true)}><Compass size={14} aria-hidden="true" />Guided setup</Pill>
+    </div>
+    {wizard && <RemoteSetupWizard initialGoal="remote" onClose={() => { setWizard(false); void load(); }} />}
     {error && <p role="alert" className="mb-4 rounded-xl bg-danger/10 px-3.5 py-3 text-[13px] text-danger">{error}</p>}
     <Group title="Private · Tailscale">
-      <Row title="Tailscale" desc={tsDesc}>
+      <Row title={<TitleWithHelp topic="tailscale">Tailscale</TitleWithHelp>} desc={tsDesc}>
         {tsAction}
         {!ts.enabled && !ts.fromEnv && <IconButton type="button" onClick={() => void act("check", api.access)} aria-label="Check again" title="Check again" className="size-8"><RefreshCw size={14} /></IconButton>}
       </Row>
       {(ts.fromEnv || (ts.enabled && ts.https)) && ts.serving !== false && ts.url && <ScanLink url={ts.url} divider={Boolean(service)} />}
-      {service && <Row title="Shared failover URL (Tailscale Service)" desc={serviceDesc}>
+      {service && <Row title={<TitleWithHelp topic="tailscaleService">Shared failover URL (Tailscale Service)</TitleWithHelp>} desc={serviceDesc}>
         <Switch checked={service.enabled} onChange={(on) => void act("service", () => api.tailscaleService(on))} label="Shared failover URL" busy={busy === "service"} disabled={busy !== null} />
       </Row>}
     </Group>
     <Group title="Your own domain · Google sign-in">
-      <Row title="Cloudflare Access" desc={state.cloudflareAccess ? <>On. {state.cloudflareAccess.emails.join(", ")} can sign in with Google on your domain.{state.cloudflareAccess.url && <Address url={state.cloudflareAccess.url} />}</> : "Put Threebot on your own domain and sign in with Google instead of a password. Takes about 15 minutes in Cloudflare and Google."}>
+      <Row title={<TitleWithHelp topic="cloudflareAccess">Cloudflare Access</TitleWithHelp>} desc={state.cloudflareAccess ? <>On. {state.cloudflareAccess.emails.join(", ")} can sign in with Google on your domain.{state.cloudflareAccess.url && <Address url={state.cloudflareAccess.url} />}</> : "Put Threebot on your own domain and sign in with Google instead of a password. Takes about 15 minutes in Cloudflare and Google."}>
         {!state.cloudflareAccess && <Link href={ACCESS_GUIDE}>Guide</Link>}
       </Row>
       {state.cloudflareAccess?.url && <ScanLink url={state.cloudflareAccess.url} />}
     </Group>
     <Group title="Public link · Cloudflare">
       {passwordRow}
-      <Row title="Cloudflare link" desc={(tunnel.url ? undefined : tunnel.error ?? "A trycloudflare.com link with no account needed. It changes each time Threebot restarts.")}>
+      <Row title={<TitleWithHelp topic="cloudflareLink">Cloudflare link</TitleWithHelp>} desc={(tunnel.url ? undefined : tunnel.error ?? (tunnel.enabled ? "Starting a fresh link. The old one stopped working when cloudflared restarted." : "A trycloudflare.com link with no account needed. It changes each time Threebot restarts."))}>
         {tunnel.enabled
           ? <Pill variant="soft" disabled={busy !== null} onClick={() => void act("tunnel", () => api.tunnel(false))}>{busy === "tunnel" ? "Turning off…" : "Turn off"}</Pill>
           : <Pill disabled={busy !== null || !state.password.set} title={state.password.set ? undefined : "Set a password first"} onClick={() => void act("tunnel", () => api.tunnel(true))}>{busy === "tunnel" ? (tunnel.available ? "Starting…" : "Downloading cloudflared…") : "Turn on"}</Pill>}

@@ -183,16 +183,29 @@ if (pool[0]) process.stdout.write(pool[0].v);
 
   $runtime = Join-Path $HomeDir "runtime"
   $current = Join-Path $runtime "current"
-  if (Test-Path $current) {
-    $prev = (Get-Item $current).Target
+  # Remove a junction itself, never the version folder it points at. Remove-Item asks for confirmation
+  # on a junction to a non-empty folder (and fails without a console), so delete just the link.
+  function Remove-Junction($link) {
+    $item = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    if (-not ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { Die "$link is a real folder, not a link. Move it out of the way and run the installer again." }
+    [System.IO.Directory]::Delete($link, $false)
+  }
+  function New-Junction($link, $to) {
+    cmd /c "mklink /J `"$link`" `"$to`"" | Out-Null
+    if ($LASTEXITCODE -ne 0) { Die "couldn't link $link to $to" }
+  }
+  $currentItem = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+  if ($currentItem) {
+    $prev = @($currentItem.Target)[0]
     if ($prev -and $prev -ne $target) {
       $previous = Join-Path $runtime "previous"
-      if (Test-Path $previous) { Remove-Item -Force $previous }
-      cmd /c "mklink /J `"$previous`" `"$prev`"" | Out-Null
+      Remove-Junction $previous
+      New-Junction $previous $prev
     }
   }
-  if (Test-Path $current) { Remove-Item -Force $current }
-  cmd /c "mklink /J `"$current`" `"$target`"" | Out-Null
+  Remove-Junction $current
+  New-Junction $current $target
 
   New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
   $launcher = Join-Path $BinDir "threebot.cmd"

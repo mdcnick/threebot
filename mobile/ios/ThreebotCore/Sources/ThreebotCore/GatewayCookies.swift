@@ -23,6 +23,20 @@ public enum GatewayCookies {
             .joined(separator: "; ")
     }
 
+    /// Whether the web view would send this cookie to the gateway's host: the cookies Sign Out removes.
+    public static func belongs(_ cookie: HTTPCookie, to url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return domainMatches(host: host, domain: cookie.domain)
+    }
+
+    /// Whether a website data record (WebKit names it by site, such as `example.com`) holds data for
+    /// the gateway's host: the storage Sign Out clears along with the cookies.
+    public static func siteRecord(named site: String, matches url: URL) -> Bool {
+        guard let host = url.host?.lowercased(), !site.isEmpty else { return false }
+        let site = site.lowercased()
+        return host == site || host.hasSuffix("." + site)
+    }
+
     static func domainMatches(host: String, domain rawDomain: String) -> Bool {
         let domain = rawDomain.lowercased()
         guard domain.hasPrefix(".") else { return host == domain }

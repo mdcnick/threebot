@@ -24,6 +24,7 @@ const bundle = await buildOnce({
       export { createRoot } from "react-dom/client";
       export { MessageFileStack } from ${JSON.stringify(src + "components/MessageFileStack.tsx")};
       export { BotBubble } from ${JSON.stringify(src + "components/Chat.tsx")};
+      export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
       export { resetFileSnapshots } from ${JSON.stringify(src + "lib/fileSnapshots.ts")};
       export { WorkspaceFileContext } from ${JSON.stringify(src + "components/WorkspaceResource.tsx")};
       export { t3 } from ${JSON.stringify(src + "lib/t3.ts")};` : undefined }],
@@ -31,7 +32,7 @@ const bundle = await buildOnce({
 });
 const directory = await mkdtemp(join(tmpdir(), "bot-audio-card-"));
 const filename = join(directory, "audio.mjs"); await writeFile(filename, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, MessageFileStack, BotBubble, resetFileSnapshots, WorkspaceFileContext, t3 } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, createRoot, MessageFileStack, BotBubble, I18nProvider, resetFileSnapshots, WorkspaceFileContext, t3 } = await import(pathToFileURL(filename).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(directory, { recursive: true }); });
 
 const workspace = { workspaceRoot: "/workspace/bots/example", threadId: "main", openFile() {} };
@@ -221,4 +222,69 @@ test("a finished message captures every file it links, folded ones too, without 
   } finally { if (observer) Object.defineProperty(globalThis, "IntersectionObserver", observer); }
   assert.ok(posts.includes("library/report.pdf"));
   assert.equal(signed, 0, "a card scrolling into view never signs the live file");
+});
+
+test("unavailable image and video tiles in MessageFileStack are disabled while a folded +N more tile stays enabled", async () => {
+  const openFile = mock.fn();
+  let signed = 0;
+  t3.call = async () => { signed++; return { relativeUrl: "/assets/live" }; };
+  mock.restoreAll();
+  resetFileSnapshots();
+  mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => String(url) === "/api/file-snapshots" && init?.method === "POST"
+    ? new Response(null, { status: 410 })
+    : new Response(null, { status: 200 }));
+  const observer = Object.getOwnPropertyDescriptor(globalThis, "IntersectionObserver");
+  Reflect.deleteProperty(globalThis, "IntersectionObserver");
+  try {
+    await render(h(WorkspaceFileContext, { value: { ...workspace, itemId: "gone-media", openFile } },
+      h(MessageFileStack, { text: "[weekly.png](library/weekly.png)\n\n[demo.mp4](library/demo.mp4)" })));
+    for (const name of ["weekly.png", "demo.mp4"]) {
+      const tile = button(`${name}, Unavailable`);
+      assert.ok(tile, `${name} has unavailable label`);
+      assert.equal(tile.disabled, true);
+      assert.ok(tile.classList.contains("border-dashed"));
+      assert.match(tile.textContent, /Unavailable/);
+      assert.equal(button(`Open ${name}`), undefined);
+      await click(tile);
+    }
+    assert.equal(openFile.mock.callCount(), 0);
+    assert.equal(signed, 0, "never falls back to live signing");
+
+    // Folded media row: the last tile doubles as the "+N more" expander and stays enabled even on 410.
+    const folded = [
+      "[shot-0.png](library/shot-0.png)",
+      "[shot-1.mp4](library/shot-1.mp4)",
+      "[shot-2.png](library/shot-2.png)",
+      "[shot-3.png](library/shot-3.png)",
+      "[shot-4.mp4](library/shot-4.mp4)",
+    ].join("\n\n");
+    await render(h(WorkspaceFileContext, { value: { ...workspace, itemId: "gone-folded", openFile } },
+      h(MessageFileStack, { text: folded })));
+    assert.equal(button("shot-0.png, Unavailable")?.disabled, true);
+    assert.equal(button("shot-1.mp4, Unavailable")?.disabled, true);
+    const expander = button("Show 3 more files");
+    assert.ok(expander, "folded +N more tile keeps its expander label");
+    assert.equal(expander.disabled, false, "folded +N more tile stays clickable");
+    assert.equal(expander.classList.contains("border-dashed"), false);
+    assert.equal(expander.textContent, "+3", "expander overlay does not collide with Unavailable badge");
+
+    await click(expander);
+    assert.equal(button("Show 3 more files"), undefined);
+    for (const name of ["shot-0.png", "shot-1.mp4", "shot-2.png", "shot-3.png", "shot-4.mp4"]) {
+      const tile = button(`${name}, Unavailable`);
+      assert.ok(tile, `${name} shows unavailable after expanding`);
+      assert.equal(tile.disabled, true);
+      assert.ok(tile.classList.contains("border-dashed"));
+    }
+
+    // Localized unavailable label follows the active locale.
+    await render(h(I18nProvider, { initialLocale: "es", persist: false, syncDocument: false },
+      h(WorkspaceFileContext, { value: { ...workspace, itemId: "gone-es", openFile } },
+        h(MessageFileStack, { text: "[weekly.png](library/weekly.png)\n\n[notes.pdf](library/notes.pdf)" }))));
+    await act(async () => { await flush(); });
+    assert.equal(button("weekly.png, No disponible")?.disabled, true);
+    assert.equal(button("notes.pdf, No disponible")?.disabled, true);
+  } finally {
+    if (observer) Object.defineProperty(globalThis, "IntersectionObserver", observer);
+  }
 });

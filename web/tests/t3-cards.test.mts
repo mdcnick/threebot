@@ -179,6 +179,12 @@ test("card states and payloads follow T3's client-runtime helpers word for word"
   assert.equal(cards.linkedWaitingRequest(handoff(), "thread-fork"), null, "a fork's inherited card isn't answered in the fork");
   assert.equal(cards.cardState(link({ linkStatus: "unheard-of" }), false).kind, "elsewhere", "an inherited card with a status this client doesn't know waits elsewhere");
   assert.deepEqual(cards.linkedWaitingRequest(item("calendar_request", { title: "Pick a time" })), { id: "calendar_request-1", title: "Pick a time" });
+  const asyncQ = item("user_input_request", { status: "completed", responseMode: "message", requestId: "req-async" });
+  assert.deepEqual(cards.linkedWaitingRequest(asyncQ, "thread-1", { id: "req-async", status: "pending", responseCapability: { type: "message" } }), { id: "user_input_request-1", title: "A question is waiting for your answer" });
+  assert.equal(cards.linkedWaitingRequest(asyncQ, "thread-1"), null, "completed async question without pending request is not flagged");
+  assert.equal(cards.linkedWaitingRequest({ ...asyncQ, questionAnswer: { requestId: "req-async", answers: { a: "b" } } }, "thread-1", { id: "req-async", status: "pending", responseCapability: { type: "message" } }), null);
+  assert.equal(cards.linkedWaitingRequest(asyncQ, "thread-1", { id: "req-async", status: "pending", responseCapability: { type: "not_resumable" } }), null);
+  assert.equal(cards.linkedWaitingRequest(asyncQ, "thread-1", { id: "req-async", status: "resolved", responseCapability: { type: "message" } }), null);
 });
 
 test("a move or feedback card waiting on the user counts as Needs you, a dot and a waiting Bot, though T3's shell doesn't flag it", () => {
@@ -188,7 +194,7 @@ test("a move or feedback card waiting on the user counts as Needs you, a dot and
   assert.deepEqual(card, { id: "handoff_request-1", type: "handoff_request" });
   const overlaid = cards.withPendingCard(shell, card);
   assert.equal(cards.withPendingCard(shell, card), overlaid, "the same shell and card give the same object");
-  assert.deepEqual(workState(overlaid), { group: "needs", status: "Needs you", request: { kind: "inline", id: "handoff_request-1" }, at: STAMP });
+  assert.deepEqual(workState(overlaid), { group: "needs", status: "Needs you", request: { kind: "inline", id: "handoff_request-1" }, at: STAMP, startedAt: null, endedAt: null });
   assert.equal(threadDot(overlaid).state, "needs_you");
   const running = { ...shell, activeRunId: "run-2" };
   assert.equal(cards.withPendingCard(running, card), running, "a run still going is working, not waiting");

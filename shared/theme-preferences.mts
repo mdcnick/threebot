@@ -27,6 +27,9 @@ export const BUILTIN_PALETTE_IDS = [
   "ocean",
   "ember",
   "iris",
+  "warm-parchment",
+  "studio-slate",
+  "midnight-glass",
 ] as const;
 export type BuiltinPaletteId = (typeof BUILTIN_PALETTE_IDS)[number];
 

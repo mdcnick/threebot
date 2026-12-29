@@ -214,7 +214,7 @@ test("ContextMeter renders localized zh-CN strings when wrapped in I18nProvider"
   try {
     await act(async () => { await Promise.resolve(); });
     const trigger = view.container.querySelector<HTMLButtonElement>("[data-context-meter]")!;
-    assert.equal(trigger.getAttribute("aria-label"), "上下文用量：130k / 200k tokens (65%)");
+    assert.equal(trigger.getAttribute("aria-label"), "上下文用量：130k / 200k 个 token（65%）");
     await act(async () => { trigger.click(); });
     const dialog = view.container.querySelector("[role='dialog']")!;
     assert.equal(dialog.getAttribute("aria-label"), "上下文窗口使用情况");

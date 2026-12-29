@@ -1,24 +1,29 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
-import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, TriangleAlert, X } from "lucide-react";
+import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, Sparkles, TriangleAlert, X } from "lucide-react";
+import { ChatLimits } from "./ChatLimits";
+import { workspaceEnvironment } from "../lib/workspaceTransport";
 import { PendingAttachments } from "./ChatAttachments";
 import { ComposerActions, type ComposerAction } from "./ComposerActions";
+import { ComposerFileDrop, composerBlocked } from "./ComposerFileDrop";
+import { hasBlockingOverlay } from "./optionalView";
 import { useVoiceSettings } from "./voiceSettings";
-import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voiceChat";
-import { appendDictation, dictationEngine, speechLanguage, speechProblem, speechStatus, SPEECH_SAMPLE_RATE, startRecording, transcribe, type Recording } from "../lib/t3Speech";
-import { cloudTranscription, PROVIDER_LABELS, transcribeInCloud } from "../lib/cloudSpeech";
-import { startLiveDictation, type LiveDictation } from "../lib/cloudLive";
+import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voicePrefs";
+import { isIOSWebKit, logDictation, shouldProbeMicrophoneForBrowserSpeech, startBrowserDictation, type BrowserDictationHandle, type DictationEndReason, type DictationEngineId } from "../lib/browserDictation";
+import type { Recording } from "../lib/t3Speech";
+import type { LiveDictation } from "../lib/cloudLive";
 import { IconButton, Pill, Spinner } from "./ui";
 import { useReportLocalActivity } from "./ActivityAvatar";
 import { botProject, canStartFresh, setBotModel, setDetailsOpen, startSideChat, toast, useApp } from "../store";
 import { dispatchThread } from "../lib/t3";
 import { Outbox } from "./Outbox";
-import { chatModelFrom } from "../lib/routines";
+import { chatModelFrom } from "../lib/routineBasics";
 import { evaluateVisionGuard } from "../lib/visionGuard";
 import { canStartSideChat, parseSideCommand } from "../lib/sideChats";
-import type { Bot } from "../lib/types";
+import type { Bot, Run } from "../lib/types";
 import { composerFocusBehavior, isClearCommand, listNewline, replaceText } from "../lib/chatBehavior";
 import { useMobileChat } from "../lib/useMobileChat";
+import { useComposerStack } from "../lib/composerStack";
 import { chatDraft } from "../lib/chatDrafts";
 import { botMainThreadKey } from "../lib/botThreads";
 import { citation, parseReply, replyLabel, replyText } from "../lib/reply";
@@ -27,21 +32,24 @@ import { StopAllButton, useThreadRunning } from "./RunControls";
 import { WorkFeedback } from "./QueuedWork";
 import { MentionMenu } from "./MentionMenu";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
+import { matchingPromptSuggestion, watchPromptSuggestion, type PromptSuggestion } from "../lib/promptSuggestion";
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
-function composerBlocked(el: HTMLTextAreaElement | null): boolean {
-  if (!el || useApp.getState().dialog || el.closest("[inert]")) return true;
-  for (const modal of el.ownerDocument.querySelectorAll('[data-bot-modal], [aria-modal="true"], dialog[open]')) {
-    if (!modal.contains(el)) return true;
-  }
-  return false;
-}
+const IDLE_QUESTION_SUBSCRIBE = () => () => {};
+const NO_QUESTION = () => false;
 
-export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[] }) {
+export function ChatComposer({ bot, threadId, latestRun, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots, suppressEntryFocus }: { bot: Bot; threadId: string | null; latestRun?: Pick<Run, "id" | "status"> | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[]; suppressEntryFocus?: () => boolean }) {
   const t = useT();
   const draft = chatDraft(bot, threadId);
   const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
+  const data = useApp((s) => threadId ? s.threadData[threadId] : undefined);
+  const questionOwner = useMemo(() => draft.pendingQuestionDraft(data), [draft, data]);
+  const question = useSyncExternalStore(
+    questionOwner ? questionOwner.subscribe : IDLE_QUESTION_SUBSCRIBE,
+    questionOwner ? questionOwner.getEditable : NO_QUESTION,
+    questionOwner ? questionOwner.getEditable : NO_QUESTION,
+  );
   const { setText, setReply, setFresh } = draft;
   // A native picker may finish after the original draft has left the idle cache.
   const addFiles = (files: FileList | File[]) => chatDraft(bot, threadId).addFiles(files);
@@ -81,6 +89,8 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const currentModel = mainThread
     ? chatModelFrom(bot, shell, project)
     : shell?.modelSelection ?? project?.defaultModelSelection ?? null;
+  const showChatLimits = useApp((s) => s.settings?.showChatLimits === true);
+  const usageProvider = providers.find(p => p.instanceId === currentModel?.instanceId);
   const visionGuard = useMemo(
     () => evaluateVisionGuard({ selection: currentModel, providers, attachments: atts }),
     [currentModel, providers, atts],
@@ -99,12 +109,21 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     try {
       if (threadId && !mainThread) {
         await dispatchThread({ type: "thread.model-selection.set", threadId, modelSelection: suggested.selection });
+        toast(t("chat.vision.switched", { model: suggested.displayName }));
       } else {
-        await setBotModel(bot.slug, suggested.selection);
+        const write = await setBotModel(bot.slug, suggested.selection);
+        if (write.status === "saved") {
+          toast(write.mainThread === "not-attempted"
+            ? t("nav.commandPalette.botDefaultModelSet", { bot: bot.name, model: suggested.displayName })
+            : t("chat.vision.switched", { model: suggested.displayName }));
+        } else if (write.status === "partial") {
+          toast(t("chat.vision.switchPartial", { model: suggested.displayName }));
+        } else {
+          toast(write.error || t("chat.vision.switchError"));
+        }
       }
-      toast(`Switched to ${suggested.displayName}`);
     } catch (error) {
-      toast(error instanceof Error ? error.message : "Couldn't switch model");
+      toast(error instanceof Error ? error.message : t("chat.vision.switchError"));
     } finally {
       setSwitchingVisionModel(false);
     }
@@ -120,11 +139,47 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   };
   const running = useThreadRunning(threadId, working);
   const [listening, setListening] = useState(false);
+  const [pendingStart, setPendingStart] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const activeRec = useRef<{ stop?: () => void; abort?: (reason?: DictationEndReason) => void } | null>(null);
+  const mounted = useRef(true);
+  const startToken = useRef(0);
+  const startingToken = useRef<number | null>(null);
+  const startAbort = useRef<AbortController | null>(null);
+  const pendingDraftUnsub = useRef<(() => void) | null>(null);
+  const inVoiceChatRef = useRef(inVoiceChat);
+  inVoiceChatRef.current = inVoiceChat;
+  const isSessionCurrent = (token: number) => mounted.current && !inVoiceChatRef.current && startToken.current === token;
+  const cancelDictation = useCallback((reason: DictationEndReason) => {
+    startToken.current += 1;
+    if (pendingDraftUnsub.current) {
+      const unsub = pendingDraftUnsub.current;
+      pendingDraftUnsub.current = null;
+      unsub();
+    }
+    if (startAbort.current) {
+      const controller = startAbort.current;
+      startAbort.current = null;
+      controller.abort();
+    }
+    if (startingToken.current !== null) {
+      startingToken.current = null;
+      if (mounted.current) setPendingStart(false);
+    }
+    if (activeRec.current) {
+      const current = activeRec.current;
+      activeRec.current = null;
+      if (mounted.current) {
+        setListening(false);
+        setTranscribing(false);
+      }
+      current.abort?.(reason);
+    }
+  }, []);
   // The screen's own lines in the composer's menu; the files belong to the shared component.
   const composerActions: ComposerAction[] = [
     ...(threadId && !embedded && !inVoiceChat && !listening && !transcribing && !running && !text.trim() && !atts.length
-      ? [{ key: "voice-chat", label: t("chat.voice.startCall"), icon: AudioLines, onSelect: onVoiceChat }] : []),
+      ? [{ key: "voice-chat", label: t("chat.voice.startCall"), icon: AudioLines, onSelect: () => { cancelDictation("voice-chat"); onVoiceChat(); } }] : []),
     ...(!embedded ? [{ key: "teach-task", label: t("chat.composer.teach"), icon: GraduationCap, onSelect: teachTask }] : []),
     ...(sideChatsOn ? [{ key: "side-chat", label: t("chat.composer.sideChat"), icon: MessageCircle, onSelect: () => void startSideChat(bot, threadId!) }] : []),
     ...(freshOn && !fresh ? [{ key: "start-fresh", label: t("chat.composer.startFresh"), icon: Eraser, onSelect: startFresh }] : []),
@@ -140,11 +195,13 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const submit = () => {
     // Enter reaches this too, so the offline guard belongs here and not only on the Send button.
     if (offline) return;
+    if (text.trim() || atts.length > 0) {
+      cancelDictation("draft-changed");
+    }
     return !atts.length && isClearCommand(text) ? clearCommand() : side ? void submitSide(side.prompt) : /^\/goal(?:\s|$)/.test(text.trim()) && !atts.length ? void submitGoal() : draft.submit();
   };
   useReportLocalActivity(threadId, listening ? "listening" : atts.some(item => item.state === "uploading") ? "uploading" : sending ? "sending" : null);
   const settings = useVoiceSettings();
-  const activeRec = useRef<any>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const mobile = useMobileChat();
@@ -204,8 +261,10 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   }, [setText]);
   const focusRef = useRef(focus);
   focusRef.current = focus;
+  const suppressEntryFocusRef = useRef(suppressEntryFocus);
+  suppressEntryFocusRef.current = suppressEntryFocus;
   useEffect(() => {
-    focus.onEntry(ta.current, { blocked: composerBlocked(ta.current) });
+    focus.onEntry(ta.current, { blocked: Boolean(suppressEntryFocusRef.current?.()) || composerBlocked(ta.current) || hasBlockingOverlay() });
   }, [draft, focus]);
   const replying = !!replyTo;
   useEffect(() => {
@@ -239,173 +298,349 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     focusRef.current.onPointerDown(ta.current);
     ta.current.focus({ preventScroll: true });
   }, [replying]);
-  useEffect(() => {
-    const el = ta.current;
-    if (el) {
-      el.style.height = "0px";
-      el.style.height = Math.min(el.scrollHeight, 120) + "px";
+  const stacked = useComposerStack(ta, text, draft);
+
+  // T3 Code's suggested next message. Nothing subscribes unless T3's own setting is on.
+  const promptSuggestionsOn = useApp((s) => s.promptSuggestions && !embedded && !offline);
+  const threadRuns = useApp((s) => (latestRun === undefined && threadId ? s.threadData[threadId]?.runs : undefined));
+  const effectiveLatestRun = useMemo<Pick<Run, "id" | "status"> | null>(() => {
+    if (latestRun !== undefined) return latestRun;
+    if (!threadRuns) return null;
+    let latest: Run | undefined;
+    for (const run of Object.values(threadRuns)) {
+      if (!latest || run.ordinal > latest.ordinal) latest = run;
     }
-  }, [text, draft]);
-
-  const t3Voice = useApp((s) => s.runtimeFeatures.voiceTranscription);
-  const starting = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; activeRec.current?.abort?.(); activeRec.current = null; }; }, []);
-
-  const dictate = async () => {
-    if (transcribing || starting.current) return;
-    if (listening && activeRec.current) {
-      activeRec.current.stop?.();
-      activeRec.current = null;
-      setListening(false);
+    return latest ?? null;
+  }, [latestRun, threadRuns]);
+  const [suggestionState, setSuggestionState] = useState<{ threadId: string; suggestion: PromptSuggestion } | null>(null);
+  useEffect(() => {
+    if (!threadId || !promptSuggestionsOn) {
+      setSuggestionState(null);
       return;
     }
-    // Checking T3 and the microphone takes a moment; a second tap then must not start another recording.
-    starting.current = true;
-    try { await startDictation(); } finally { starting.current = false; }
+    // One stream for the open thread; the switch to another thread cancels it and clears the old value.
+    const stop = watchPromptSuggestion(threadId, (next) => {
+      setSuggestionState(next ? { threadId, suggestion: next } : null);
+    });
+    return () => {
+      stop();
+      setSuggestionState(null);
+    };
+  }, [threadId, promptSuggestionsOn]);
+  useEffect(() => {
+    // A run that just started already has its next step: a suggestion from the turn before it is stale.
+    if (working) setSuggestionState(null);
+  }, [working]);
+  const suggestion = suggestionState && suggestionState.threadId === threadId ? suggestionState.suggestion : null;
+  /** Empty, idle, not answering a question, not starting fresh, and not dictating or sending: the only state where a suggestion fits. */
+  const shownSuggestion = !text && !atts.length && !sending && !working && !replyTo && !fresh && !question
+    && !listening && !pendingStart && !transcribing && !inVoiceChat
+    ? matchingPromptSuggestion(suggestion, effectiveLatestRun)
+    : null;
+  const acceptSuggestion = () => {
+    const value = shownSuggestion;
+    if (!value) return;
+    setText(value);
+    const el = ta.current;
+    // Phones keep the keyboard down until the user taps, as everywhere else in the composer.
+    if (el && !mobile) requestAnimationFrame(() => { if (composerBlocked(el)) return; el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); });
   };
 
-  const startDictation = async () => {
+  const t3Voice = useApp((s) => s.runtimeFeatures.voiceTranscription);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      cancelDictation("unmount");
+    };
+  }, [cancelDictation]);
+  useEffect(() => {
+    return () => {
+      if (!mounted.current) return;
+      cancelDictation("thread-change");
+    };
+  }, [draft, cancelDictation]);
+  useEffect(() => {
+    if (inVoiceChat) cancelDictation("voice-chat");
+  }, [inVoiceChat, cancelDictation]);
+
+  const dictate = async () => {
+    if (transcribing || inVoiceChatRef.current) return;
+    if (startingToken.current !== null) {
+      cancelDictation("user-stop");
+      return;
+    }
+    if (listening && activeRec.current) {
+      const current = activeRec.current;
+      setListening(false);
+      current.stop?.();
+      return;
+    }
+    if (activeRec.current) {
+      cancelDictation("user-stop");
+    }
+    // Checking T3/cloud and the microphone takes a moment; tapping again cancels the pending start.
+    const sessionToken = ++startToken.current;
+    const abortController = new AbortController();
+    startAbort.current = abortController;
+    startingToken.current = sessionToken;
+    setPendingStart(true);
+    const target = draft;
+    const startDraftText = target.getSnapshot().text;
+    const startSending = target.getSnapshot().sending;
+    const unsubscribePending = target.subscribe(() => {
+      if (startingToken.current !== sessionToken) return;
+      const snap = target.getSnapshot();
+      if (snap.text !== startDraftText || (snap.sending && !startSending)) {
+        cancelDictation("draft-changed");
+      }
+    });
+    pendingDraftUnsub.current = unsubscribePending;
+    try {
+      await startDictation(sessionToken, abortController.signal);
+    } finally {
+      if (pendingDraftUnsub.current === unsubscribePending) pendingDraftUnsub.current = null;
+      unsubscribePending();
+      if (startAbort.current === abortController) startAbort.current = null;
+      if (startingToken.current === sessionToken) {
+        startingToken.current = null;
+        if (mounted.current) setPendingStart(false);
+      }
+    }
+  };
+
+  const startDictation = async (sessionToken: number, signal: AbortSignal) => {
     const SR = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
     const currentLang = voiceLang(readVoiceSettings());
-    // A hosted model (OpenAI or Gemini), when chosen in Settings, wins over the browser and T3.
-    const cloud = globalThis.MediaRecorder ? await cloudTranscription().catch(() => null) : null;
-    if (cloud?.provider === "openai") return dictateLive(currentLang);
-    if (cloud?.provider) return dictateRecorded(currentLang, (pcm) => transcribeInCloud(pcm, currentLang), `${PROVIDER_LABELS[cloud.provider]} couldn't transcribe that.`);
-    const engine = dictationEngine({ browser: !!SR, t3: t3Voice && !!globalThis.MediaRecorder, preferT3: readVoiceSettings().t3 });
-    if (!engine) return toast("Voice input isn't available in this browser");
-    if (engine === "t3") {
-      const language = speechLanguage(currentLang);
-      const problem = await speechStatus().then((status) => speechProblem(status, language), () => "Couldn't reach T3 Code's transcription.");
-      if (!problem) return dictateRecorded(currentLang, (pcm) => transcribe(pcm, language), "T3 Code couldn't transcribe that.");
-      if (!SR) return toast(problem);
-      toast(`${problem} Using the browser's voice input.`);
+    const iosWebKit = isIOSWebKit();
+    let appendText = (base: string, spoken: string, _lang: string) => (base.trim() ? `${base.trimEnd()} ${spoken}` : spoken);
+    const speechModules = await Promise.all([import("../lib/t3Speech"), import("../lib/cloudSpeech")]).catch(() => null);
+    if (!isSessionCurrent(sessionToken)) return;
+    if (speechModules) {
+      const [{ appendDictation, dictationEngine, speechLanguage, speechProblem, speechStatus, transcribe }, { cloudTranscription, PROVIDER_LABELS, transcribeInCloud }] = speechModules;
+      appendText = appendDictation;
+      // A hosted model (OpenAI or Gemini), when chosen in Settings, wins over the browser and T3.
+      const cloud = globalThis.MediaRecorder ? await cloudTranscription().catch(() => null) : null;
+      if (!isSessionCurrent(sessionToken)) return;
+      if (cloud?.provider === "openai") {
+        logDictation("select", { engine: "cloud-openai", lang: currentLang, iosWebKit, probeMic: true });
+        return dictateLive(currentLang, sessionToken, signal);
+      }
+      if (cloud?.provider) {
+        const engineId: DictationEngineId = `cloud-${cloud.provider}`;
+        logDictation("select", { engine: engineId, lang: currentLang, iosWebKit, probeMic: true });
+        return dictateRecorded(currentLang, engineId, (pcm) => transcribeInCloud(pcm, currentLang), `${PROVIDER_LABELS[cloud.provider]} couldn't transcribe that.`, sessionToken);
+      }
+      const engine = dictationEngine({ browser: !!SR, t3: t3Voice && !!globalThis.MediaRecorder, preferT3: readVoiceSettings().t3 });
+      if (!engine) return toast("Voice input isn't available in this browser");
+      if (engine === "t3") {
+        const language = speechLanguage(currentLang);
+        const problem = await speechStatus().then((status) => speechProblem(status, language), () => "Couldn't reach T3 Code's transcription.");
+        if (!isSessionCurrent(sessionToken)) return;
+        if (!problem) {
+          logDictation("select", { engine: "t3", lang: currentLang, iosWebKit, probeMic: true });
+          return dictateRecorded(currentLang, "t3", (pcm) => transcribe(pcm, language), "T3 Code couldn't transcribe that.", sessionToken);
+        }
+        if (!SR) return toast(problem);
+        toast(`${problem} Using the browser's voice input.`);
+      }
+    } else if (!SR) {
+      return toast(navigator.onLine === false ? t("chat.needsConnection") : "Voice input isn't available right now.");
     }
-    const problem = await requestMicrophone();
-    if (problem) return toast(problem);
-    if (!mounted.current) return;
 
-    const rec = new SR();
-    activeRec.current = rec;
-    rec.continuous = false;
-    rec.interimResults = true;
-    rec.lang = currentLang;
-    let accumulated = "";
-    const baseText = draft.getSnapshot().text;
-    let written = baseText;
-    rec.onresult = (ev: any) => {
-      // Typing or sending while listening wins: stop rather than overwrite the draft or refill it.
-      if (draft.getSnapshot().text !== written) {
-        if (activeRec.current === rec) activeRec.current = null;
-        rec.abort?.();
-        setListening(false);
-        return;
+    const probeMic = shouldProbeMicrophoneForBrowserSpeech();
+    logDictation("select", { engine: "browser", lang: currentLang, iosWebKit, probeMic });
+    if (probeMic) {
+      const problem = await requestMicrophone();
+      if (!isSessionCurrent(sessionToken)) return;
+      if (problem) {
+        logDictation("error", { engine: "browser", lang: currentLang, code: "mic-probe-failed", fatal: true, restartCount: 0 });
+        logDictation("end", { engine: "browser", lang: currentLang, reason: "start-error", durationMs: 0, restartCount: 0, hadText: false });
+        return toast(problem);
       }
-      const results = Array.from(ev.results ?? []);
-      accumulated = results.map((result: any) => result[0]?.transcript || "").join(" ").trim();
-      if (accumulated) {
-        written = appendDictation(baseText, accumulated, currentLang);
-        setText(written);
-      }
-    };
-    rec.onerror = (ev: any) => {
-      if (ev.error !== "no-speech" && ev.error !== "aborted") {
-        toast(`Voice input error: ${ev.error}`);
-      } else if (ev.error === "no-speech" && !accumulated) {
-        toast(`Didn't hear anything (${currentLang})`);
-      }
-    };
-    rec.onend = () => {
-      if (activeRec.current === rec) activeRec.current = null;
-      setListening(false);
-    };
-    setListening(true);
-    try {
-      rec.start();
-    } catch (e: any) {
-      setListening(false);
-      activeRec.current = null;
-      toast(`Could not start voice input: ${e?.message || e}`);
     }
+
+    const target = draft;
+    let sessionHandle: BrowserDictationHandle | null = null;
+    const handle = {
+      stop: () => {
+        sessionHandle?.stop();
+        if (sessionHandle?.stopping && mounted.current) {
+          setTranscribing(true);
+        }
+      },
+      abort: (reason?: DictationEndReason) => sessionHandle?.abort(reason),
+    };
+    sessionHandle = startBrowserDictation({
+      createRecognition: () => new SR(),
+      lang: currentLang,
+      getDraftText: () => target.getSnapshot().text,
+      setDraftText: (nextText) => target.setText(nextText),
+      appendText,
+      subscribeDraft: target.subscribe,
+      iosWebKit,
+      onError: (message) => { if (mounted.current) toast(message); },
+      onEnd: () => {
+        if (activeRec.current === handle) activeRec.current = null;
+        if (mounted.current) {
+          setListening(false);
+          setTranscribing(false);
+        }
+      },
+    });
+    if (!sessionHandle?.active) return;
+    activeRec.current = handle;
+    setListening(true);
   };
 
   /** Streams to OpenAI through the gateway; the text lands in the draft while you speak. */
-  const dictateLive = async (currentLang: string) => {
+  const dictateLive = async (currentLang: string, sessionToken: number, signal: AbortSignal) => {
+    const engine: DictationEngineId = "cloud-openai";
     const problem = await requestMicrophone();
-    if (problem) return toast(problem);
-    if (!mounted.current) return;
+    if (!isSessionCurrent(sessionToken)) return;
+    if (problem) {
+      logDictation("error", { engine, lang: currentLang, code: "mic-probe-failed", fatal: true, restartCount: 0 });
+      logDictation("end", { engine, lang: currentLang, reason: "start-error", durationMs: 0, restartCount: 0, hadText: false });
+      return toast(problem);
+    }
+    const modules = await Promise.all([import("../lib/cloudLive"), import("../lib/t3Speech")]).catch(() => null);
+    if (!isSessionCurrent(sessionToken)) return;
+    if (!modules) return toast(navigator.onLine === false ? t("chat.needsConnection") : "Could not start voice input.");
+    const [{ startLiveDictation }, { appendDictation }] = modules;
     const target = draft;
     const baseText = target.getSnapshot().text;
     let written = baseText;
+    let hadText = false;
+    let sessionEnded = false;
+    let endReason: DictationEndReason = "user-stop";
+    const startedAt = Date.now();
     let session: LiveDictation | null = null;
+    let unwatchDraft: (() => void) | undefined;
     const handle = {
       // The second tap stops the microphone; the last phrase still arrives, so wait for it.
-      stop: () => { setTranscribing(true); session?.stop(); },
-      abort: () => session?.cancel(),
+      stop: () => { endReason = "user-stop"; setTranscribing(true); session?.stop(); },
+      abort: (reason: DictationEndReason = "unmount") => { endReason = reason; session?.cancel(); },
     };
     try {
       session = await startLiveDictation({
         lang: currentLang,
+        signal,
         onText: (spoken) => {
-          // Typing or sending while dictating wins: stop rather than overwrite the draft.
-          if (target.getSnapshot().text !== written) { session?.stop(); return; }
+          if (!isSessionCurrent(sessionToken)) { session?.cancel(); return; }
+          // Typing or sending while dictating wins: end it now rather than overwrite the draft or wait for words nobody will see.
+          if (target.getSnapshot().text !== written) { endReason = "draft-changed"; session?.cancel(); return; }
+          hadText = true;
           written = appendDictation(baseText, spoken, currentLang);
           target.setText(written);
         },
-        onError: (message) => toast(message),
-        onLimit: () => toast("Dictation stopped after 5 minutes."),
+        onError: (message) => {
+          if (!isSessionCurrent(sessionToken)) return;
+          endReason = "fatal-error";
+          logDictation("error", { engine, lang: currentLang, code: "live-error", fatal: true, restartCount: 0 });
+          if (mounted.current) toast(message);
+        },
+        onLimit: () => { if (isSessionCurrent(sessionToken)) toast("Dictation stopped after 5 minutes."); },
         onEnd: () => {
+          sessionEnded = true;
+          unwatchDraft?.();
+          logDictation("end", { engine, lang: currentLang, reason: endReason, durationMs: Math.max(0, Date.now() - startedAt), restartCount: 0, hadText });
           if (activeRec.current === handle) activeRec.current = null;
           if (mounted.current) { setListening(false); setTranscribing(false); }
         },
       });
-    } catch (e: any) { return toast(`Could not start voice input: ${e?.message || e}`); }
-    if (!mounted.current) return session.cancel();
+    } catch (e: any) {
+      if (!isSessionCurrent(sessionToken)) return;
+      logDictation("error", { engine, lang: currentLang, code: "start-failed", fatal: true, restartCount: 0 });
+      logDictation("end", { engine, lang: currentLang, reason: "start-error", durationMs: 0, restartCount: 0, hadText: false });
+      return toast(`Could not start voice input: ${e?.message || e}`);
+    }
+    if (!isSessionCurrent(sessionToken)) { endReason = "unmount"; session.cancel(); return; }
+    if (sessionEnded || session.active === false) return;
+    unwatchDraft = target.subscribe(() => {
+      if (target.getSnapshot().text !== written) { endReason = "draft-changed"; session?.cancel(); }
+    });
+    logDictation("start", { engine, lang: currentLang });
     activeRec.current = handle;
     setListening(true);
   };
 
   /** Records until the second tap, then T3 Code or a hosted model transcribes it and the text joins the draft. */
-  const dictateRecorded = async (currentLang: string, transcribeRecording: (pcm: Float32Array) => Promise<string>, failure: string) => {
+  const dictateRecorded = async (currentLang: string, engine: DictationEngineId, transcribeRecording: (pcm: Float32Array) => Promise<string>, failure: string, sessionToken: number) => {
     const problem = await requestMicrophone();
-    if (problem) return toast(problem);
+    if (!isSessionCurrent(sessionToken)) return;
+    if (problem) {
+      logDictation("error", { engine, lang: currentLang, code: "mic-probe-failed", fatal: true, restartCount: 0 });
+      logDictation("end", { engine, lang: currentLang, reason: "start-error", durationMs: 0, restartCount: 0, hadText: false });
+      return toast(problem);
+    }
+    const speechMod = await import("../lib/t3Speech").catch(() => null);
+    if (!isSessionCurrent(sessionToken)) return;
+    if (!speechMod) return toast(navigator.onLine === false ? t("chat.needsConnection") : "Could not start voice input.");
+    const { appendDictation, SPEECH_SAMPLE_RATE, startRecording } = speechMod;
     const target = draft;
     let finished = false;
-    const finish = async () => {
+    const startedAt = Date.now();
+    const finish = async (reason: DictationEndReason = "user-stop") => {
       if (finished) return;
       finished = true;
       if (activeRec.current === handle) activeRec.current = null;
-      setListening(false);
-      setTranscribing(true);
+      if (mounted.current) {
+        setListening(false);
+        setTranscribing(true);
+      }
+      let hadText = false;
+      let finalReason = reason;
       try {
         const pcm = await recording!.stop();
         if (pcm.length < SPEECH_SAMPLE_RATE / 4) return toast(`Didn't hear anything (${currentLang})`);
         const spoken = await transcribeRecording(pcm);
         if (!spoken) return toast(`Didn't hear anything (${currentLang})`);
+        hadText = true;
         target.setText(appendDictation(target.getSnapshot().text, spoken, currentLang));
       } catch (e: any) {
+        finalReason = "fatal-error";
+        logDictation("error", { engine, lang: currentLang, code: "transcribe-failed", fatal: true, restartCount: 0 });
         toast(e?.message || failure);
-      } finally { setTranscribing(false); }
+      } finally {
+        logDictation("end", { engine, lang: currentLang, reason: finalReason, durationMs: Math.max(0, Date.now() - startedAt), restartCount: 0, hadText });
+        if (mounted.current) setTranscribing(false);
+      }
     };
-    const handle = { stop: () => void finish(), abort: () => { finished = true; recording?.cancel(); } };
+    const handle = {
+      stop: () => void finish("user-stop"),
+      abort: (reason: DictationEndReason = "unmount") => {
+        if (finished) return;
+        finished = true;
+        recording?.cancel();
+        logDictation("end", { engine, lang: currentLang, reason, durationMs: Math.max(0, Date.now() - startedAt), restartCount: 0, hadText: false });
+      },
+    };
     let recording: Recording | null = null;
-    try { recording = await startRecording(() => void finish()); }
-    catch (e: any) { return toast(`Could not start voice input: ${e?.message || e}`); }
-    if (!mounted.current) return recording.cancel();
+    try { recording = await startRecording(() => void finish("user-stop")); }
+    catch (e: any) {
+      if (!isSessionCurrent(sessionToken)) return;
+      logDictation("error", { engine, lang: currentLang, code: "start-failed", fatal: true, restartCount: 0 });
+      logDictation("end", { engine, lang: currentLang, reason: "start-error", durationMs: 0, restartCount: 0, hadText: false });
+      return toast(`Could not start voice input: ${e?.message || e}`);
+    }
+    if (!isSessionCurrent(sessionToken)) return recording.cancel();
+    logDictation("start", { engine, lang: currentLang });
     activeRec.current = handle;
     setListening(true);
   };
 
+  const placeholder = question && !atts.length && !replyTo && !fresh
+    ? t("cards.question.yourAnswer")
+    : !mobile && shownSuggestion ? shownSuggestion
+    : embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name });
   return (
     <div className="chat-composer shrink-0 px-5 pb-5">
-      <div
-        className="composer-content mx-auto w-full max-w-[820px]"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
-        }}
-      >
+      {!archived && <ComposerFileDrop textarea={ta} onFiles={addFiles} activate={focus.onPointerDown}
+        target={!embedded && threadId === botMainThreadKey(bot) ? `bot:${bot.slug}` : undefined} />}
+      <div className="composer-content mx-auto w-full max-w-[820px]">
+        {showChatLimits && mainThread && !embedded && !offline && !archived && !workspaceEnvironment(threadId) && usageProvider && (
+          <ChatLimits instanceId={usageProvider.instanceId} />
+        )}
         <div ref={shellRef} className="composer-shell relative rounded-[22px] border border-line bg-elevated focus-within:border-line-strong">
           {mention && !archived && suggestions.length > 0 && (
             <MentionMenu
@@ -419,16 +654,16 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
           )}
           <div className="px-3"><WorkFeedback action={specialSend} /></div>
           {threadId && <Outbox threadId={threadId} offline={offline} />}
-          {sending && <p role="status" className="px-3 text-[12px] text-muted">{t("chat.composer.sending")}</p>}
+          {sending && <p role="status" className="px-3 pt-2 text-[12px] text-fg">{t("chat.composer.sending")}</p>}
           {failed.map((message) => (
-            <div key={message.id} role="group" aria-label={t("chat.composer.unsentGroupAria")} className="min-w-0 border-b border-line px-3 py-2 text-[12.5px]">
-              <p className="text-danger">{t("chat.composer.deliveryNotConfirmed")}</p>
-              <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words">{parseReply(message.text).text}</p>
+            <div key={message.id} role="group" aria-label={t("chat.composer.unsentGroupAria")} className="notice m-1 min-w-0">
+              <p role="alert" className="flex w-full items-center gap-2 font-medium"><TriangleAlert className="notice-icon" size={16} aria-hidden="true" />{t("chat.composer.deliveryNotConfirmed")}</p>
+              <p className="w-full max-h-24 overflow-y-auto whitespace-pre-wrap break-words">{parseReply(message.text).text}</p>
               {message.attachments.map((attachment) => <p key={attachment.id} className="truncate">{attachment.name}</p>)}
-              <div className="flex flex-wrap gap-3 pt-1">
-                <button disabled={sending} onClick={() => draft.retry(message.id)} aria-label={t("chat.composer.retryMessageAria")} className="hover:underline disabled:opacity-50">{t("common.retry")}</button>
+              <div className="flex w-full flex-wrap gap-3 pt-1">
+                <button disabled={sending} onClick={() => draft.retry(message.id)} aria-label={t("chat.composer.retryMessageAria")} className="rounded-full bg-pill px-4 text-pill-fg hover:opacity-90 disabled:opacity-50">{t("common.retry")}</button>
                 <button disabled={sending || !!text || atts.length > 0} onClick={() => draft.restore(message.id)} aria-label={t("chat.composer.editMessageAria")} className="hover:underline disabled:opacity-50">{(text || atts.length > 0) ? t("chat.composer.editClearDraftFirst") : t("common.edit")}</button>
-                <button onClick={() => draft.discard(message.id)} aria-label={t("chat.composer.discardMessageAria")} className="text-muted hover:underline">{t("common.discard")}</button>
+                <button onClick={() => draft.discard(message.id)} aria-label={t("chat.composer.discardMessageAria")} className="hover:underline">{t("common.discard")}</button>
               </div>
             </div>
           ))}
@@ -470,12 +705,19 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
           {fresh && freshOn && <div className="composer-reply composer-fresh" role="status"><span>{t("chat.composer.startFreshNotice", { bot: bot.name })}</span><button type="button" aria-label={t("chat.composer.keepCurrentSession")} title={t("chat.composer.keepCurrentSession")} onClick={() => setFresh(false)}><X size={16} aria-hidden="true" /></button></div>}
           {replyTo && <div className="composer-reply"><span title={replyText(replyTo)}>{replyLabel(replyText(replyTo))}</span><button type="button" aria-label={t("chat.composer.cancelReply")} onClick={() => setReply(null)}><X size={16} aria-hidden="true" /></button></div>}
           {offline && (
-            <div className="composer-offline flex flex-wrap items-center justify-between gap-x-2 px-3 pt-1.5 text-[11.5px] text-muted">
+            <div className="composer-offline flex flex-wrap items-center justify-between gap-x-2 px-3 pt-1.5 text-[12px] text-fg">
               <span>{t("chat.composer.offlineDraftNotice")}</span>
               {canQueue && <button type="button" className="min-h-8 font-medium text-fg underline" onClick={() => draft.submit({ asMessage: true })}>{t("chat.outbox.queue")}</button>}
             </div>
           )}
-          <div className="composer-controls flex items-end gap-1.5 p-1.5" data-expanded={replying}>
+          {/* Phones have no Tab, so the suggestion itself is the button. */}
+          {mobile && shownSuggestion && (
+            <button type="button" className="composer-suggestion" aria-label={`${t("chat.composer.useSuggestion")}: ${shownSuggestion}`} title={t("chat.composer.useSuggestion")} onClick={acceptSuggestion}>
+              <Sparkles size={14} aria-hidden="true" />
+              <span>{shownSuggestion}</span>
+            </button>
+          )}
+          <div className="composer-controls flex items-end gap-1.5 p-1.5" data-expanded={replying} data-stacked={stacked}>
             <ComposerActions mobile={mobile} onFiles={addFiles} actions={composerActions} resetKey={`${bot.slug}:${threadId ?? ""}`} />
             <textarea
               ref={ta}
@@ -556,6 +798,13 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                     return;
                   }
                 }
+                // Unmodified Tab fills in T3 Code's suggestion without sending, as Tab does in T3 Code itself.
+                // The @ menu above keeps Tab while it is open, since picking a Bot comes first.
+                if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && shownSuggestion) {
+                  e.preventDefault();
+                  acceptSuggestion();
+                  return;
+                }
                 // A new line in a list item continues the list: Shift+Enter on desktop, Enter on mobile.
                 if (e.key === "Enter" && (mobile || e.shiftKey)) {
                   const el = e.currentTarget;
@@ -571,10 +820,11 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                   submit();
                 }
               }}
-              placeholder={embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
-              className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
+              placeholder={placeholder}
+              aria-label={placeholder}
+              className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none"
             />
-            {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-danger text-white hover:bg-danger hover:text-white animate-pulse" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>
+            {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening || pendingStart} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>
               {transcribing ? <Spinner /> : <Mic size={16} />}
             </IconButton>}
             {threadId && running && <StopAllButton threadId={threadId} working={working} />}

@@ -6,6 +6,8 @@ import {
   getBundledCatalogFallback,
   safeParseCatalogIndex,
   type CatalogConnector,
+  type CatalogHttpAuth,
+  type CatalogHttpConnector,
   type CatalogResponse,
   type CatalogTemplate,
   type ExportBotTemplateInput,
@@ -34,6 +36,8 @@ export {
   templateToBotCreatePayload,
   type BotCreateFromTemplatePayload,
   type CatalogAuthor,
+  type CatalogClientRegistration,
+  type CatalogHttpAuth,
   type CatalogAvatarPreset,
   type CatalogConnector,
   type CatalogConnectorCategory,
@@ -141,20 +145,23 @@ export async function exportCatalogTemplate(input: ExportBotTemplateInput): Prom
   };
 }
 
-/** Converts a catalog connector (+ explicitly reviewed stdio args/env) into a T3 McpServerInput payload. */
+/** Converts a catalog connector (+ explicitly reviewed stdio args/env, or a manual OAuth client) into a T3 McpServerInput payload. */
 export function connectorToMcpInput(
   connector: CatalogConnector,
   reviewed?: {
     args?: string[];
     env?: Record<string, McpValueInput>;
     headers?: Record<string, McpValueInput>;
+    oauth?: { clientId: string; clientSecret?: string };
   },
 ): McpServerInput {
   if (connector.transport === "http") {
+    const oauth = manualOAuthInput(connector, reviewed?.oauth);
     return {
       enabled: true,
       url: connector.url,
       ...(reviewed?.headers && Object.keys(reviewed.headers).length > 0 ? { headers: reviewed.headers } : {}),
+      ...(oauth ? { oauth } : {}),
     };
   }
   return {
@@ -163,4 +170,28 @@ export function connectorToMcpInput(
     args: reviewed?.args ? [...reviewed.args] : [...connector.args],
     env: reviewed?.env ? { ...reviewed.env } : {},
   };
+}
+
+/** An OAuth client that only the user can register: the server is unusable without one, so it is never saved as-is. */
+export function needsManualOAuthSetup(
+  connector: CatalogConnector,
+): connector is CatalogHttpConnector & { auth: CatalogHttpAuth & { clientRegistration: "manual" } } {
+  return connector.transport === "http" && connector.auth.clientRegistration === "manual";
+}
+
+/** The `oauth` credentials for a manual connector, refusing a payload that would save a server nobody can sign in to. */
+function manualOAuthInput(
+  connector: CatalogHttpConnector,
+  entered: { clientId: string; clientSecret?: string } | undefined,
+): { clientId: string; clientSecret?: McpValueInput } | undefined {
+  if (!needsManualOAuthSetup(connector)) return undefined;
+  // Without the vendor's page there is no way for the user to create an app, so the server would be unusable.
+  if (!connector.auth.setupUrl) throw new Error(`${connector.name} has no OAuth setup page in the catalog yet, so it can't be connected.`);
+  const clientId = entered?.clientId.trim() ?? "";
+  if (!clientId) throw new Error(`${connector.name} needs an OAuth client ID from ${connector.vendor}.`);
+  const secret = entered?.clientSecret?.trim() ?? "";
+  if (connector.auth.clientSecretRequired && !secret) {
+    throw new Error(`${connector.name} needs the OAuth client secret from ${connector.vendor}.`);
+  }
+  return { clientId, ...(secret ? { clientSecret: { secret } as const } : {}) };
 }

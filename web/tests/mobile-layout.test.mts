@@ -71,8 +71,11 @@ const bundle = await buildOnce({
       export { createRoot } from "react-dom/client";
       export { Shell, useNarrow } from ${JSON.stringify(`${src}App.tsx`)};
       export { MOBILE_LAYOUT_QUERY } from ${JSON.stringify(`${src}lib/layout.ts`)};
+      export { Sidebar } from ${JSON.stringify(`${src}components/Sidebar.tsx`)};
+      export { ChatComposer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
+      export { ChatLimitsSetting } from ${JSON.stringify(`${src}components/ChatLimitsSetting.tsx`)};
       export { Details } from ${JSON.stringify(`${src}components/Details.tsx`)};
-      export { useApp } from ${JSON.stringify(`${src}store.ts`)};
+      export { useApp, dropInvalidExchange, openAppLink } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined,
     transform: (code, id) => isModule(id, `${src}App.tsx`) ? { code: `${code}\nexport { Shell, useNarrow };`, map: null } : undefined,
   }],
@@ -81,7 +84,7 @@ const bundle = await buildOnce({
 const directory = await mkdtemp(join(tmpdir(), "bot-mobile-layout-"));
 for (const output of bundle.output) { const file = join(directory, output.fileName); await mkdir(dirname(file), { recursive: true }); await writeFile(file, output.type === "chunk" ? output.code : output.source); }
 const filename = join(directory, "entry.mjs");
-const { createElement: h, act, createRoot, Shell, useNarrow, MOBILE_LAYOUT_QUERY, Details, useApp, t3 } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, createRoot, Shell, useNarrow, MOBILE_LAYOUT_QUERY, Sidebar, ChatComposer, ChatLimitsSetting, Details, useApp, dropInvalidExchange, openAppLink, t3 } = await import(pathToFileURL(filename).href);
 const sheets = await Promise.all(["index.css", "mobile-chat.css", "mobile-settings.css"].map(async (name) => ({
   name, css: postcss.parse(await readBundledCss(join(src, name))),
 })));
@@ -293,4 +296,182 @@ test("coarse landscape retains content scrolling and bounded Settings/dialog dec
   assert.equal(backdrop.nodes.find((declaration): declaration is Declaration => declaration.type === "decl" && declaration.prop === "height").value, "100dvh");
   assert.equal(computed(".settings-modal").maxWidth, "100%");
   assert.equal(computed(".dialog-body").overflowY, "auto");
+});
+
+test("bundled mobile cascade keeps sheets, file viewer, and search aligned with --app-top/--app-height and keyboard state", () => {
+  viewport(390, 844, "coarse");
+  const style = stylesForViewport();
+  document.documentElement.style.setProperty("--app-top", "24px");
+  document.documentElement.style.setProperty("--app-height", "520px");
+  host.innerHTML = [
+    '<div class="bot-modal-backdrop workspace-page-backdrop"><div data-bot-modal class="workspace-page-sheet"><div class="bot-modal-header"></div></div></div>',
+    '<div class="bot-modal-backdrop"><div data-bot-modal class="search-dialog"><div class="search-results"></div><div class="search-field"></div></div></div>',
+    '<div class="bot-modal-backdrop"><div data-bot-modal class="settings-modal"><div class="settings-content"></div></div></div>',
+    '<div class="import-workspace-footer"></div>',
+  ].join("");
+  try {
+    const computed = (selector: string) => getComputedStyle(host.querySelector(selector)!);
+    // workspace-page-backdrop wins over layout.css's padding: 0 and lowers its header to 60px.
+    const workspaceBackdrop = host.querySelector(".bot-modal-backdrop.workspace-page-backdrop");
+    workspaceBackdrop.style.setProperty("--dialog-top", "59px");
+    assert.equal(getComputedStyle(workspaceBackdrop).paddingTop, "59px");
+    assert.equal(getComputedStyle(workspaceBackdrop).top, "24px");
+    assert.equal(getComputedStyle(workspaceBackdrop).height, "520px");
+    assert.equal(computed(".workspace-page-sheet > .bot-modal-header").minHeight, "60px");
+    assert.equal(computed(".search-results").paddingTop, "16px");
+
+    // Keyboard open trims bottom home-indicator padding on active sheets.
+    document.documentElement.dataset.keyboard = "open";
+    assert.equal(computed(".search-field").paddingBottom, "14px");
+    assert.equal(computed(".settings-modal .settings-content").paddingBottom, "16px");
+    assert.equal(computed(".import-workspace-footer").paddingBottom, "12px");
+  } finally {
+    delete document.documentElement.dataset.keyboard;
+    document.documentElement.style.removeProperty("--app-top");
+    document.documentElement.style.removeProperty("--app-height");
+    style.remove();
+  }
+});
+
+test("mobile quota follows the active model without rereading provider data", async () => {
+  const model = (instanceId: string) => ({ instanceId, model: "example" });
+  const providers = ["default", "bot", "project", "thread"].map((instanceId, index) => ({
+    instanceId, displayName: instanceId, driver: "codex", models: [],
+    usageLimits: { windows: [{ id: "weekly", usedPercent: 10 + index }] },
+  }));
+  let reads = 0;
+  const call = t3.call;
+  t3.call = async method => {
+    if (method !== "server.getConfig") return call(method);
+    reads++;
+    return { providers };
+  };
+  useApp.setState({ providers, settings: { ...useApp.getState().settings, defaultModel: model("default") } });
+  await act(async () => root.render(h(Sidebar, { wide: true })));
+  const reading = () => host.querySelector("[data-chat-limits]")?.textContent;
+  assert.equal(reading(), undefined, "hidden by default until opted in");
+  assert.equal(reads, 0, "does not read provider data while opted out");
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: true } }));
+  assert.match(reading(), /default.*90%/);
+  await act(async () => useApp.setState({ bots: { example: { ...bot, primary: true, projectId: "p", model: model("bot") } } }));
+  assert.match(reading(), /bot.*89%/);
+  await act(async () => useApp.setState({ projects: { p: { id: "p", defaultModelSelection: model("project") } } }));
+  assert.match(reading(), /project.*88%/);
+  await act(async () => useApp.setState({ threads: { main: { id: "main", modelSelection: model("thread") } } }));
+  assert.match(reading(), /thread.*87%/);
+  assert.equal(reads, 1);
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: false } }));
+  assert.equal(reading(), undefined, "Settings → Usage can turn it back off");
+});
+
+test("chat limits strip and settings toggle default off and show when opted in", async () => {
+  const model = { instanceId: "codex", model: "example" };
+  const providers = [{
+    instanceId: "codex", displayName: "Codex", driver: "codex", models: [],
+    usageLimits: { windows: [{ id: "weekly", usedPercent: 25 }] },
+  }];
+  const call = t3.call;
+  t3.call = async (method) => method === "server.getConfig" ? { providers } : call(method);
+  const composerBot = { ...bot, model };
+  useApp.setState({ providers, bots: { example: composerBot }, settings: { ...useApp.getState().settings } });
+
+  await act(async () => root.render(h(ChatLimitsSetting)));
+  const toggle = () => host.querySelector('button[role="switch"]');
+  assert.equal(toggle()?.getAttribute("aria-checked"), "false", "switch is off when showChatLimits is omitted");
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: true } }));
+  assert.equal(toggle()?.getAttribute("aria-checked"), "true", "switch is on when showChatLimits is true");
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: false } }));
+  assert.equal(toggle()?.getAttribute("aria-checked"), "false", "switch is off when showChatLimits is false");
+
+  useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: undefined } });
+  await act(async () => root.render(h(ChatComposer, {
+    bot: composerBot, threadId: "main", working: false, embedded: false, offline: false, inVoiceChat: false, onVoiceChat: () => {},
+  })));
+  const reading = () => host.querySelector("[data-chat-limits]")?.textContent;
+  assert.equal(reading(), undefined, "composer limits strip is hidden by default when unset");
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: true } }));
+  assert.match(reading(), /Codex.*75%/, "composer limits strip renders when opted in");
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: false } }));
+  assert.equal(reading(), undefined, "composer limits strip hides when turned off");
+});
+
+test("#555: an exchange opened straight from a link closes to its chat in place, never back out of the app", async () => {
+  viewport(1440, 900, "fine");
+  const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
+  useApp.setState({ bots: { example: bot, peer }, exchangeBotSlug: "peer" });
+  const back = history.back;
+  let backs = 0;
+  history.back = () => { backs++; };
+  try {
+    await act(async () => root.render(h(Shell)));
+    // The linked exchange closes (here its overlay can't load, as it can't without a connection; or by Close).
+    await act(async () => useApp.setState({ exchangeBotSlug: null }));
+    assert.equal(backs, 0, "nothing of this app is under the linked exchange");
+    assert.notEqual(history.state?.view, "exchange");
+    assert.doesNotMatch(location.search, /exchange=/u);
+  } finally {
+    history.back = back;
+  }
+});
+
+test("#555: on a phone, an exchange that turns out to be with the Bot itself returns to its chat, never to the Bot list or a second copy", async () => {
+  viewport(390, 844, "coarse");
+  const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
+  useApp.setState({ bots: { example: bot, peer }, exchangeBotSlug: null });
+  await act(async () => root.render(h(Shell)));
+  const back = history.back;
+  let backs = 0;
+  history.back = () => { backs++; };
+  try {
+    // Opened over the chat: going back returns to that chat entry, so there is no duplicate to swipe past.
+    await act(async () => {
+      useApp.setState({ exchangeBotSlug: "peer" });
+      assert.equal(history.state?.view, "exchange");
+      dropInvalidExchange();
+    });
+    assert.equal(backs, 1);
+    // Opened over the Bot list (a cold link): the chat takes its place, never a step back to the list.
+    await act(async () => {
+      useApp.setState({ exchangeBotSlug: "peer" });
+      history.replaceState({ ...history.state, under: "list" }, "");
+      dropInvalidExchange();
+    });
+    assert.equal(backs, 1, "not back to the Bot list");
+    assert.equal(history.state?.view, "chat");
+    assert.doesNotMatch(location.search, /exchange=/u);
+  } finally {
+    history.back = back;
+  }
+});
+
+test("#555: a link or Forward to an exchange that names no other Bot opens the chat and rewrites the entry", async () => {
+  viewport(390, 844, "coarse");
+  const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
+  const copy = { ...bot, slug: "example-copy", name: "Example copy" };
+  useApp.setState({ auth: "ready", bots: { example: bot, peer, "example-copy": copy }, selectedThreadId: null, exchangeBotSlug: null });
+  await act(async () => root.render(h(Shell)));
+  const back = history.back;
+  let backs = 0;
+  history.back = () => { backs++; };
+  try {
+    // A link, with an exchange open over the Bot list, names two records of one chat: the chat takes the entry.
+    await act(async () => {
+      useApp.setState({ exchangeBotSlug: "peer" });
+      history.replaceState({ ...history.state, under: "list" }, "");
+      assert.equal(openAppLink("/?bot=example&exchange=example-copy"), true);
+    });
+    assert.equal(useApp.getState().exchangeBotSlug, null);
+    assert.equal(backs, 0, "not back to the Bot list");
+    assert.equal(history.state?.view, "chat");
+    // Forward (or Back) onto an exchange entry that is no longer one: the chat, and the address says so.
+    await act(async () => {
+      history.pushState({ view: "exchange", slug: "example", threadId: null, otherSlug: "example-copy", under: "chat" }, "", "/?bot=example&exchange=example-copy");
+      window.dispatchEvent(new window.PopStateEvent("popstate", { state: history.state }));
+    });
+    assert.equal(useApp.getState().exchangeBotSlug, null);
+    assert.notEqual(history.state?.view, "exchange");
+    assert.doesNotMatch(location.search, /exchange=/u);
+  } finally {
+    history.back = back;
+  }
 });

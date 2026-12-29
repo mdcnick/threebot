@@ -94,9 +94,13 @@ async function tracked<T>(id: T3FeatureId, work: () => Promise<T>): Promise<T> {
 
 // ---------- shapes (as the gateway answers them) ----------
 
-/** `auto`: T3 finishes the step by itself (no "I've signed in" button). `consent`: accept before opening the page. */
+/**
+ * `auto`: T3 finishes the step by itself (no "I've signed in" button). `consent`: accept before opening the page.
+ * `callbackKind`: what a `pasteCallback` step takes back, the final address (`"url"`, the default) or a one-time code.
+ * `interactionId`: T3's id for the browser interaction; a replacement with the same page is still a new step.
+ */
 export type ProviderAuthStep =
-  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; consent?: boolean; auto?: true }
+  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; callbackKind?: "url" | "code"; interactionId?: string; consent?: boolean; auto?: true }
   | { kind: "device-code"; userCode: string; verificationUri: string; expiresAt: string | null; auto?: true }
   | { kind: "api-key"; label: string; helpUrl: string | null }
   | { kind: "credentials"; fields: Array<{ name: string; label: string; secret: boolean }> }
@@ -136,17 +140,26 @@ export type HostResources = { cpuPercent: number | null; memoryUsedBytes: number
 export type AgentMcpImportPlan = { key: string; agent: string; originalName: string; name: string; transport: "stdio" | "http"; command?: string; args?: string[]; url?: string; valuesToEnter: string[]; envReferences: string[]; warnings: string[] };
 export type AgentSession = { id: string; agent: string; title: string; workspaceRoot: string | null; messageCount: number; updatedAt: string | null };
 export type AcpRegistryProvider = { id: string; name: string; description: string; enabled: boolean; installed: boolean };
-export type ImportedFile = { name: string; text: string };
-/** A skill as the preview lists it: its name, and the paths of the files that come with it. */
-export type ImportedSkillDraft = { name: string; files?: Array<{ path: string }> };
+/**
+ * What to import from one category of one Bot: `all` minus a few keys, or `only` the listed ones (an empty
+ * `include` keeps nothing). Keys are opaque and only ever name an entry the preview showed.
+ */
+export type ImportCategorySelection = { mode: "all"; exclude: string[] } | { mode: "only"; include: string[] };
+export type ImportBotSelection = { botKey: string; skills?: ImportCategorySelection; memory?: ImportCategorySelection };
+/** A memory row: a bounded, text-only fragment of the file, and how big the whole file is. */
+export type PreviewMemory = { key: string; /** Every key a row groups: identical copies Hermes keeps in two places. */ keys?: string[]; name: string; preview: string; truncated: boolean; bytes: number };
+/** A skill row: what it is called and how many files come beside its `SKILL.md`. Its text never reaches here. */
+export type PreviewSkill = { key: string; name: string; description: string; supportFileCount: number; files?: Array<{ path: string }> };
 export type ImportSkipReason = "link" | "outside" | "too-large" | "unsupported" | "limit" | "unreadable" | "secret";
 export type ImportSkip = { path: string; reason: ImportSkipReason };
 export type ImportedBotDraft = {
   key: string;
   name: string;
+  /** Cut to what the dialog can show; the whole soul is written by the import, from disk. */
   instructions: string;
-  memory: ImportedFile[];
-  skills: ImportedSkillDraft[];
+  instructionsTruncated?: boolean;
+  memory: PreviewMemory[];
+  skills: PreviewSkill[];
   /** Support files that come along with this Bot's skills (references, scripts…). */
   skillFiles?: number;
   color: string | null;
@@ -155,9 +168,15 @@ export type ImportedBotDraft = {
   skippedMemory: number;
   skippedSkills: number;
   skippedSkillFiles?: number;
+  /** Parts of this Bot the import budget kept from the preview: it can be read alone. */
+  incomplete?: { bot?: boolean; skills?: boolean; memory?: boolean };
 };
 export type WorkspaceSource = "openclaw" | "hermes";
-export type WorkspacePreview = { source: WorkspaceSource; root: string; bots: ImportedBotDraft[]; skipped: ImportSkip[]; skippedTruncated?: boolean };
+export type WorkspacePreview = {
+  source: WorkspaceSource; root: string; bots: ImportedBotDraft[]; skipped: ImportSkip[]; skippedTruncated?: boolean;
+  /** Set when the answer reached the cap on memory preview text: later rows carry an empty fragment. */
+  previewCapReached?: boolean;
+};
 export type ImportedBotResult = {
   key: string;
   slug: string;
@@ -172,8 +191,11 @@ export type ImportedBotResult = {
   skippedSkillFiles?: number;
   skipped: ImportSkip[];
   skippedTruncated?: boolean;
+  /** Entries left out on purpose, apart from what the import couldn't read. */
+  excludedSkills?: number;
+  excludedMemory?: number;
 };
-export type NotImportedBotResult = { key: string; name: string; reason: "limit" | "link" | "empty" | "not-found"; skipped: ImportSkip[]; skippedTruncated?: boolean };
+export type NotImportedBotResult = { key: string; name: string; reason: "limit" | "link" | "empty" | "not-found" | "nothing-selected"; skipped: ImportSkip[]; skippedTruncated?: boolean };
 export type FailedBotResult = { key: string; name: string; slug?: string; error: string };
 export type WorkspaceImportResult = {
   imported: ImportedBotResult[];
@@ -207,7 +229,8 @@ export const t3Extensions = {
   authRespond: (id: string, answer: string | Record<string, string>) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/respond`, json("POST", typeof answer === "string" ? { value: answer } : { values: answer })),
   /** Accept (or decline) T3's browser step before the sign-in page opens. */
   authConsent: (id: string, action: "accept" | "decline" = "accept") => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/respond`, json("POST", { action })),
-  authComplete: (id: string, callbackUrl?: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/complete`, json("POST", callbackUrl ? { callbackUrl } : {})),
+  /** `interactionId`: the step the paste was for, so the gateway refuses (409) a paste for a step T3 has replaced. */
+  authComplete: (id: string, callbackUrl?: string, interactionId?: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/complete`, json("POST", { ...(callbackUrl ? { callbackUrl } : {}), ...(interactionId ? { interactionId } : {}) })),
   authCancel: (id: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/cancel`, json("POST", {})),
   mcpGateway: () => tracked("mcpGateway", () => extensionRequest<{ supported: boolean; enabled: boolean }>("/api/t3/mcp-gateway")),
   setMcpGateway: (enabled: boolean) => extensionRequest<{ enabled: boolean }>("/api/t3/mcp-gateway", json("PUT", { enabled })),
@@ -232,8 +255,9 @@ export const t3Extensions = {
   importAgentMcpServers: (items: Array<{ key: string; values: Record<string, string> }>) => tracked("agentMcpServers", () => extensionRequest<{ supported?: boolean; saved?: string[] }>("/api/import/agent-mcp-servers", json("POST", { items }))),
   agentSessions: () => tracked("agentSessions", () => extensionRequest<Maybe<"sessions", AgentSession[]>>("/api/import/agent-sessions")),
   importAgentSessions: (ids: string[]) => tracked("agentSessions", () => extensionRequest<{ supported?: boolean; bots?: Array<{ id: string; threadId: string; slug: string }> }>("/api/import/agent-sessions", json("POST", { ids }))),
-  previewWorkspace: (source: WorkspaceSource, root?: string) => extensionRequest<{ preview: WorkspacePreview }>("/api/import/workspace/preview", json("POST", { source, ...(root ? { root } : {}) })),
-  importWorkspace: (source: WorkspaceSource, keys: string[], root?: string) => extensionRequest<WorkspaceImportResult>("/api/import/workspace", json("POST", { source, keys, ...(root ? { root } : {}) })),
+  /** `keys` re-examines only those Bots with the whole budget ("Load this Bot's content"); absent reads them all. */
+  previewWorkspace: (source: WorkspaceSource, root?: string, keys?: string[]) => extensionRequest<{ preview: WorkspacePreview }>("/api/import/workspace/preview", json("POST", { source, ...(root ? { root } : {}), ...(keys ? { keys } : {}) })),
+  importWorkspace: (source: WorkspaceSource, keys: string[], root?: string, selections?: ImportBotSelection[]) => extensionRequest<WorkspaceImportResult>("/api/import/workspace", json("POST", { source, keys, ...(root ? { root } : {}), ...(selections?.length ? { selections } : {}) })),
 };
 
 /** Follow a provider sign-in: the gateway's SSE relay where the browser has EventSource, else polling. */

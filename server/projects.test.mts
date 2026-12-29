@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createDatabase } from "./db.mts";
+import { promises as fsp } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -251,6 +253,35 @@ test("the page's routes save as the user, refuse other websites and stream every
   await done();
 });
 
+test("a first read still out when a save lands can't wipe that save from the board", async (t) => {
+  const { store, file, done } = await board();
+  t.after(done);
+  // The live stream's hello reads the board without waiting its turn. Hold that first read of the
+  // file until a save has gone through, as a slow disk on a busy CI runner can.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const readFile = fsp.readFile;
+  let first = true;
+  t.mock.method(fsp, "readFile", async function (this: unknown, ...args: Parameters<typeof readFile>) {
+    if (first && String(args[0]) === file) {
+      first = false;
+      const result = readFile.apply(this, args).then((value) => ({ value }), (error: unknown) => ({ error }));
+      await held;
+      const settled = await result;
+      if ("error" in settled) throw settled.error;
+      return settled.value;
+    }
+    return readFile.apply(this, args);
+  });
+  const hello = store.snapshot();
+  const saving = store.save([{ kind: "task", title: "First" }], { type: "user" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  release();
+  await Promise.all([hello, saving]);
+  await store.save([{ kind: "task", title: "Second" }], bot);
+  assert.deepEqual((await store.snapshot()).items.map((item) => item.title).sort(), ["First", "Second"]);
+});
+
 test("same-origin checks accept the app behind a proxy and refuse cross-site writes", () => {
   assert.equal(sameOrigin({ headers: { host: "bot.example", origin: "https://bot.example" } }), true);
   assert.equal(sameOrigin({ headers: { host: "127.0.0.1:3781", "x-forwarded-host": "nas.tailnet.ts.net:8443", origin: "https://nas.tailnet.ts.net:8443" } }), true);
@@ -263,4 +294,34 @@ test("the Bot tool server still only answers local callers", async () => {
   const res = fakeResponse();
   await handleMcpHttp({ headers: { "cf-ray": "1" }, socket: { remoteAddress: "127.0.0.1" }, method: "POST" } as unknown as IncomingMessage, res as unknown as ServerResponse, { tools: {} as Parameters<typeof handleMcpHttp>[2]["tools"], resolveAuth: async () => ({ botSlug: null, legacy: true }), readBody: async () => ({}) });
   assert.equal(res.status, 403);
+});
+
+test("a failed edit or removal leaves items, activity and version at the last commit", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "projects-"));
+  const db = createDatabase(path.join(dir, "projects.db"));
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
+  const file = path.join(dir, "projects.json");
+  const store = createProjects({ file, db });
+  const { items: [parent] } = await store.save([
+    { kind: "project", title: "Home", ref: "home" },
+    { kind: "task", title: "Garden", parentId: "ref:home" },
+  ]);
+  const before = structuredClone(await store.snapshot());
+  const events: ProjectsEvent[] = [];
+  store.subscribe(event => events.push(event));
+  db.raw.exec("PRAGMA query_only = ON");
+  await assert.rejects(store.save([{ id: parent.id, title: "Changed" }]), /readonly/i);
+  assert.deepEqual(await store.snapshot(), before);
+  await assert.rejects(store.remove([parent.id]), /readonly/i);
+  assert.deepEqual(await store.snapshot(), before);
+  assert.deepEqual(events, []);
+  db.raw.exec("PRAGMA query_only = OFF");
+
+  await store.save([{ kind: "note", title: "Unrelated" }]);
+  const after = await createProjects({ file, db }).snapshot();
+  assert.equal(after.version, before.version + 1);
+  assert.equal(after.items.length, before.items.length + 1);
+  for (const item of before.items) assert.deepEqual(after.items.find(saved => saved.id === item.id), item);
+  assert.equal(after.activity.length, before.activity.length + 1);
+  assert.equal(after.activity.at(-1)!.seq, before.activity.at(-1)!.seq + 1);
 });

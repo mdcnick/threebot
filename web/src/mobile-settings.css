@@ -20,7 +20,7 @@
   }
 }
 .bot-modal-backdrop > [data-bot-modal] {
-  max-height: min(90vh, calc(100dvh - var(--dialog-top) - var(--dialog-bottom)));
+  max-height: min(90dvh, calc(100dvh - var(--dialog-top) - var(--dialog-bottom)));
   min-height: 0;
   overscroll-behavior: contain;
 }
@@ -68,8 +68,6 @@
     padding: 12px 16px max(24px, env(safe-area-inset-bottom, 0px));
     min-width: 0;
   }
-  .settings-modal .settings-header { display: flex; }
-  .settings-modal .settings-header button { position: static; inset: auto; display: grid; flex-shrink: 0; }
   .settings-modal .settings-content input { max-width: 100%; }
   .settings-modal .settings-home { padding-top: 4px; }
   .settings-modal .settings-content h2 { text-align: left; }
@@ -84,6 +82,9 @@
 .bot-modal-dismiss { order: 5; }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .bot-modal-backdrop {
+    top: var(--app-top, 0px);
+    bottom: auto;
+    height: var(--app-height, 100dvh);
     --dialog-top: env(safe-area-inset-top, 0px);
     --dialog-bottom: 0px;
     --dialog-left: 0px;
@@ -91,13 +92,19 @@
     padding: var(--dialog-top) 0 0;
     align-items: stretch;
   }
+  .bot-modal-backdrop.workspace-page-backdrop {
+    padding: var(--dialog-top) 0 0;
+  }
   .bot-modal-backdrop > [data-bot-modal], .bot-modal-backdrop > .settings-modal {
     position: static;
+    box-sizing: border-box;
     width: 100% !important;
     height: 100% !important;
     max-width: 100% !important;
     max-height: 100% !important;
     margin: 0 !important;
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
     border: 0;
     border-radius: 22px 22px 0 0;
     background: var(--bg-elevated);
@@ -128,6 +135,8 @@
   .bot-modal-title { font-size: 17px; font-weight: 500; }
   .bot-modal-header > button[aria-label="Back"] { order: -2; }
   .settings-modal .settings-content { padding: 8px 16px max(24px, env(safe-area-inset-bottom)); }
+  html[data-keyboard] .bot-modal-backdrop > [data-bot-modal].mcp-sign-in-sheet { padding-bottom: 0; }
+  html[data-keyboard] .settings-modal .settings-content { padding-bottom: 16px; }
   .settings-modal .settings-home { padding-top: 10px; }
   .settings-modal .settings-nav { display: none; }
   .settings-modal .settings-content input { max-width: 100%; }

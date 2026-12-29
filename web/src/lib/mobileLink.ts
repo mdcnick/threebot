@@ -7,6 +7,6 @@ export type MobileLink = { kind: "tailscale" | "cloudflare"; url: string } | { k
 export function mobileLink(state: AccessState): MobileLink {
   const ts = state.tailscale, tunnel = state.tunnel;
   if (ts.enabled && ts.url && ts.serving !== false) return { kind: "tailscale", url: ts.url };
-  if (tunnel.enabled && tunnel.url) return { kind: "cloudflare", url: tunnel.url };
+  if (!state.landingOnly && tunnel.enabled && tunnel.url) return { kind: "cloudflare", url: tunnel.url };
   return { kind: "none" };
 }

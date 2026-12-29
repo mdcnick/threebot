@@ -150,6 +150,68 @@ test('the page shows to-dos, projects and machines, and ticking a to-do saves it
   assert.deepEqual(save.body, { items: [{ id: 'task0002', status: 'done' }] });
 });
 
+test('ownership uses an explicit owner or a single linked Bot, never the creator', () => {
+  const bots = { ops: { name: 'Ops' } };
+  const task = item({ kind: 'task', createdBy: { type: 'bot', slug: 'ops' } });
+  const ops = { type: 'bot', slug: 'ops' };
+  const other = { type: 'bot', slug: 'other' };
+  assert.equal(b.taskOwner(task, bots), '');
+  assert.equal(b.taskOwner({ ...task, links: [ops, ops] }, bots), 'Ops');
+  assert.equal(b.taskOwner({ ...task, links: [ops, other] }, bots), '');
+  assert.equal(b.taskOwner({ ...task, links: [ops, other], fields: { owner: ' Sam ' } }, bots), 'Sam');
+});
+
+test('the owner filter follows reassignment and unassignment without duplicating shared tasks', async () => {
+  const task = item({ id: 'task0001', kind: 'task', title: 'Ship the page', area: 'personal',
+    createdBy: { type: 'bot', slug: 'ops' }, fields: { owner: 'Review' },
+    links: [{ type: 'bot', slug: 'ops' }, { type: 'bot', slug: 'review' }] });
+  const done = item({ ...task, id: 'task0004', title: 'Check layout', status: 'done', doneAt: new Date().toISOString() });
+  serve([task, done, item({ ...task, id: 'task0005', area: 'work', title: 'Check copy', fields: { owner: 'Ops' } })]);
+  await act(async () => root.render(h(b.ProjectsPage, { narrow: true })));
+  await settle();
+  const select = document.querySelector<HTMLSelectElement>('select[aria-label="Owner"]');
+  assert.ok(select);
+  const choose = async (name: string) => {
+    const option = [...select.options].find((o) => o.textContent === name);
+    assert.ok(option);
+    await act(async () => {
+      select.value = option.value;
+      select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+  };
+  const rows = () => [...document.querySelectorAll('.projects-tasks li')].map((el) => el.textContent.trim());
+  await choose('Review');
+  assert.deepEqual(rows(), ['Ship the page']);
+  assert.ok(document.querySelector('.projects-tasks [aria-expanded]'));
+  await choose('Ops');
+  assert.deepEqual(rows(), ['Check copy']);
+  assert.ok(!document.querySelector('.projects-tasks [aria-expanded]'));
+  await act(async () => button('personal').click());
+  assert.deepEqual(rows(), []);
+  const change = async (version: number, owner?: string) => act(async () => {
+    sources[0].emit('change', { version, items: [{ ...task, fields: { owner } }], removed: [], activity: [] });
+  });
+  await change(4, 'Ops');
+  assert.deepEqual(rows(), ['Ship the page']);
+  await change(5);
+  assert.deepEqual(rows(), []);
+  await choose('Unassigned');
+  assert.deepEqual(rows(), ['Ship the page']);
+  await choose('All owners');
+  assert.deepEqual(rows(), ['Ship the page']);
+  // Searching for a recently completed task keeps the To-do panel visible under All owners.
+  const search = document.querySelector<HTMLInputElement>('input[type="search"]');
+  assert.ok(search);
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(search), 'value')!.set!;
+    setter.call(search, 'Check layout');
+    search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  assert.ok(document.querySelector('.projects-tasks [aria-expanded]'));
+  assert.ok(!document.body.textContent.includes('Nothing on the board matches'));
+  assert.ok(calls.every((call) => call.method === 'GET'));
+});
+
 test('choosing an area narrows the board; machines stay', async () => {
   serve();
   await act(async () => root.render(h(b.ProjectsPage, { narrow: false })));
@@ -261,7 +323,7 @@ test('renders ProjectsPage in zh-CN at runtime', async () => {
   }, h(b.ProjectsPage, { narrow: false }))));
   await settle();
   const text = document.body.textContent ?? '';
-  for (const phrase of ['项目', '待办', '机器', '正在运行']) {
+  for (const phrase of ['项目', '待办', '机器', '正在运行', '全部负责人', '未分配']) {
     assert.ok(text.includes(phrase), `expected zh-CN phrase: ${phrase}`);
   }
   assert.ok(document.querySelector('[aria-label="将「Book movers」标记为已完成"]'), 'expected localized task checkbox aria-label');

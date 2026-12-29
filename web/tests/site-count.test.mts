@@ -60,7 +60,8 @@ test('pages map to the fixed page groups, with or without the /welcome/ prefix',
     '/': 'home', '/welcome/': 'home', '/docs/': 'docs', '/docs/themes/': 'docs',
     '/docs/github-daily-digest/': 'digest', '/docs/routines/': 'routines',
     '/docs/phone-access/': 'phone', '/docs/mobile-ios/': 'mobile', '/docs/mobile-android/': 'mobile',
-    '/docs/self-hosting/': 'hosting', '/docs/cloudflare-access/': 'hosting',
+    '/docs/self-hosting/': 'hosting', '/docs/cloudflare-access/': 'hosting', '/docs/home-server-routines/': 'hosting',
+    '/docs/existing-subscriptions/': 'docs', '/welcome/docs/home-server-routines/': 'hosting', '/stats/': 'other',
     '/vs/grok-bot/': 'compare', '/vs/openclaw/': 'compare', '/catalog/': 'catalog', '/welcome/catalog/': 'catalog',
     '/roadmap/': 'roadmap', '/hermes/': 'other', '/nope': 'other',
   };
@@ -199,7 +200,7 @@ test('a failing request never surfaces an error or blocks the page', async () =>
 
 const PUBLIC_PAGES = [
   'index.html', 'docs/index.html', 'docs/github-daily-digest/index.html', 'docs/phone-access/index.html', 'docs/routines/index.html',
-  'catalog/index.html', 'roadmap/index.html', 'vs/grok-bot/index.html', 'vs/openclaw/index.html', 'hermes/index.html',
+  'catalog/index.html', 'roadmap/index.html', 'vs/grok-bot/index.html', 'vs/openclaw/index.html', 'hermes/index.html', 'stats/index.html',
 ];
 
 test('every public page loads the counter once and discloses it in the footer', () => {
@@ -218,6 +219,61 @@ test('every public page loads the counter once and discloses it in the footer', 
   assert.match(privacy, /^## The threebot\.dev website$/m);
   for (const word of ['install_link', 'phone', 'Do Not Track', 'Global Privacy Control', 'events.swk.tools', 'no referrer', 'IDs']) assert.ok(privacy.includes(word), `PRIVACY.md mentions ${word}`);
   assert.ok(!/events\.threebot\.dev/.test(source + privacy + readFileSync(repo + 'scripts/sync-docs.mts', 'utf8')), 'no events.threebot.dev anywhere');
+});
+
+// Every HTML page in the sitemap, as its file under welcome/.
+const sitemapPages = () => [...readFileSync(site + 'sitemap.xml', 'utf8').matchAll(/<loc>https:\/\/threebot\.dev(\/[^<]*)<\/loc>/g)]
+  .map((m) => m[1])
+  .filter((path) => path.endsWith('/'))
+  .map((path) => ({ path, file: `${path.slice(1)}index.html` }));
+
+test('every page in the sitemap loads the counter once and maps to a page group the collector accepts', () => {
+  const pages = sitemapPages();
+  assert.ok(pages.length >= 30, 'the sitemap lists the site');
+  for (const { path, file } of pages) {
+    const html = readFileSync(site + file, 'utf8');
+    assert.equal(html.split('<script src="/welcome/img/count.js" defer></script>').length - 1, 1, `${file} loads count.js once`);
+    assert.ok(PAGES.includes(api.pageOf(path)), `${path} -> ${api.pageOf(path)} is in the collector's allowlist`);
+  }
+});
+
+test('the inline install box copies a command, counts it only through count.js, and keeps nothing', () => {
+  const box = readFileSync(site + 'img/install-box.js', 'utf8');
+  // The same contract as the home page: a copy counts only after the clipboard write succeeds.
+  assert.match(box, /await navigator\.clipboard\.writeText\([^\n]*\);[^\n]*window\.threebotCount\?\.\("install_copy"\)/);
+  assert.equal(box.match(/threebotCount/g)?.length, 2, 'one call (and the header comment), install_copy only');
+  assert.ok(!/fetch\(|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|indexedDB|document\.cookie|events\.swk\.tools/.test(box), 'no requests, storage or cookies');
+  const pages = sitemapPages().filter(({ path }) => /^\/(docs|catalog|roadmap|stats)\//.test(path));
+  assert.ok(pages.length >= 26, 'docs, catalog, roadmap and stats pages');
+  for (const { file } of pages) {
+    const html = readFileSync(site + file, 'utf8');
+    assert.equal(html.split('data-install-box').length - 1, 1, `${file} has one install box`);
+    const aside = html.slice(html.indexOf('<aside class="ib"'), html.indexOf('</aside>', html.indexOf('<aside class="ib"')));
+    assert.ok(aside.includes('<code>curl -fsSL https://threebot.dev/install.sh | sh</code>'), `${file} macOS and Linux command`);
+    assert.ok(aside.includes('<code>irm https://threebot.dev/install.ps1 | iex</code>'), `${file} Windows command`);
+    assert.equal(aside.split('data-ib-copy').length - 1, 2, `${file} a Copy button per command`);
+    // count.js counts these clicks itself: the release as "download", the home page's steps as "install_link".
+    assert.ok(aside.includes('href="https://github.com/swk-tools/threebot/releases/latest"'), `${file} latest release link`);
+    assert.equal(api.eventForLink('https://github.com/swk-tools/threebot/releases/latest', 'threebot.dev', 'docs'), 'download');
+    assert.ok(aside.includes('href="/#install"'), `${file} links the install steps`);
+    assert.ok(html.includes('<link rel="stylesheet" href="/welcome/img/install-box.css" />'), `${file} box styles`);
+    const script = html.indexOf('<script src="/welcome/img/install-box.js" defer></script>');
+    assert.ok(script > 0 && script < html.indexOf('<script src="/welcome/img/count.js" defer></script>'), `${file} box script, before count.js`);
+  }
+});
+
+test('the Google Search Console and Bing Webmaster Tools proofs are published verbatim at the site root, uncounted and unlisted', () => {
+  // Exact bytes: no trailing newline, a tab before <user>.
+  assert.equal(readFileSync(site + 'googledb55644e5764a378.html', 'utf8'), 'google-site-verification: googledb55644e5764a378.html');
+  assert.equal(readFileSync(site + 'BingSiteAuth.xml', 'utf8').replace(/\r\n/g, '\n'), '<?xml version="1.0"?>\n<users>\n\t<user>425AE3493216E58E9ABF371E92E89836</user>\n</users>');
+  const workflow = readFileSync(repo + '.github/workflows/landing.yml', 'utf8');
+  assert.match(workflow, /cp web\/public\/welcome\/googledb55644e5764a378\.html _site\/googledb55644e5764a378\.html/);
+  assert.match(workflow, /cp web\/public\/welcome\/BingSiteAuth\.xml _site\/BingSiteAuth\.xml/);
+  const sitemap = readFileSync(site + 'sitemap.xml', 'utf8');
+  assert.ok(!/google[0-9a-f]+\.html|BingSiteAuth/.test(sitemap), 'not in the sitemap');
+  const head = readFileSync(site + 'index.html', 'utf8').split('</head>')[0];
+  assert.match(head, /<meta name="google-site-verification" content="Kn0xrl7pFbAYy3NZLUPVzDrbXQvQJNoNC6C_GlqFyYA" \/>/);
+  assert.match(head, /<meta name="msvalidate\.01" content="425AE3493216E58E9ABF371E92E89836" \/>/);
 });
 
 test('the IndexNow ownership proof is a bare 32-character hex value published at the site root', () => {

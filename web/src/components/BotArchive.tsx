@@ -6,7 +6,7 @@ import { refreshBots, select } from "../store";
 import type { Bot } from "../lib/types";
 
 type Report = { included: string[]; excluded: string[]; redacted: string[]; warnings: string[] };
-type Preview = { name: string; label: string; shape: string; color: string; avatarImage?: string; avatarDefinition?: Bot["avatarDefinition"]; material?: Bot["material"]; instructions: string; memory: string; skills: string[]; report: Report };
+type Preview = { name: string; label: string; shape: string; color: string; avatarImage?: string; avatarAnimation?: string; avatarDefinition?: Bot["avatarDefinition"]; material?: Bot["material"]; instructions: string; memory: string; skills: string[]; report: Report };
 
 async function responseJson<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => ({}));
@@ -97,7 +97,7 @@ export function BotImportPreview({ onClose, onComplete }: { onClose: () => void;
       {busy && <p role="status" className="text-[13px]"><Spinner /> {preview ? "Importing…" : "Validating ZIP…"}</p>}
       {error && <p role="alert" className="font-semibold text-fg">{error}</p>}
       {preview && !report && <>
-        <div className="flex items-center gap-4"><Avatar shape={preview.shape} color={preview.color} material={preview.material} picture={preview.avatarImage} definition={preview.avatarDefinition} size={64} /><label className="flex-1 text-[13px]">Bot name<input autoFocus value={name} maxLength={100} onChange={e => setName(e.target.value)} className="mt-1 h-11 w-full rounded-xl border border-line bg-transparent px-3" /></label></div>
+        <div className="flex items-center gap-4"><Avatar shape={preview.shape} color={preview.color} material={preview.material} picture={preview.avatarImage} animation={preview.avatarAnimation} definition={preview.avatarDefinition} size={64} /><label className="flex-1 text-[13px]">Bot name<input autoFocus value={name} maxLength={100} onChange={e => setName(e.target.value)} className="mt-1 h-11 w-full rounded-xl border border-line bg-transparent px-3" /></label></div>
         <details><summary className="flex min-h-11 cursor-pointer items-center">Instructions</summary><pre className="mt-2 whitespace-pre-wrap break-words text-[12px]">{preview.instructions || "No instructions"}</pre></details>
         <details><summary className="flex min-h-11 cursor-pointer items-center">Memory</summary><pre className="mt-2 whitespace-pre-wrap break-words text-[12px]">{preview.memory || "No memory"}</pre></details>
         <div className="text-[13px]"><strong>Skills ({preview.skills.length})</strong>{preview.skills.map(skill => <div className="break-all" key={skill}>{skill}</div>)}</div>

@@ -2,7 +2,7 @@ import type { AvatarDefinition } from "open-bot-avatar";
 import { botScopedKey } from "./botThreads";
 import { threadTarget } from "./t3";
 import { importDefinition } from "./objectAvatars";
-import { AVATAR_DRAWING_TITLE, isAvatarDrawing, threadBusy } from "./sideChats";
+import { AVATAR_DRAWING_TITLE, DRAWING_JOB_TITLE, isAvatarDrawing, isDrawingJob, threadBusy } from "./sideChats";
 import type { ModelSelection, Provider, ProviderOptionSelection, Run, ThreadShell, TurnItem } from "./types";
 
 // "Draw it" is its own small job, not a turn of the Bot's conversation. It starts an empty thread in the
@@ -12,12 +12,9 @@ import type { ModelSelection, Provider, ProviderOptionSelection, Run, ThreadShel
 // drawing, so the job survives closing the editor, reloads and other devices. Older drawings were side
 // chats of the Bot's main thread; they still read the same way.
 
-export { isAvatarDrawing };
+export { DRAWING_JOB_TITLE, isAvatarDrawing, isDrawingJob };
 /** How many options one "Draw it" asks for, side by side. */
 export const DRAWING_OPTIONS = 3;
-/** The empty, archived thread a drawing's options hang off. Only the drawing uses it. */
-export const DRAWING_JOB_TITLE = "Avatar drawing job";
-export const isDrawingJob = (thread?: Pick<ThreadShell, "title"> | null) => thread?.title === DRAWING_JOB_TITLE;
 
 /** The whole description, so Try again asks for the same thing. The editor's input caps it at 200 characters. */
 export const drawingTitle = (description: string) => `${AVATAR_DRAWING_TITLE}${description.trim().replace(/\s+/g, " ")}`;

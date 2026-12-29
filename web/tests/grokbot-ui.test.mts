@@ -293,6 +293,8 @@ test("Sidebar centers Work and Create with secondary tools in menus in both styl
 
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Account menu"], .sidebar-account-footer button')!.click());
     const accountItems = labels('[role="menuitem"]');
+    const signOut = [...host.querySelectorAll('[role="menuitem"]')].find(item => item.textContent?.trim() === "Sign out");
+    assert.ok(signOut?.classList.contains("text-danger"), `${style}: Sign out uses the destructive menu treatment`);
     assert.ok(!accountItems.includes("More"), "Account does not duplicate Work and Create");
     for (const item of ["Settings", "Usage", "Apps", "Get Threebot for mobile", "What's new", "Sign out"]) assert.ok(accountItems.some((label) => label?.startsWith(item)), `${style}: account ${item} in ${accountItems.join(", ")}`);
   }

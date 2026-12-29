@@ -25,9 +25,10 @@ export interface StoredPassword { salt: string; hash: string; setAt: string }
 export interface AccessState {
   password?: StoredPassword;
   tailscale?:
-    | { enabled: true; port: number; httpsPort: number; users: string[] }
-    | { enabled: false; port?: number; httpsPort?: number; users?: string[] };
-  tunnel?: { enabled: boolean };
+    | { enabled: true; port: number; httpsPort: number; users: string[]; dnsName?: string }
+    | { enabled: false; port?: number; httpsPort?: number; users?: string[]; dnsName?: string };
+  /** A quick tunnel stays asked-for after a failed start, with the last failure kept so status can say it. */
+  tunnel?: { enabled: boolean; error?: string };
   /** The shared failover address. `port` is the loopback listener it was pointed at, so turning it off only clears our own route. */
   tailscaleService?: { enabled: boolean; name: string; httpsPort?: number; port?: number };
 }
@@ -179,7 +180,7 @@ export interface ServeConfig {
   Services?: Record<string, Pick<ServeConfig, "TCP" | "Web"> | null>;
 }
 
-const WEB_PORTS = [443, 8443, 8444, 8445, 9443];
+export const TAILSCALE_SERVE_HTTPS_PORTS = [443, 8443, 8444, 8445, 9443] as const;
 /** An HTTPS port already serving our listener, or the first one nothing else uses. */
 export function pickServePort(serveJson: ServeConfig | null | undefined, localUrl: string): { port: number; ours: boolean } | null {
   const web = (serveJson ?? {}).Web ?? {};
@@ -189,7 +190,7 @@ export function pickServePort(serveJson: ServeConfig | null | undefined, localUr
     used.add(port);
     if (conf?.Handlers?.["/"]?.Proxy === localUrl) return { port, ours: true };
   }
-  const free = WEB_PORTS.find((p) => !used.has(p));
+  const free = TAILSCALE_SERVE_HTTPS_PORTS.find((p) => !used.has(p));
   return free ? { port: free, ours: false } : null;
 }
 export function serveOwner(serveJson: ServeConfig | null | undefined, port: number): string | null {
@@ -369,7 +370,7 @@ const REGISTERED = /Registered tunnel connection/;
  */
 export function startQuickTunnel({ bin, localUrl, spawnImpl = spawn, timeoutMs = 60000, onExit = () => {} }: { bin: string; localUrl: string; spawnImpl?: TunnelSpawn; timeoutMs?: number; onExit?: (code: number | null) => void }): Promise<QuickTunnel> {
   return new Promise((resolve, reject) => {
-    const child = spawnImpl(bin, ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", localUrl], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawnImpl(bin, ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", localUrl], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let settled = false, tail = "", url: string | null = null, registered = false;
     const timer = setTimeout(() => { if (!settled) { settled = true; child.kill(); reject(new Error("cloudflared didn't hand out a link in time. Try again.")); } }, timeoutMs);
     const watch = (chunk: Buffer | string) => {
@@ -424,14 +425,17 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     const saved = await store.read();
     const ts = await tailscale.status();
     let tailnet: { url: string; serving: boolean } | null = null;
-    const savedPort = !envTailnet && saved.tailscale?.enabled ? saved.tailscale.httpsPort : undefined;
+    const savedServe = !envTailnet && saved.tailscale?.httpsPort ? {
+      httpsPort: saved.tailscale.httpsPort, dnsName: saved.tailscale.dnsName ?? ts.dnsName ?? null,
+    } : undefined;
+    const savedPort = saved.tailscale?.enabled ? savedServe?.httpsPort : undefined;
     const savedService = saved.tailscaleService;
     const up = Boolean(ts.installed && ts.running && ts.dnsName);
     // Asked once, and only when a saved route needs checking.
     const config = up && (envTailnet || savedPort || savedService?.enabled) ? await tailscale.serveConfig() : null;
     const listenerPort = exposure.tailnetPort;
-    if (config && ts.dnsName && (envTailnet || savedPort)) {
-      const activePort = listenerPort > 0 && ts.https !== false ? findHttpsServePort(config, ts.dnsName, listenerPort, savedPort) : null;
+    if (ts.dnsName && (envTailnet || savedPort)) {
+      const activePort = config && listenerPort > 0 && ts.https !== false ? findHttpsServePort(config, ts.dnsName, listenerPort, savedPort) : null;
       const httpsPort = savedPort ?? activePort;
       if (httpsPort) tailnet = { url: tailnetUrl(ts.dnsName, httpsPort), serving: activePort !== null };
     }
@@ -450,8 +454,12 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     };
     return {
       password: { set: await hasPassword(), fromEnv: Boolean(envPassword) },
-      tailscale: { ...ts, authUrl: ts.authUrl ?? null, enabled: Boolean(saved.tailscale?.enabled), fromEnv: envTailnet, users: saved.tailscale?.users ?? [...exposure.tailnetUsers], ...tailnet, service },
-      tunnel: { enabled: Boolean(saved.tunnel?.enabled), url: tunnel?.url ?? null, error: tunnelError, available: Boolean(tunnelBin()) },
+      tailscale: {
+        ...ts, authUrl: ts.authUrl ?? null, enabled: Boolean(saved.tailscale?.enabled), fromEnv: envTailnet,
+        users: saved.tailscale?.users ?? [...exposure.tailnetUsers], ...tailnet, savedServe,
+        savedServiceName: savedService?.name, service,
+      },
+      tunnel: { enabled: Boolean(saved.tunnel?.enabled), url: tunnel?.url ?? null, error: tunnelError ?? saved.tunnel?.error ?? null, available: Boolean(tunnelBin()) },
     };
   }
 
@@ -480,7 +488,7 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     const users = [ts.login.toLowerCase()];
     await openTailnet(port, users);
     if (!pick.ours) await tailscale.serve(pick.port, localUrl);
-    await store.update({ tailscale: { enabled: true, port, httpsPort: pick.port, users } });
+    await store.update({ tailscale: { enabled: true, port, httpsPort: pick.port, users, dnsName: ts.dnsName ?? undefined } });
     return { url: tailnetUrl(ts.dnsName!, pick.port) };
   }
 
@@ -549,34 +557,59 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
   }
 
   async function tunnelOn() {
-    if (!(await hasPassword())) throw Object.assign(new Error("A Cloudflare link is public. Set a password first."), { status: 409, code: "needs-password" });
     if (tunnel) return { url: tunnel.url };
-    let bin = tunnelBin();
-    if (!bin) bin = await installTunnelBin();
+    const saved = await store.read();
+    const wasEnabled = Boolean(saved.tunnel?.enabled);
+    // The previous link dies with the old cloudflared, so it is never handed out while a new one starts.
+    if (urlFile) await fs.rm(urlFile, { force: true });
     tunnelError = null;
-    const started = await startTunnel({
-      bin,
-      localUrl: `http://127.0.0.1:${localPort}`,
-      onExit: (code) => {
-        // Turning it off stops cloudflared too; only an exit nobody asked for is an error.
-        if (tunnel !== started) return;
-        tunnel = null;
-        if (urlFile) fs.rm(urlFile, { force: true }).catch(() => {});
-        tunnelError = `cloudflared stopped (${code}).`;
-        log.warn?.(`cloudflare tunnel stopped (${code})`);
-      },
-    });
+    if (wasEnabled && saved.tunnel?.error) {
+      await store.update({ tunnel: { enabled: true } });
+    }
+    let started: { url: string; stop: () => unknown };
+    try {
+      if (!(await hasPassword())) throw Object.assign(new Error("A Cloudflare link is public. Set a password first."), { status: 409, code: "needs-password" });
+      let bin = tunnelBin();
+      if (!bin) bin = await installTunnelBin();
+      started = await startTunnel({
+        bin,
+        localUrl: `http://127.0.0.1:${localPort}`,
+        onExit: (code) => {
+          // Turning it off stops cloudflared too; only an exit nobody asked for is an error.
+          if (tunnel !== started) return;
+          tunnel = null;
+          const message = `cloudflared stopped (${code}).`;
+          tunnelError = message;
+          log.warn?.(`cloudflare tunnel stopped (${code})`);
+          void serial(async () => {
+            if (tunnel) return;
+            if (urlFile) await fs.rm(urlFile, { force: true }).catch(() => {});
+            if ((await store.read()).tunnel?.enabled) {
+              await store.update({ tunnel: { enabled: true, error: message } }).catch(() => {});
+            }
+          })();
+        },
+      });
+    } catch (error) {
+      if (wasEnabled) {
+        tunnelError = (error as Error).message;
+        // On disk before the caller hears about it, so a `threebot tunnel status` running now reports it.
+        await store.update({ tunnel: { enabled: true, error: tunnelError } }).catch(() => {});
+      }
+      throw error;
+    }
     tunnel = started;
     await store.update({ tunnel: { enabled: true } });
     // `threebot tunnel status` reads the link from here.
-    if (urlFile) await fs.writeFile(urlFile, tunnel.url + "\n");
-    log.log?.(`cloudflare tunnel at ${tunnel.url}`);
-    return { url: tunnel.url };
+    if (urlFile && tunnel === started) await fs.writeFile(urlFile, started.url + "\n");
+    log.log?.(`cloudflare tunnel at ${started.url}`);
+    return { url: started.url };
   }
 
   async function tunnelOff() {
     const running = tunnel;
     tunnel = null;
+    tunnelError = null;
     running?.stop();
     if (urlFile) await fs.rm(urlFile, { force: true });
     await store.update({ tunnel: { enabled: false } });

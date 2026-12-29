@@ -145,6 +145,9 @@ async function seed(root: string, scenario = 'basic') {
     from: fixtureReleases(packageVersion).previous, url: `https://github.com/swk-tools/threebot/releases/tag/v${packageVersion}`, at: new Date().toISOString() } }) + '\n');
 }
 
+/** How long one fixture API request may take before it fails (see request()). */
+const REQUEST_TIMEOUT_MS = 20_000;
+
 export async function createFixture({ port = 0, scenario = 'basic', links, allowGlobalConfig = false }: { port?: number; scenario?: string; links?: FixtureLink[]; allowGlobalConfig?: boolean } = {}) {
   validateScenario(scenario);
   // mcp: a linked laptop whose work servers can be copied here.
@@ -183,9 +186,16 @@ export async function createFixture({ port = 0, scenario = 'basic', links, allow
     get executorUrl() { return executor?.origin ?? null; },
     get logs() { return logs; },
     async request(route: string, method = 'GET', body?: unknown) {
-      const response = await fetch(fixture.url + route, { method, signal: AbortSignal.timeout(5000),
-        headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-      return { status: response.status, body: await response.json() };
+      // Generous: on a loaded Windows CI runner a write that rewrites several Bots' files, or the
+      // first request after a restart, can take seconds. The test timeout still catches a hang.
+      const started = Date.now();
+      try {
+        const response = await fetch(fixture.url + route, { method, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+        return { status: response.status, body: await response.json() };
+      } catch (error) {
+        throw new Error(`${method} ${route} failed after ${Date.now() - started} ms: ${(error as Error).message}`, { cause: error });
+      }
     },
     async restart() {
       if (closed) throw new Error('Fixture already closed');
@@ -332,7 +342,7 @@ export async function smokeFixture(fixture: Fixture) {
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
-    console.log('Usage: node scripts/fixture.mts [--port PORT] [--scenario basic|interactions|executor|library|latest-t3|avatars|activity|adopt|release-notes|rooms|work|mcp|revert] [--check]\nInteractive: restart, reset, quit. Ctrl-C cleans up. --check runs API smoke checks and removes the fixture.');
+    console.log('Usage: node scripts/fixture.mts [--port PORT] [--scenario basic|interactions|executor|library|latest-t3|avatars|activity|adopt|release-notes|rooms|work|mcp|revert|topics] [--check]\nInteractive: restart, reset, quit. Ctrl-C cleans up. --check runs API smoke checks and removes the fixture.');
     return;
   }
   let port = 0;

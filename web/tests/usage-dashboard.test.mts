@@ -60,6 +60,8 @@ const bundle = await buildOnce({
             } from ${JSON.stringify(`${src}components/UsageDashboardCard.tsx`)};
             export { UsagePanel } from ${JSON.stringify(`${src}components/UsagePanel.tsx`)};
             export { ProviderUsageLimits, formatCountdown } from ${JSON.stringify(`${src}components/ProviderUsageLimits.tsx`)};
+            export { lowestUsageDetailTitle, percentLeftText, quotaVisibleText, quotaAriaText, quotaStatusText } from ${JSON.stringify(`${src}lib/usageLabels.ts`)};
+            export { describeQuotaWindow, lowestRemaining } from ${JSON.stringify(`${src}lib/usageApi.ts`)};
             export { resetT3Features } from ${JSON.stringify(`${src}lib/t3Extensions.ts`)};
             export { clearUsageDashboardCache } from ${JSON.stringify(`${src}lib/usageApi.ts`)};
             export { I18nProvider } from ${JSON.stringify(`${src}i18n/index.tsx`)};`
@@ -84,6 +86,13 @@ const {
   UsagePanel,
   ProviderUsageLimits,
   formatCountdown,
+  lowestUsageDetailTitle,
+  percentLeftText,
+  quotaVisibleText,
+  quotaAriaText,
+  quotaStatusText,
+  describeQuotaWindow,
+  lowestRemaining,
   resetT3Features,
   clearUsageDashboardCache,
   computeNiceAxis,
@@ -184,18 +193,21 @@ const click = async (el: Element | null) => {
   });
 };
 
-test("renders Grok-Bot style UsageDashboardCard with hero %, lab pills, reset badge, stacked bar, legend, and SVG stacked areas", async () => {
+test("renders Grok-Bot style UsageDashboardCard with token hero, lab pills, stacked bar, legend, and SVG stacked areas", async () => {
   await renderCard({ data: multiLabDashboard, defaultLab: "anthropic" });
 
   const card = host.querySelector<HTMLElement>('[data-usage-dashboard="ready"]');
   assert.ok(card, "card renders in ready state");
-  assert.equal(card.dataset.usageMode, "percent");
+  assert.equal(card.dataset.usageMode, "tokens");
   assert.equal(card.dataset.activeLab, "anthropic");
 
-  // Hero figure & subtitle match Dec 8 - Dec 15 weekly window
-  assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "36%");
-  assert.match(host.querySelector('[data-usage-subtitle="true"]')?.textContent ?? "", /of your weekly limit · Dec 8 – Dec 15/);
-  assert.equal(host.querySelector('[data-usage-reset-pill="true"]')?.textContent?.trim(), "Resets Dec 15");
+  // Hero figure is tokens over the rolling Dec 5 – Dec 11 window; no weekly-limit overlay or reset pill.
+  assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "1.0M tokens");
+  assert.match(host.querySelector('[data-usage-subtitle="true"]')?.textContent ?? "", /Dec 5 – Dec 11/);
+  assert.doesNotMatch(host.querySelector('[data-usage-subtitle="true"]')?.textContent ?? "", /weekly limit/);
+  assert.equal(host.querySelector('[data-usage-reset-pill="true"]'), null);
+  // Lab tabs carry no limit percentage any more.
+  assert.equal(host.querySelector('[data-lab-tab="anthropic"] .tabular-nums'), null);
 
   // Lab tabs only include active labs (All, Claude, Codex) — not Gemini/Grok/Other
   const tabs = [...host.querySelectorAll<HTMLButtonElement>("[data-lab-tab]")].map((el) => el.dataset.labTab);
@@ -209,12 +221,12 @@ test("renders Grok-Bot style UsageDashboardCard with hero %, lab pills, reset ba
   assert.match(youBar.getAttribute("style") ?? "", /#0a84ff|rgb\(10,\s*132,\s*255\)/i);
   assert.match(routineBar.getAttribute("style") ?? "", /#ff9f0a|rgb\(255,\s*159,\s*10\)/i);
 
-  // Colored dot legend shows You 16% and Routines 20%
+  // Colored dot legend shows token shares: You 44.4% -> 44%, Routines 55.6% -> 56%
   const legendText = host.querySelector('[data-usage-legend="true"]')?.textContent ?? "";
   assert.match(legendText, /You/);
-  assert.match(legendText, /16%/);
+  assert.match(legendText, /44%/);
   assert.match(legendText, /Routines/);
-  assert.match(legendText, /20%/);
+  assert.match(legendText, /56%/);
 
   // Pure SVG stacked area chart has valid cubic paths, 2px top strokes, gradients, gridlines & date labels
   const areas = [...host.querySelectorAll<SVGPathElement>("[data-usage-area]")];
@@ -233,8 +245,8 @@ test("renders Grok-Bot style UsageDashboardCard with hero %, lab pills, reset ba
     assert.equal(d.includes("NaN"), false, "stroke path never contains NaN");
   }
   const xLabels = [...host.querySelectorAll("[data-usage-xlabel]")].map((el) => el.textContent?.trim());
-  assert.equal(xLabels[0], "Dec 8");
-  assert.equal(xLabels[xLabels.length - 1], "Dec 15");
+  assert.equal(xLabels[0], "Dec 5");
+  assert.equal(xLabels[xLabels.length - 1], "Dec 11");
 });
 
 const groupSelector = () => host.querySelector<HTMLSelectElement>('select[aria-label="Group usage by"]')!;
@@ -251,8 +263,8 @@ async function chooseGroup(value: string) {
 test("switches cleanly between By source, By Bot (with real Bot accent colors), By lab, and Lab filter tabs", async () => {
   await renderCard({ data: multiLabDashboard, defaultLab: "all" });
 
-  // Initially on All + By source -> combined 30%
-  assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "30%");
+  // Initially on All + By source -> combined 1.4M tokens
+  assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "1.4M tokens");
   assert.equal(groupSelector().value, "source");
 
   // Switch to By Bot
@@ -274,11 +286,11 @@ test("switches cleanly between By source, By Bot (with real Bot accent colors), 
   assert.deepEqual(labLegendIds, ["anthropic", "openai"]);
   assert.equal(host.querySelectorAll("[data-usage-area]").length, 2);
 
-  // Switch lab tab from All -> Codex
+  // Switch lab tab from All -> Codex: token hero, still no reset pill.
   await click(host.querySelector('[data-lab-tab="openai"]'));
   assert.equal(host.querySelector('[data-lab-tab="openai"]')?.getAttribute("aria-selected"), "true");
-  assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "24%");
-  assert.equal(host.querySelector('[data-usage-reset-pill="true"]')?.textContent?.trim(), "Resets Dec 16");
+  assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "400k tokens");
+  assert.equal(host.querySelector('[data-usage-reset-pill="true"]'), null);
 
   // Switch back to By source on Codex tab
   await chooseGroup("source");
@@ -403,7 +415,7 @@ test("the Usage panel recovers cleanly on Retry without re-fetching when switchi
   // Switching to a preloaded lab tab uses cached `views` with zero extra network calls.
   await click(host.querySelector('[data-lab-tab="anthropic"]'));
   assert.equal(calls, 2);
-  assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "36%");
+  assert.equal(host.querySelector('[data-usage-hero="true"]')?.textContent?.trim(), "1.0M tokens");
 });
 
 test("supports By model grouping, cache % & in/out token detail, ledgerSince note, and in/out day tooltips", async () => {
@@ -432,8 +444,9 @@ test("supports By model grouping, cache % & in/out token detail, ledgerSince not
 
   await renderCard({ data: withLedgerSince, defaultLab: "anthropic" });
 
-  // Consistent >=80% warning badge on hero + cache % & in/out detail + Counting since note
-  assert.match(host.querySelector('[data-usage-warning="true"]')?.textContent ?? "", /Almost used/);
+  // Bot usage carries no quota warning any more; cache % & in/out detail + Counting since note remain.
+  assert.equal(host.querySelector('[data-usage-dashboard="ready"] [data-usage-warning="true"]'), null);
+  assert.doesNotMatch(host.querySelector('[data-usage-dashboard="ready"]')?.textContent ?? "", /Almost used|weekly limit/);
   assert.match(host.querySelector('[data-usage-token-detail="true"]')?.textContent ?? "", /630k in · 70\.0k out · 57% from cache/);
   assert.match(host.querySelector('[data-usage-ledger-since="true"]')?.textContent ?? "", /Counting since Dec 9/);
 
@@ -539,13 +552,24 @@ test("unified UsagePanel renders one coherent dashboard, one range control, grou
   assert.equal(host.querySelectorAll('[data-provider-limits="full"]').length, 1, "one unified grouped limits section renders");
   assert.equal(host.querySelector('[data-provider-limits="compact"]'), null, "no duplicate compact ProviderUsageLimits inside UsagePanel");
 
-  // Grouped Session & Weekly cards, consistent >=80% warning, external link, unavailable note, and reset credit button
-  assert.ok(host.querySelector('[data-limit-card="Session limits"]'));
-  assert.ok(host.querySelector('[data-limit-card="Weekly limits"]'));
+  // Provider limits render FIRST (above Bot usage), grouped by real provider -> account -> windows.
+  const panelText = host.textContent ?? "";
+  assert.ok(panelText.indexOf("Provider limits") >= 0 && panelText.indexOf("Provider limits") < panelText.indexOf("Bot usage"), "Provider limits precede Bot usage");
+  assert.match(panelText, /Remaining limits reported by each provider account/);
+  assert.match(panelText, /Tokens and estimated cost used by your bots, grouped by model family/);
+  assert.ok(host.querySelector('[data-provider-group="claudeAgent"]'), "Claude account grouped under its real driver");
+  assert.ok(host.querySelector('[data-provider-group="codex"]'));
+  assert.ok(host.querySelector('[data-provider-group="opencode"]'));
+  // Weekly window is 86% used = 14% left (Low) and sorts before the healthier Session window.
   const weeklyRow = host.querySelector('[data-limit-row="claude-main:weekly"]');
-  assert.match(weeklyRow?.textContent ?? "", /Almost used/);
-  assert.equal(weeklyRow?.querySelector('[role="meter"]')?.getAttribute("data-usage-warning"), "true");
+  assert.match(weeklyRow?.textContent ?? "", /14% left/);
+  assert.equal(weeklyRow?.querySelector('[data-usage-warning="true"]')?.textContent, "Low");
+  const weeklyMeter = weeklyRow?.querySelector('[role="meter"]');
+  assert.equal(weeklyMeter?.getAttribute("data-usage-warning"), "true");
+  assert.equal(weeklyMeter?.getAttribute("aria-valuenow"), "14");
+  assert.equal(weeklyMeter?.getAttribute("aria-valuetext"), "14% left, Low");
   const sessionRow = host.querySelector('[data-limit-row="claude-main:5h"]');
+  assert.match(sessionRow?.textContent ?? "", /66% left/);
   assert.equal(sessionRow?.querySelector('[role="meter"]')?.getAttribute("data-usage-warning"), "false");
 
   const manageLink = host.querySelector<HTMLAnchorElement>('a[href="https://claude.ai/settings/usage"]');
@@ -641,12 +665,18 @@ test("compact ProviderUsageLimits (Models settings view) uses consistent 80% war
   const compact = host.querySelector('[data-provider-limits="compact"]');
   assert.ok(compact, "compact mode renders");
 
-  // Consistent 80% warning on weekly (82%) — previously ProviderUsageLimits only warned at 90%!
+  // Weekly is 82% used = 18% left, which reads Low with a warn meter; Session stays healthy.
   const weeklyWin = host.querySelector('[data-limit-window="claude-main:weekly"]');
-  assert.match(weeklyWin?.textContent ?? "", /Almost used/);
-  assert.equal(weeklyWin?.querySelector('[role="meter"]')?.getAttribute("data-usage-warning"), "true");
+  assert.match(weeklyWin?.textContent ?? "", /18% left/);
+  assert.match(weeklyWin?.querySelector('[data-usage-warning="true"]')?.textContent ?? "", /\bLow\b/);
+  const weeklyMeter = weeklyWin?.querySelector('[role="meter"]');
+  assert.equal(weeklyMeter?.getAttribute("data-usage-warning"), "true");
+  assert.equal(weeklyMeter?.getAttribute("aria-valuenow"), "18");
+  assert.equal(weeklyMeter?.getAttribute("aria-valuetext"), "18% left, Low");
   const sessionWin = host.querySelector('[data-limit-window="claude-main:5h"]');
+  assert.match(sessionWin?.textContent ?? "", /75% left/);
   assert.equal(sessionWin?.querySelector('[role="meter"]')?.getAttribute("data-usage-warning"), "false");
+  assert.equal(sessionWin?.querySelector('[role="meter"]')?.getAttribute("aria-valuetext"), "75% left");
 
   // Single reset credit button per provider (not duplicated per window) + Manage usage link
   assert.equal(host.querySelectorAll('[data-reset-credit="claude-main"]').length, 1);
@@ -664,6 +694,42 @@ test("compact ProviderUsageLimits (Models settings view) uses consistent 80% war
     await Promise.resolve();
   });
   assert.equal(host.innerHTML, "", "compact view renders null when no active windows exist");
+});
+
+test("hub account rows show reset credits as a plain count and never a reset button", async () => {
+  resetT3Features();
+  const hub = {
+    id: "hub-0123456789abcdef",
+    name: "CLIProxyAPI · Codex · plus",
+    driver: "codex",
+    lab: "openai" as const,
+    windows: [
+      { id: "weekly", label: "Weekly", kind: "weekly" as const, usedPercent: 42, resetsAt: new Date(NOW + 3 * 86_400_000).toISOString(), startsAt: null, windowDays: 7 },
+    ],
+    checkedAt: "2026-12-11T11:55:00Z",
+    unavailable: false,
+    resetCredits: 2,
+    resetCreditReadOnly: true,
+    externalUrl: null,
+  };
+
+  await act(async () => {
+    root.render(h(ProviderUsageLimits, { providers: [hub], compact: true, now: () => NOW }));
+    await Promise.resolve();
+  });
+  const window = host.querySelector('[data-limit-window="hub-0123456789abcdef:weekly"]');
+  assert.match(window?.querySelector('[role="meter"]')?.getAttribute("aria-label") ?? "", /CLIProxyAPI · Codex · plus/);
+  assert.equal(host.querySelector("[data-reset-credit]"), null, "no button T3 could not spend for a hub account");
+  assert.match(host.textContent ?? "", /2 reset credits available/, "the count stays visible");
+
+  // Settings → Usage lists the same row in its notes with the count, still no button.
+  await act(async () => {
+    root.render(h(ProviderUsageLimits, { providers: [hub], compact: false, now: () => NOW }));
+    await Promise.resolve();
+  });
+  const note = host.querySelector('[data-provider-note="hub-0123456789abcdef"]');
+  assert.match(note?.textContent ?? "", /2 reset credits available/);
+  assert.equal(host.querySelector("[data-reset-credit]"), null);
 });
 
 // Two similarly named accounts with long window labels, one rounding up to 100 without being used up, one exhausted.
@@ -745,32 +811,33 @@ test("Models quota rows keep each account, long window, percentage and reset leg
     other.querySelector(".usage-line-who")?.getAttribute("data-usage-account"),
   );
 
-  // 99.6% is not used up: it reads 99% and "almost used", never "100%".
+  // 99.6% used is not used up: it reads <1% left (Bajo), never 0% left.
   const nearStats = near.querySelector('[data-usage-summary="true"]')!;
-  assert.equal(nearStats.getAttribute("data-usage-level"), "warning");
-  assert.equal(nearStats.children[0].textContent, "99% usado");
-  assert.equal(near.querySelector('[data-usage-warning="true"]')?.textContent, "Casi agotado");
+  assert.equal(nearStats.getAttribute("data-usage-level"), "low");
+  assert.equal(nearStats.children[0].textContent, "<1% restante");
+  assert.equal(near.querySelector('[data-usage-warning="true"]')?.textContent, "Bajo");
   assert.match(near.querySelector('[data-usage-reset="true"]')?.textContent ?? "", /^Se reinicia en 2\s?h 10\s?min$/);
-  assert.equal(near.querySelector('[role="meter"]')?.getAttribute("aria-valuenow"), "99");
-  assert.equal(near.querySelector('[role="meter"]')?.getAttribute("data-usage-level"), "warning");
+  assert.equal(near.querySelector('[role="meter"]')?.getAttribute("aria-valuenow"), "1");
+  assert.equal(near.querySelector('[role="meter"]')?.getAttribute("aria-valuetext"), "<1% restante, Bajo");
+  assert.equal(near.querySelector('[role="meter"]')?.getAttribute("data-usage-level"), "low");
 
-  // 100% is used up: it says the limit is reached, not "almost used".
+  // 100% used is used up: 0% restante with the limit reached, in Spanish.
   const exhaustedStats = exhausted.querySelector('[data-usage-summary="true"]')!;
   assert.equal(exhaustedStats.getAttribute("data-usage-level"), "exhausted");
-  assert.equal(exhaustedStats.children[0].textContent, "100% usado");
+  assert.equal(exhaustedStats.children[0].textContent, "0% restante");
   assert.equal(exhausted.querySelector('[data-usage-warning="true"]')?.textContent, "Límite alcanzado");
-  assert.doesNotMatch(exhausted.textContent ?? "", /Casi agotado/);
   assert.match(exhausted.querySelector('[data-usage-reset="true"]')?.textContent ?? "", /^Se reinicia en 2\s?d 4\s?h$/);
   assert.equal(exhausted.querySelector('[role="meter"]')?.getAttribute("data-usage-warning"), "true");
+  assert.equal(exhausted.querySelector('[role="meter"]')?.getAttribute("aria-valuetext"), "0% restante, Límite alcanzado");
 
-  // A normal row has no warning.
+  // A normal row has no warning: 40% used = 60% left.
   assert.equal(other.querySelector('[data-usage-warning="true"]'), null);
-  assert.equal(other.querySelector('[data-usage-summary="true"]')?.children[0].textContent, "40% usado");
+  assert.equal(other.querySelector('[data-usage-summary="true"]')?.children[0].textContent, "60% restante");
 
   // App labels are translated; only provider-supplied names stay as given.
   assert.match(host.textContent ?? "", /Usar un crédito de reinicio \(queda 1\)/);
   assert.match(host.textContent ?? "", /Administrar uso ↗/);
-  assert.doesNotMatch(host.textContent ?? "", /\bused\b|Almost|Resets? in|resets in|Manage usage|reset credit|Limit reached/);
+  assert.doesNotMatch(host.textContent ?? "", /\bused\b|Almost|Resets? in|resets in|Manage usage|reset credit|Limit reached|\bleft\b/);
 });
 
 test("compact quota styles let the account wrap and the usage details drop to their own line instead of overlapping", async () => {
@@ -789,42 +856,184 @@ test("compact quota styles let the account wrap and the usage details drop to th
   assert.match(rule(".usage-line-stats"), /max-width: 100%/);
 });
 
-test("Settings → Usage grouped limits translate titles and keep 99% (almost used) apart from 100% (limit reached)", async () => {
+test("Settings → Usage grouped limits name the real provider and keep <1% left (Bajo) apart from 0% left (limit reached)", async () => {
   resetT3Features();
   await renderSpanish({ providers: quotaProviders(), compact: false });
 
-  assert.equal(host.querySelector('[data-limit-card="Session limits"] h3')?.textContent, "Límites de sesión");
-  assert.equal(host.querySelector('[data-limit-card="Weekly limits"] h3')?.textContent, "Límites semanales");
+  // One Claude group with both accounts; no fabricated Session/Weekly cards any more.
+  const group = host.querySelector('[data-provider-group="claudeAgent"]')!;
+  assert.ok(group, "accounts grouped by real driver claudeAgent");
+  assert.match(group.querySelector("h3")?.textContent ?? "", /^Claude/);
+  assert.equal(host.querySelectorAll("[data-limit-account]").length, 2);
+  // Urgency order inside the account: most used first (exhausted weekly, then <1% left session).
+  const rows = [...host.querySelectorAll('[data-limit-account="claude-work"] [data-limit-row]')].map((el) => el.getAttribute("data-limit-row"));
+  assert.deepEqual(rows, ["claude-work:weekly", "claude-work:5h"]);
 
   const near = host.querySelector('[data-limit-row="claude-work:5h"]')!;
-  assert.equal(near.querySelector(".usage-pct")?.textContent, "99%");
-  assert.equal(near.querySelector('[data-usage-warning="true"]')?.textContent, "Casi agotado");
-  assert.equal(near.querySelector(".usage-reset")?.textContent, "Se reinicia en 2 horas");
+  assert.match(near.querySelector('[data-usage-summary="true"]')?.textContent ?? "", /<1% restante/);
+  assert.equal(near.querySelector('[data-usage-warning="true"]')?.textContent, "Bajo");
+  assert.match(near.querySelector('[data-usage-reset="true"]')?.textContent ?? "", /^Se reinicia en 2\s?h 10\s?min$/);
+  assert.equal(near.querySelector('[role="meter"]')?.getAttribute("aria-valuenow"), "1");
 
   const exhausted = host.querySelector('[data-limit-row="claude-work:weekly"]')!;
-  assert.equal(exhausted.querySelector(".usage-pct")?.textContent, "100%");
+  assert.match(exhausted.querySelector('[data-usage-summary="true"]')?.textContent ?? "", /0% restante/);
   assert.equal(exhausted.querySelector('[data-usage-warning="true"]')?.textContent, "Límite alcanzado");
   assert.equal(exhausted.querySelector('[data-usage-warning="true"]')?.getAttribute("data-usage-level"), "exhausted");
+  assert.equal(exhausted.querySelector('[role="meter"]')?.getAttribute("aria-valuenow"), "0");
 
   const other = host.querySelector('[data-limit-row="claude-work-2:weekly"]')!;
-  assert.match(other.querySelector(".usage-name")?.textContent ?? "", /^Claude Max · trabajo 2/);
+  assert.match(host.querySelector('[data-limit-account="claude-work-2"] .usage-account-name')?.textContent ?? "", /^Claude Max · trabajo 2/);
+  assert.match(other.querySelector('[data-usage-summary="true"]')?.textContent ?? "", /60% restante/);
   assert.equal(other.querySelector('[data-usage-warning="true"]'), null);
   assert.match(host.textContent ?? "", /Administrar uso ↗/);
-  assert.doesNotMatch(host.textContent ?? "", /Almost used|Resets in|Manage usage|reset credit/);
+  assert.doesNotMatch(host.textContent ?? "", /Almost used|Resets in|Manage usage|reset credit|\bleft\b|% usado/);
 });
 
-test("compact quota rows in English say 99% used · Almost used, and 100% used · Limit reached", async () => {
+test("compact quota rows in English say <1% left · Low and 0% left · Limit reached", async () => {
   resetT3Features();
   await act(async () => {
     root.render(h(ProviderUsageLimits, { providers: quotaProviders(), compact: true, now: () => NOW }));
   });
   const stats = (key: string) => host.querySelector(`[data-limit-window="${key}"] [data-usage-summary="true"]`)!;
-  assert.deepEqual([...stats("claude-work:5h").children].map((c) => c.textContent), ["99% used", "Almost used", "Resets in 2h 10m"]);
-  assert.deepEqual([...stats("claude-work:weekly").children].map((c) => c.textContent), ["100% used", "Limit reached", "Resets in 2d 4h"]);
-  assert.deepEqual([...stats("claude-work-2:weekly").children].map((c) => c.textContent), ["40% used", "Resets in 5d 0h"]);
+  assert.deepEqual([...stats("claude-work:5h").children].map((c) => c.textContent), ["<1% left", "Low", "Resets in 2h 10m"]);
+  assert.deepEqual([...stats("claude-work:weekly").children].map((c) => c.textContent), ["0% left", "Limit reached", "Resets in 2d 4h"]);
+  assert.deepEqual([...stats("claude-work-2:weekly").children].map((c) => c.textContent), ["60% left", "Resets in 5d 0h"]);
+  const lowStatus = host.querySelector<HTMLElement>('[data-limit-window="claude-work:5h"] [data-usage-warning="true"]')!;
+  assert.equal(lowStatus.style.color, "var(--usage-warn)");
+  const exhaustedStatus = host.querySelector<HTMLElement>('[data-limit-window="claude-work:weekly"] [data-usage-warning="true"]')!;
+  assert.equal(exhaustedStatus.style.color, "var(--danger)");
+  const exhaustedFill = host.querySelector<HTMLElement>('[data-limit-window="claude-work:weekly"] [role="meter"] > div')!;
+  assert.equal(exhaustedFill.style.width, "0%");
+  assert.equal(exhaustedFill.style.backgroundColor, "var(--danger)");
+  const layoutCss = await (await import("node:fs/promises")).readFile(fileURLToPath(new URL("../src/styles/layout.css", import.meta.url)), "utf8");
+  const barRule = layoutCss.match(/\.usage-bar i\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.ok(barRule, ".usage-bar i rule exists");
+  assert.doesNotMatch(barRule, /min-width:/, "exhausted 0% bars must not be forced to a 3px sliver");
 });
 
-test("the Usage chart header matches quota rows: 99.9% reads 99% · Almost used, 100% reads Limit reached, in English and Spanish with local dates", async () => {
+test("stale windows keep their last value in neutral tone (Last reported · Awaiting refresh) in both modes", async () => {
+  resetT3Features();
+  const staleProviders = [
+    {
+      id: "claude-stale",
+      name: "Claude",
+      driver: "claudeAgent",
+      lab: "anthropic" as const,
+      windows: [
+        { id: "weekly", label: "Weekly", kind: "weekly" as const, usedPercent: 100, resetsAt: "2026-12-10T00:00:00Z", startsAt: null, windowDays: 7 },
+        { id: "5h", label: "Session", kind: "session" as const, usedPercent: 81, resetsAt: "2026-12-10T01:00:00Z", startsAt: null, windowDays: null },
+      ],
+      checkedAt: "2026-12-10T02:00:00Z",
+      unavailable: false,
+      resetCredits: null,
+      externalUrl: null,
+    },
+  ];
+  for (const compact of [true, false]) {
+    await act(async () => {
+      root.render(h(ProviderUsageLimits, { providers: staleProviders, compact, now: () => NOW }));
+    });
+    const weekly = host.querySelector('[data-limit-window="claude-stale:weekly"], [data-limit-row="claude-stale:weekly"]')!;
+    assert.match(weekly.textContent ?? "", /Last reported: 0% left · Awaiting refresh/);
+    assert.equal(weekly.querySelector('[data-usage-warning="true"]'), null, "stale is never an exhaustion alarm");
+    const meter = weekly.querySelector('[role="meter"]')!;
+    assert.equal(meter.getAttribute("data-usage-warning"), "false");
+    assert.equal(meter.getAttribute("data-usage-stale"), "true");
+    assert.equal(meter.getAttribute("aria-label"), "Claude Weekly");
+    assert.equal(meter.getAttribute("aria-valuetext"), "Last reported: 0% left, Awaiting refresh");
+    assert.doesNotMatch(weekly.textContent ?? "", /Limit reached|Resets soon/);
+    const fill = meter.querySelector<HTMLElement>("i, div")!;
+    assert.equal(fill.style.backgroundColor, "var(--fg-faint)");
+  }
+});
+
+test("collapsed provider groups when 5+ accounts: first and needs-attention groups start open, toggles carry aria-expanded", async () => {
+  resetT3Features();
+  const mk = (id: string, driver: string, name: string, usedPercent: number, lab: "anthropic" | "openai" | "google" | "xai" | "other") => ({
+    id, name, driver, lab,
+    windows: [{ id: "weekly", label: "Weekly", kind: "weekly" as const, usedPercent, resetsAt: new Date(NOW + 3 * 86_400_000).toISOString(), startsAt: null, windowDays: 7 }],
+    checkedAt: null, unavailable: false, resetCredits: null, externalUrl: null,
+  });
+  const providers = [
+    mk("a1", "antigravity", "Anti One", 10, "google"),
+    mk("a2", "antigravity", "Anti Two", 10, "google"),
+    mk("c1", "codex", "Codex One", 95, "openai"),
+    mk("c2", "codex", "Codex Two", 10, "openai"),
+    mk("g1", "grok", "Grok One", 10, "xai"),
+  ];
+  await act(async () => {
+    root.render(h(ProviderUsageLimits, { providers, compact: false, now: () => NOW }));
+  });
+  const toggle = (driver: string) => host.querySelector<HTMLButtonElement>(`[data-provider-group-toggle="${driver}"]`)!;
+  assert.equal(toggle("antigravity").getAttribute("aria-expanded"), "true", "first group starts open");
+  assert.equal(toggle("codex").getAttribute("aria-expanded"), "true", "needs-attention group (5% left) starts open");
+  assert.equal(toggle("grok").getAttribute("aria-expanded"), "false", "healthy later group starts collapsed");
+  assert.match(host.querySelector('[data-provider-group="codex"] h3')?.textContent ?? "", /2 accounts · Needs attention/);
+  const grokContentId = toggle("grok").getAttribute("aria-controls");
+  assert.ok(grokContentId, "toggle has aria-controls");
+  const grokContent = host.querySelector<HTMLElement>(`#${grokContentId}`);
+  assert.ok(grokContent, "aria-controls resolves to an element in the DOM while collapsed");
+  assert.equal(grokContent.hidden, true, "collapsed accounts stay hidden");
+  // No per-account landmark noise from the collapse controls.
+  assert.equal(host.querySelectorAll('[role="region"]').length, 0);
+  await click(toggle("grok"));
+  assert.equal(toggle("grok").getAttribute("aria-expanded"), "true");
+  assert.equal(grokContent.hidden, false);
+  assert.ok(host.querySelector('[data-provider-group="grok"] [data-limit-account="g1"]'));
+});
+
+test("lowest-remaining helpers feed the Sidebar/Settings detail: 19% left live, Limits need refresh when stale", async () => {
+  const { en } = await import("../../shared/i18n/en.mts");
+  const { formatMessage } = await import("../../shared/i18n/format.mts");
+  const tEn = (key: string, vars?: Record<string, string | number>) => formatMessage(en[key]!, vars ?? {}, "en");
+  const tEs = (key: string, vars?: Record<string, string | number>) => formatMessage(esCatalog[key]!, vars ?? {}, "es");
+
+  const liveProvider = {
+    id: "claude-main", name: "Claude", driver: "claudeAgent", lab: "anthropic" as const,
+    windows: [{ id: "weekly", label: "Weekly", kind: "weekly" as const, usedPercent: 81, resetsAt: new Date(NOW + 2 * 86_400_000).toISOString(), startsAt: null, windowDays: 7 }],
+    checkedAt: null, unavailable: false, resetCredits: null, externalUrl: null,
+  };
+  const match = lowestRemaining([liveProvider], NOW)!;
+  assert.equal(percentLeftText(match.description, tEn), "19% left");
+  assert.equal(quotaStatusText(match.description, tEn), "Low");
+  assert.equal(quotaVisibleText(match.description, tEn), "19% left · Low");
+  assert.equal(percentLeftText(match.description, tEs), "19% restante");
+
+  const staleProvider = { ...liveProvider, windows: [{ ...liveProvider.windows[0]!, usedPercent: 100, resetsAt: "2026-12-10T00:00:00Z" }] };
+  const staleMatch = lowestRemaining([staleProvider], NOW)!;
+  assert.equal(staleMatch.description.stale, true);
+  // The badge components show the refresh notice instead of a bare percentage when stale.
+  assert.equal(staleMatch.description.stale ? tEn("nav.limitsNeedRefresh") : percentLeftText(staleMatch.description, tEn), "Limits need refresh");
+  assert.equal(quotaVisibleText(staleMatch.description, tEn), "Last reported: 0% left · Awaiting refresh");
+  assert.equal(quotaAriaText(staleMatch.description, tEn), "Last reported: 0% left, Awaiting refresh");
+  assert.equal(quotaVisibleText(staleMatch.description, tEs), "Último reporte: 0% restante · Esperando actualización");
+  // Tooltip and sr-only title preserve stale context instead of presenting 0% left as current.
+  assert.equal(lowestUsageDetailTitle(match, tEn, "settings.usage.lowestDetail"), "Lowest reported limit: Claude · Weekly · 19% left");
+  assert.equal(
+    lowestUsageDetailTitle(staleMatch, tEn, "settings.usage.lowestDetail"),
+    "Lowest reported limit: Claude · Weekly · Last reported: 0% left · Awaiting refresh",
+  );
+  assert.equal(
+    lowestUsageDetailTitle(staleMatch, tEn, "nav.usageLowestDetail", {
+      percent: "nav.usagePercentLeft",
+      subOne: "nav.usageSubOneLeft",
+      low: "settings.usage.low",
+      staleValue: "settings.usage.lastReported",
+      awaiting: "settings.usage.awaitingRefresh",
+    }),
+    "Lowest reported limit: Claude · Weekly · Last reported: 0% left · Awaiting refresh",
+  );
+  assert.equal(
+    lowestUsageDetailTitle(staleMatch, tEs, "settings.usage.lowestDetail"),
+    "Límite mínimo reportado: Claude · Weekly · Último reporte: 0% restante · Esperando actualización",
+  );
+  // Sub-one-percent never collapses to 0 and never loses its Low status.
+  const subOne = describeQuotaWindow({ usedPercent: 99.6, resetsAt: new Date(NOW + 3_600_000).toISOString() }, NOW)!;
+  assert.equal(percentLeftText(subOne, tEn), "<1% left");
+  assert.equal(quotaAriaText(subOne, tEn), "<1% left, Low");
+});
+
+test("the Bot usage chart header is tokens-only in English and Spanish, while Provider limits above it carry the quota truth", async () => {
   resetT3Features();
   const payload = buildUsageDashboard({
     rows: [
@@ -853,34 +1062,115 @@ test("the Usage chart header matches quota rows: 99.9% reads 99% · Almost used,
   };
 
   const expectations = {
-    en: { near: "Almost used", full: "Limit reached", subtitle: /^of your weekly limit · Dec 8 – Dec 15$/, reset: "Resets Dec 15", range: "7 days", accounts: /\(Dec 5 – Dec 11\)/ },
-    es: { near: "Casi agotado", full: "Límite alcanzado", subtitle: /^de tu límite semanal · 8 dic – 15 dic$/, reset: "Se reinicia el 15 dic", range: "7 días", accounts: /\(5 dic – 11 dic\)/ },
+    en: { sub1: "<1% left", sub2: "0% left", range: "7 days", accounts: /\(Dec 5 – Dec 11\)/ },
+    es: { sub1: "<1% restante", sub2: "0% restante", range: "7 días", accounts: /\(5 dic – 11 dic\)/ },
   } as const;
   for (const locale of ["en", "es"] as const) {
     const want = expectations[locale];
     await render(locale);
-    assert.equal(text('[data-lab-tab="anthropic"] .tabular-nums'), "99%", `${locale}: 99.9% tab never reads 100%`);
-    assert.equal(text('[data-lab-tab="openai"] .tabular-nums'), "100%");
+
+    // Provider limits above Bot usage carry the real quota state in % left.
+    const claudeRow = host.querySelector('[data-limit-row="claude-main:weekly"]')!;
+    assert.match(claudeRow.textContent ?? "", new RegExp(want.sub1.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    const codexRow = host.querySelector('[data-limit-row="codex-main:weekly"]')!;
+    assert.match(codexRow.textContent ?? "", new RegExp(want.sub2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+    // Tabs never show a quota percentage; hero is tokens on the rolling window.
+    assert.equal(host.querySelector('[data-lab-tab="anthropic"] .tabular-nums'), null);
+    assert.equal(host.querySelector('[data-lab-tab="openai"] .tabular-nums'), null);
+    assert.equal(host.querySelector('[data-usage-reset-pill="true"]'), null);
 
     await click(host.querySelector('[data-lab-tab="anthropic"]'));
-    assert.equal(text('[data-usage-hero="true"]'), "99%");
-    assert.equal(text('[data-usage-warning="true"]'), want.near);
-    assert.equal(host.querySelector('[data-usage-warning="true"]')?.getAttribute("data-usage-level"), "warning");
-    assert.match(text('[data-usage-subtitle="true"]'), want.subtitle);
-    assert.equal(text('[data-usage-reset-pill="true"]'), want.reset);
-    if (locale === "es") assert.match(host.querySelector('[data-usage-reset-pill="true"]')?.getAttribute("title") ?? "", /^Se reinicia/);
+    assert.equal(text('[data-usage-hero="true"]'), "120k tokens");
+    assert.match(text('[data-usage-subtitle="true"]'), locale === "en" ? /Dec 5 – Dec 11/ : /5 dic – 11 dic/);
+    assert.doesNotMatch(text('[data-usage-subtitle="true"]'), /weekly limit|límite semanal/);
     assert.equal(text('[data-usage-range="7"]'), want.range);
+    // Switching the Bot usage tab must NOT filter Provider limits (independent axes).
+    assert.ok(host.querySelector('[data-limit-row="codex-main:weekly"]'), "codex limit still visible on the Claude tab");
 
     await click(host.querySelector('[data-lab-tab="openai"]'));
-    assert.equal(text('[data-usage-hero="true"]'), "100%");
-    assert.equal(text('[data-usage-warning="true"]'), want.full);
-    assert.equal(host.querySelector('[data-usage-warning="true"]')?.getAttribute("data-usage-level"), "exhausted");
+    assert.equal(text('[data-usage-hero="true"]'), "100k tokens");
 
     assert.match(text('[data-usage-accounts="ready"]'), want.accounts);
     assert.ok(text('[data-usage-accounts="ready"]').includes("Claude Max · trabajo"), "account names stay as provided");
     if (locale === "es") {
       assert.equal(host.querySelector("section[data-usage-dashboard]")?.getAttribute("aria-label"), "Panel de uso");
-      assert.doesNotMatch(host.querySelector("section[data-usage-dashboard]")?.textContent ?? "", /Almost used|Limit reached|of your weekly|Resets|\bdays\b|\bDec\b| in · /);
+      assert.doesNotMatch(host.querySelector("section[data-usage-dashboard]")?.textContent ?? "", /Almost used|of your weekly|Resets|\bdays\b|\bDec\b/);
     }
   }
+});
+
+test("Share card opens a zero-PII PNG preview with Copy image and Download PNG, even on the By Bot view", async () => {
+  // happy-dom has no 2D canvas: record what the card draws and hand back a PNG blob.
+  const drawn: string[] = [];
+  const Canvas = window.HTMLCanvasElement.prototype as any;
+  const previous = { getContext: Canvas.getContext, toBlob: Canvas.toBlob };
+  const ctx = new Proxy({} as Record<string, unknown>, {
+    get(target, key) {
+      if (key in target) return target[key as string];
+      if (key === "fillText") return (value: string) => { drawn.push(value); };
+      if (key === "measureText") return (value: string) => ({ width: value.length * 10 });
+      if (key === "createRadialGradient" || key === "createLinearGradient") return () => ({ addColorStop() {} });
+      return () => {};
+    },
+    set(target, key, value) { target[key as string] = value; return true; },
+  });
+  Canvas.getContext = () => ctx;
+  Canvas.toBlob = (cb: (blob: Blob) => void, type: string) => cb(new Blob(["png"], { type }));
+  const written: Array<Record<string, unknown>> = [];
+  const nav = window.navigator as any;
+  const previousClipboard = Object.getOwnPropertyDescriptor(nav, "clipboard");
+  Object.defineProperty(nav, "clipboard", { configurable: true, value: { write: async (items: any[]) => { written.push(items[0].items); } } });
+  (globalThis as any).ClipboardItem = class { items: unknown; constructor(items: unknown) { this.items = items; } };
+  const downloads: string[] = [];
+  const originalClick = window.HTMLAnchorElement.prototype.click;
+  window.HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) { downloads.push(this.download); };
+  // The dialog's focus trap reads computed styles.
+  (globalThis as any).getComputedStyle = window.getComputedStyle.bind(window);
+  try {
+    await renderCard({ data: multiLabDashboard });
+    await chooseGroup("bot");
+    const button = host.querySelector<HTMLButtonElement>('[data-usage-share-button="true"]');
+    assert.ok(button, "Share card button shows when there is lab usage");
+    assert.match(button.textContent ?? "", /Share card/);
+    await click(button);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    const dialog = document.querySelector('[data-usage-share-dialog="true"]');
+    assert.ok(dialog, "preview dialog opens");
+    assert.ok(document.querySelector('[data-usage-share-preview="true"]')?.getAttribute("src"), "PNG preview renders");
+    assert.match(document.querySelector('[data-usage-share-privacy="true"]')?.textContent ?? "", /never bot names, prompts, or spend/);
+
+    const card = drawn.join("\n");
+    for (const secret of ["Scout", "Chief", "Scribe", "Codex Reviewer", "claude-opus", "gpt-6.1", "$"]) {
+      assert.equal(card.includes(secret), false, `card never draws ${secret}`);
+    }
+    for (const expected of ["Anthropic", "OpenAI", "1.4M", "27", "threebot.dev/stats"]) assert.ok(card.includes(expected), `card draws ${expected}`);
+
+    await click(document.querySelector('[data-usage-share-copy="true"]'));
+    assert.equal((written[0]?.["image/png"] as Blob | undefined)?.type, "image/png");
+    assert.match(document.querySelector('[data-usage-share-notice]')?.textContent ?? "", /Copied/);
+
+    await click(document.querySelector('[data-usage-share-download="true"]'));
+    assert.deepEqual(downloads, ["threebot-usage-7d.png"]);
+
+    // A browser without clipboard images gets a clear fallback message instead of a silent failure.
+    delete (globalThis as any).ClipboardItem;
+    await click(document.querySelector('[data-usage-share-copy="true"]'));
+    assert.match(document.querySelector('[data-usage-share-notice]')?.textContent ?? "", /can't copy images/);
+  } finally {
+    Canvas.getContext = previous.getContext;
+    Canvas.toBlob = previous.toBlob;
+    window.HTMLAnchorElement.prototype.click = originalClick;
+    if (previousClipboard) Object.defineProperty(nav, "clipboard", previousClipboard); else delete nav.clipboard;
+    delete (globalThis as any).ClipboardItem;
+    delete (globalThis as any).getComputedStyle;
+  }
+});
+
+test("Share card is hidden when there is no lab usage", async () => {
+  const empty = buildUsageDashboard({ rows: [], timeZone: "UTC", now: NOW });
+  await renderCard({ data: empty });
+  assert.ok(host.querySelector('[data-usage-dashboard="ready"]'));
+  assert.equal(host.querySelector('[data-usage-share-button="true"]'), null);
 });

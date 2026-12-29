@@ -75,6 +75,21 @@ final class GatewayClientTests: XCTestCase {
         await assertFailure(.notThreebot) { _ = try await self.client().probe() }
         StubProtocol.table.replies["/api/session"] = .init(status: 302, headers: ["Location": "https://elsewhere.example/"])
         await assertFailure(.notThreebot) { _ = try await self.client().probe() }
+        StubProtocol.table.replies["/api/session"] = .init(status: 200, body: #"{"status":"ok"}"#)
+        await assertFailure(.notThreebot) { _ = try await self.client().probe() }
+        for status in [401, 403, 404] {
+            StubProtocol.table.replies["/api/session"] = .init(status: status, body: "<html>nope</html>")
+            await assertFailure(.notThreebot) { _ = try await self.client().probe() }
+        }
+    }
+
+    func testProbeReportsServerErrorsAsHTTP() async {
+        // A proxy in front answers these while the gateway behind it is down or restarting.
+        for status in [500, 502, 503, 504] {
+            StubProtocol.table.replies["/api/session"] = .init(status: status, body: "<html>Bad Gateway</html>")
+            await assertFailure(.http(status)) { _ = try await self.client().probe() }
+        }
+        XCTAssertEqual(GatewayClient.Failure.http(502).message, "The gateway answered with HTTP 502.")
     }
 
     func testProbeReportsAnUnreachableGateway() async {

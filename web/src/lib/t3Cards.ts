@@ -413,15 +413,29 @@ const WAITING_TITLE: Record<string, string> = {
  * A request in a thread read through T3's link, still waiting on the user. Threebot can't answer
  * on that machine through the link, so it names the request and hands off to T3 Code there.
  */
-export function linkedWaitingRequest(item: Record<string, unknown> | null | undefined, threadId?: string): { id: string; title: string } | null {
+export function linkedWaitingRequest(
+  item: Record<string, unknown> | null | undefined,
+  threadId?: string,
+  request?: { id?: string; status?: string; responseCapability?: { type?: string } } | null,
+): { id: string; title: string } | null {
   if (!item || typeof item.id !== "string" || typeof item.type !== "string") return null;
   // A fork's inherited card is answered where it was asked.
   if (threadId && typeof item.threadId === "string" && item.threadId !== threadId) return null;
   const type = item.type;
   const lifecycle = item.status === "pending" || item.status === "waiting" || item.status === "running";
+  const asyncMessageQuestion =
+    type === "user_input_request" &&
+    item.status === "completed" &&
+    item.questionAnswer == null &&
+    typeof item.requestId === "string" &&
+    item.requestId.length > 0 &&
+    request?.id === item.requestId &&
+    request.status === "pending" &&
+    (request.responseCapability?.type === "message" || item.responseMode === "message") &&
+    request.responseCapability?.type !== "not_resumable";
   const pending = type === "secret_request" ? item.secretStatus === "pending" && lifecycle
     : CARD_REQUEST_TYPES.has(type) ? cardState(item as TurnItem).kind === "pending"
-      : (type === "approval_request" || type === "user_input_request" || isUnknownRequest(type)) && lifecycle;
+      : asyncMessageQuestion || ((type === "approval_request" || type === "user_input_request" || isUnknownRequest(type)) && lifecycle && (!request || (request.status === "pending" && request.responseCapability?.type !== "not_resumable")));
   if (!pending) return null;
   const own = typeof item.title === "string" && item.title.trim() ? item.title.trim() : null;
   return { id: item.id, title: WAITING_TITLE[type] ?? own ?? humanizeType(type) };

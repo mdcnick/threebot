@@ -1,0 +1,22 @@
+Threebot   /   Apple signing kit
+
+Unzip the whole folder on a Mac with full Xcode. Use the Apple team
+that will own these releases. Keep all credentials on the signing Mac.
+
+iPhone
+1. Open iOS/Threebot.xcodeproj. Choose the Threebot target and select
+   your team under Signing & Capabilities. Leave automatic signing on.
+2. Select Any iOS Device, then Product → Archive → Distribute App →
+   TestFlight & App Store. Use a matching App Store Connect record and
+   an unused build number. Invite the tester in TestFlight.
+
+Mac
+1. Open macOS/Signing.txt. Follow the short Terminal instructions to
+   build and notarize the universal disk image using Developer ID.
+2. Send back the notarized Threebot.dmg.
+
+To try pairing, open the Mac app and choose Run on This Mac. Select
+Threebot → Pair iPhone. On the iPhone choose Scan QR Code and
+check the address or matching code. For Tailscale, enable it in
+Settings → Remote access first. Local Wi-Fi needs a Threebot password.
+Leave the host app running and the Mac awake.

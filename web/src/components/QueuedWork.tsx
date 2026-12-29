@@ -2,7 +2,8 @@ import { memo } from "react";
 import { Clock, Send } from "lucide-react";
 import { queuedSender, queuedWork, useWorkCommand, type WorkState } from "../lib/runtimeApi";
 import { useApp } from "../store";
-import { useBotsByThread } from "./Cards";
+import { useBotsByThread } from "./ChatRows";
+import { threadTarget } from "../lib/t3";
 
 export function WorkFeedback({ action }: { action: ReturnType<typeof useWorkCommand> }) {
   if (action.state === "idle") return null;
@@ -11,7 +12,7 @@ export function WorkFeedback({ action }: { action: ReturnType<typeof useWorkComm
   </p>;
 }
 
-export const QueuedWork = memo(function QueuedWork({ state }: { state: WorkState }) {
+export const QueuedWork = memo(function QueuedWork({ state, threadId }: { state: WorkState; threadId?: string | null }) {
   const queue = queuedWork(state);
   const tasks = useApp((s) => s.tasks);
   const botsByThread = useBotsByThread();
@@ -20,7 +21,7 @@ export const QueuedWork = memo(function QueuedWork({ state }: { state: WorkState
   return <section aria-label="Queued work" className="my-2 w-full max-w-[560px] text-[13px] text-muted">
     <p>{queue.length} queued {queue.length === 1 ? "message" : "messages"}</p>
     {queue.map(({ run, message }) => {
-      const sender = queuedSender(message, names);
+      const sender = queuedSender(message, names, threadId ? threadTarget(threadId).threadId : null);
       return <div key={run.id} data-queued-run={run.id} className="mt-2">
         {sender ? <details>
           <summary className="flex min-w-0 cursor-pointer list-none items-center gap-1.5">

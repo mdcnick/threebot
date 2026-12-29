@@ -10,14 +10,15 @@ import fs from "node:fs/promises";
  * profiles: other user profiles, each with its own gateway and T3 Code environment (see profiles.mts).
  * executor: Executor's connected apps (docs/architecture.md). T3 Code's own MCP servers are the default way to
  * connect apps; Executor is for people who already run it.
+ * myBrowser: the bridge to the user's own browser (browser-bridge.mts). No switch in the app yet.
  */
-export type BetaSettings = { projects: boolean; settleBotThreads: boolean; profiles: boolean; executor: boolean };
+export type BetaSettings = { projects: boolean; settleBotThreads: boolean; profiles: boolean; executor: boolean; myBrowser: boolean };
 /** Saved switches as read from settings.json: anything, until `betaSettings` cleans it up. */
 export type SavedBeta = { readonly [key: string]: unknown } | null | undefined;
 /** settings.json as saved, with the `beta` switches somewhere inside. */
 export type SavedSettings = { beta?: SavedBeta; [key: string]: unknown };
 
-export const BETA_DEFAULTS: Readonly<BetaSettings> = Object.freeze({ projects: false, settleBotThreads: false, profiles: false, executor: false });
+export const BETA_DEFAULTS: Readonly<BetaSettings> = Object.freeze({ projects: false, settleBotThreads: false, profiles: false, executor: false, myBrowser: false });
 
 /** The saved switches with defaults filled in. Unknown keys and non-booleans are dropped. */
 export function betaSettings(saved: SavedBeta): BetaSettings {

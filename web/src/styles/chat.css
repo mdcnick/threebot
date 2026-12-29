@@ -1,5 +1,19 @@
 /* Chat transcript, markdown bubbles, composer hints, bot exchanges, and rooms. */
 
+/* The last 12px dissolve inside the existing 16px message gutter, so the
+   last action and its focus ring stay fully visible at the end of a chat. */
+.chat-scroller {
+  scroll-padding-bottom: 16px;
+  mask-image: linear-gradient(black calc(100% - 12px), transparent);
+}
+
+/* Embedded chats have their own in-flow toolbar. */
+.chat-header + .chat-scroller { scroll-padding-top: 76px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-title > svg { transition: none; }
+}
+
 /* ---------- markdown in bubbles ---------- */
 .md { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .md > * { margin-block: 0; }
@@ -29,14 +43,36 @@
 .md ol ol ol { list-style-type: lower-roman; }
 .md li::marker { color: var(--fg-muted); }
 .md li p { white-space: normal; }
-.md .md-link {
+/* Links in messages are underlined: several palettes make the accent the text colour, and colour
+   alone is no cue (WCAG 1.4.1), so a link must never read as plain text. */
+.md-link {
   color: var(--accent);
-  text-decoration: none;
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
-.md .md-link:hover { text-decoration: underline; }
-.md .md-link-pending { opacity: 0.72; cursor: default; }
-.md .md-link-pending:hover { text-decoration: none; }
+.md-link:hover { text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+/* A link in a user's bubble keeps the bubble's own text colour, so it reads on every fill: the
+   default bubble, a Bot-coloured one, light or dark. The underline marks it. */
+.message-link {
+  color: inherit;
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.message-link:hover { text-decoration-thickness: 2px; }
+:is(.md-link, .message-link):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 3px; }
+/* A finger needs more than the glyphs: inline padding grows the tap target without moving the text. */
+@media (pointer: coarse) {
+  a.message-link, .md a.md-link:not(.inline-flex) { padding-block: 4px; }
+}
+.md .md-link-pending { opacity: 0.72; cursor: default; text-decoration-line: none; }
+.md .md-link-pending:hover { text-decoration-line: none; }
 .md .md-image-pending { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 6px; background: var(--bg-active); color: var(--fg-muted); font-size: 12px; }
 .md strong {
   font-weight: 600;
@@ -78,18 +114,187 @@
   font-size: inherit;
   line-height: inherit;
 }
-.md-code-block { position: relative; min-width: 0; max-width: 100%; }
-.md-code-block[data-code-language]:not([data-code-language=""]) pre { border-radius: 12px; padding: 6px 10px; font-size: 12px; line-height: 18px; }
-.code-copy-button { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--border); border-radius: 6px; color: var(--fg-muted); background: var(--bg-elevated); opacity: 0; }
-.md-code-block[data-code-language]:not([data-code-language=""]) .code-copy-button { top: 4px; right: 4px; }
-.md-code-block:is(:hover, :focus-within) .code-copy-button,
-.md-code-block[data-copy-state]:not([data-copy-state="idle"]) .code-copy-button { opacity: 1; }
-.code-copy-button:hover { color: var(--fg); background: var(--bg-active); }
-.code-copy-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.code-copy-error { display: block; margin-top: 4px; font-size: 12px; line-height: 18px; color: var(--fg-muted); }
-@media (hover: none) {
-  .md-code-block pre { min-height: 48px; }
-  .code-copy-button { width: 40px; height: 40px; top: 4px; right: 4px; opacity: 1; }
+/* Keep the language and copy control outside the horizontal code scroller. */
+.md-code-block,
+.code-block-preview-shell[data-code-preview-kind] {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  box-shadow: inset 0 1px 0 var(--border);
+}
+.md-code-block {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: start;
+  padding: 4px;
+}
+.md > :is(.md-code-block, .code-block-preview-shell) + :is(.md-code-block, .code-block-preview-shell) {
+  margin-top: 6px;
+}
+/* The surrounding frame owns the surface, including when a skin styles markdown pre. */
+.md .md-code-block[data-code-language][data-copy-state] > pre {
+  grid-area: 1 / 1;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  line-height: 1.55;
+}
+.md-code-block[data-code-language]:not([data-code-language=""])::before {
+  content: attr(data-code-language);
+  grid-area: 1 / 2;
+  margin: 5px 4px;
+  max-width: min(10ch, 20vw);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.md-code-block::before,
+.code-block-preview-bar .code-block-preview-lang {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  color: color-mix(in srgb, var(--fg) 76%, var(--bg-elevated));
+  font: 500 11.5px/18px var(--font-mono);
+}
+.code-block-preview-shell[data-code-preview-kind] { margin-block: 0; }
+.code-block-preview-shell .code-block-preview-bar {
+  flex-wrap: wrap;
+  padding: 6px 8px 6px 12px;
+  gap: 6px;
+  background: var(--bg-app);
+  border-color: var(--border-strong);
+}
+.code-block-preview-bar .code-block-preview-tabs {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+}
+.code-block-preview-shell > .html-render-frame-card,
+.code-block-preview-code > .md-code-block {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.code-block-preview-code > .md-code-block[data-code-language]::before { content: none; }
+
+.code-block-preview-bar button,
+.code-copy-button,
+:is(.md-table-actions, .md-table-toolbar) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  min-width: 32px;
+  border-radius: 6px;
+  padding: 0 9px;
+  color: color-mix(in srgb, var(--fg) 80%, var(--bg-elevated));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.code-copy-button {
+  grid-area: 1 / 3;
+  padding: 0 6px;
+}
+.code-block-preview-bar .code-block-preview-expand { padding: 0; }
+.md-table-toolbar input { min-width: 0; }
+.md-table-toolbar > div { flex: none; font-variant-numeric: tabular-nums; }
+:is(.md-table-actions, .md-table-toolbar) button { background: var(--bg-hover); }
+.code-copy-button[aria-disabled="true"],
+:is(.md-table-actions, .md-table-toolbar) button:disabled {
+  cursor: progress;
+  opacity: 1;
+}
+.code-block-preview-bar button:hover,
+.code-copy-button[aria-disabled="false"]:hover,
+:is(.md-table-actions, .md-table-toolbar) button:hover:enabled {
+  background: var(--bg-active);
+  color: var(--fg);
+}
+.code-block-preview-tabs .code-block-preview-tab[aria-pressed="true"] {
+  background: var(--bg-elevated);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--border-strong), 0 1px 2px color-mix(in srgb, var(--overlay) 12%, transparent);
+}
+.dark .code-block-preview-tabs .code-block-preview-tab[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 20%, transparent), 0 1px 2px color-mix(in srgb, var(--overlay) 40%, transparent);
+}
+.code-block-preview-bar button:focus-visible,
+.code-copy-button:focus-visible,
+:is(.md-table-actions, .md-table-toolbar) button:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 1px;
+}
+.md-code-block[data-copy-state="copied"] .code-copy-button {
+  background: var(--bg-active);
+  color: var(--fg);
+}
+.md-code-block[data-copy-state="copied"] .code-copy-button::after { content: attr(aria-label); }
+.code-copy-error {
+  grid-column: 1 / -1;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: color-mix(in srgb, var(--danger) 52%, var(--fg));
+}
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .md-code-block[data-code-language]:not([data-code-language=""]) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding: 0;
+  }
+  .md-code-block[data-code-language]:not([data-code-language=""])::before {
+    grid-area: 1 / 1;
+    justify-self: start;
+    margin: 4px 0 4px 10px;
+    max-width: calc(100% - 12px);
+  }
+  .md-code-block[data-code-language]:not([data-code-language=""]) > .code-copy-button {
+    grid-area: 1 / 2;
+    margin: 2px 4px;
+  }
+  .md .md-code-block[data-code-language]:not([data-code-language=""])[data-copy-state] > pre {
+    grid-area: 2 / 1 / 3 / -1;
+    border-top: 1px solid var(--border);
+    padding: 8px 10px;
+  }
+  .code-block-preview-code > .md-code-block[data-code-language] {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 4px;
+  }
+  .code-block-preview-code > .md-code-block[data-code-language] > .code-copy-button {
+    grid-area: 1 / 2;
+    margin: 0;
+  }
+  .md .code-block-preview-code > .md-code-block[data-code-language][data-copy-state] > pre {
+    grid-area: 1 / 1;
+    border-top: 0;
+    padding: 6px 8px;
+  }
+}
+@media (pointer: coarse), (hover: none) {
+  .code-block-preview-shell .html-render-frame-expand,
+  .code-block-preview-bar button,
+  .code-copy-button,
+  :is(.md-table-actions, .md-table-toolbar) button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .md-code-block[data-code-language]:not([data-code-language=""])::before { margin-block: 9px; }
+  .md .md-code-block[data-code-language][data-copy-state] > pre { padding-block: 9px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .code-block-preview-shell > .html-render-frame-card,
+  .code-copy-button .animate-spin,
+  :is(.md-table-actions, .md-table-toolbar) .animate-spin { animation: none; }
+  :is(.md-table-actions, .md-table-toolbar) button { transition: none; }
 }
 .md-table {
   max-width: 100%;
@@ -152,11 +357,8 @@
 }
 .md blockquote::before { content: ""; position: absolute; inset-block: 2px; inset-inline-start: 2px; width: 2px; border-radius: 2px; background: var(--border-strong); }
 
-/* Rich transcript comparison: native code leading and bordered table overflow. */
-.md-code-block[data-code-language]:not([data-code-language=""]) pre { line-height: 21px; }
 .md-table table { font-size: 14px; line-height: 21px; }
 
-.dark .md-code-block pre { background: var(--bg-elevated); border-color: transparent; }
 .chat-view .md.bubble:has(> .md-table:only-child) { padding: 0; background: transparent; box-shadow: none; }
 /* A table reads better across the chat column than inside the 560px bubble; its prose stays narrow. */
 /* A flex item cannot shrink below its table's min-content width; without this the table
@@ -231,3 +433,76 @@
 }
 
 .room-needs-you:hover { background: var(--bg-hover); }
+
+/* Real hit boxes keep Stop, Send and the mic from sharing taps. */
+.composer-shell { --composer-target: 36px; --composer-placeholder-mix: 66%; }
+/* Placeholder sits near 4.5–5.5:1: readable, but clearly not typed text. */
+.dark .composer-shell { --composer-placeholder-mix: 52%; }
+.dark:is([data-palette="t3-chat"], [data-palette="grove"], [data-palette="ocean"], [data-palette="ember"], [data-palette="iris"]) .composer-shell { --composer-placeholder-mix: 58%; }
+@media (pointer: coarse) {
+  .composer-shell { --composer-target: 44px; }
+}
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .composer-shell { --composer-target: 44px; }
+}
+.composer-shell :is(.composer-controls > button, .composer-controls button[aria-haspopup="menu"],
+  .composer-stop > button,
+  .composer-reply > button, .composer-offline button, .composer-pending button,
+  [data-vision-guard-banner] button, [role="group"] button) {
+  min-width: var(--composer-target);
+  min-height: var(--composer-target);
+}
+.composer-shell .composer-controls textarea {
+  min-height: var(--composer-target);
+  padding-block: calc((var(--composer-target) - 22px) / 2);
+  overflow-y: auto;
+}
+.composer-shell textarea::placeholder {
+  color: color-mix(in srgb, var(--fg) var(--composer-placeholder-mix), transparent);
+  opacity: 1;
+}
+/* The composer holds focus most of the time, so it keeps a soft hairline; buttons get the ring. */
+.composer-shell:focus-within { border-color: color-mix(in srgb, var(--fg) 30%, transparent); }
+.composer-shell button:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+.composer-controls .composer-dictate[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 3px var(--danger);
+}
+.composer-controls .composer-stop > button {
+  background: var(--bg-elevated);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.composer-controls .composer-stop > button:hover { background: var(--bg-hover); }
+.composer-controls button:disabled { cursor: not-allowed; }
+.composer-pending .chat-pending-attachment {
+  background: var(--bg-card-inner);
+  color: var(--fg);
+}
+.composer-pending .chat-pending-attachment { box-shadow: inset 0 0 0 1px var(--border-strong); }
+/* The remove badge sits inside the chip's trailing edge, so it reads as part of the file it removes;
+   on an image-only chip it is a corner badge on the picture. */
+.chat-pending-attachment > div { padding-right: calc(var(--composer-target) + 4px); }
+.chat-pending-attachment > .composer-remove-attachment { top: 50%; right: calc((var(--composer-target) - 24px) / 2); transform: translateY(-50%); }
+.chat-pending-attachment:not(:has(> div)) > .composer-remove-attachment { top: calc((var(--composer-target) - 24px) / 2); transform: none; }
+/* The remove badge keeps its small look; an invisible rim gives the finger the full target. */
+.composer-shell .composer-pending button.composer-remove-attachment { min-width: 0; min-height: 0; width: 24px; height: 24px; }
+.composer-pending .composer-remove-attachment::after { content: ""; position: absolute; inset: calc((24px - var(--composer-target)) / 2); border-radius: 50%; }
+.chat-pending-attachment:has([role="alert"]) { border-left: 3px solid var(--danger); }
+/* Keep opposite corners independently actionable on image previews. */
+.chat-pending-attachment:has(.composer-annotate-attachment) > img {
+  width: calc(2 * var(--composer-target));
+  height: calc(2 * var(--composer-target));
+}
+html[data-keyboard] .chat-view .chat-composer { padding-bottom: 6px; }
+html[data-keyboard] .composer-shell textarea { max-height: min(120px, var(--app-height, 100dvh) * .22); }
+html[data-keyboard] .composer-pending { max-height: min(10rem, var(--app-height, 100dvh) * .25); }
+/* Mobile layout: once a draft wraps it takes the full width and the actions move to a row below it
+   (+ on the left, mic, Stop and Send on the right). Set by useComposerStack; desktop keeps one row. */
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .composer-controls[data-stacked="true"] { flex-wrap: wrap; }
+  .composer-controls[data-stacked="true"] textarea { order: -1; flex: 1 0 100%; padding-inline: 10px; }
+  .composer-controls[data-stacked="true"] > textarea + * { margin-left: auto; }
+}

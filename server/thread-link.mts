@@ -10,7 +10,7 @@ const run = promisify(execFile);
 export type ThreadLink = { environmentId?: unknown; status?: unknown; urls?: unknown };
 export type ThreadTarget = { environmentId: string; threadId: string };
 /** Runs the T3 CLI; only `stdout` is read. */
-export type ExecCli = (file: string, args: string[], options: { timeout: number; maxBuffer: number }) => Promise<{ stdout: string }>;
+export type ExecCli = (file: string, args: string[], options: { timeout: number; maxBuffer: number; windowsHide: boolean }) => Promise<{ stdout: string }>;
 
 export function linkedThreadUrl(links: unknown, { environmentId, threadId }: ThreadTarget): string {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(environmentId) || threadId.length > 1024 || !/^(?:[a-zA-Z0-9:_-]|%[a-fA-F0-9]{2}){1,1024}$/.test(threadId)) throw Object.assign(new Error("Invalid thread reference"), { status: 400 });
@@ -43,7 +43,7 @@ export function createThreadLinkResolver({ cli = process.env.T3_CLI, home = proc
         const candidate = path.join(home, ".local/bin/t3");
         if (await access(candidate, constants.X_OK).then(() => true, () => false)) command = candidate;
       }
-      const { stdout } = await exec(command ?? "t3", ["environment", "list", "--json"], { timeout: 15000, maxBuffer: 1024 * 1024 });
+      const { stdout } = await exec(command ?? "t3", ["environment", "list", "--json"], { timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true });
       const parsed: unknown = JSON.parse(stdout);
       if (!Array.isArray(parsed)) throw new Error("T3 did not return its linked machines.");
       cached = parsed; expiresAt = Date.now() + 60000;

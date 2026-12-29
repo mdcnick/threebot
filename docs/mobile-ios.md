@@ -29,7 +29,7 @@ New to using T3 Code from your phone? Start with [Use T3 Code from your phone](p
 
 ### iOS Push Behavior & Requirements
 
-- **HTTPS and non-localhost VAPID contact:** Apple's push service (`web.push.apple.com`) rejects subscriptions signed with a `localhost` VAPID contact. Threebot signs pushes with `VAPID_SUBJECT` when configured, falling back to `APP_URL` or the HTTPS origin you subscribed from. If your gateway sits behind a reverse proxy and iOS rejects subscription, set `APP_URL=https://<your-host>` or `VAPID_SUBJECT=mailto:you@example.com` in `~/.threebot/.env` and restart.
+- **HTTPS and non-localhost VAPID contact:** Apple's push service (`web.push.apple.com`) rejects pushes signed with a `localhost` VAPID contact. Threebot signs pushes with `VAPID_SUBJECT` when configured, falling back to `APP_URL`, then the HTTPS origin you subscribed from, then `https://threebot.dev`. To name your own contact, for example behind a reverse proxy, set `APP_URL=https://<your-host>` or `VAPID_SUBJECT=mailto:you@example.com` in `~/.threebot/.env` and restart.
 - **Presence-based suppression (no silent drops):** Safari revokes a push subscription after three pushes that fail to show a visible notification. Threebot's service worker always displays every push it receives, and the gateway suppresses pushes for the conversation currently open on your phone using active presence heartbeats (`POST /api/push/presence`).
 - **Notification stacking & deep links:** iOS does not coalesce notifications with the same tag the way Android does, so multiple alerts stack in Notification Center. Tapping any notification opens the exact Bot, Room, routine thread, or pending approval/question card.
 - **Per-Bot & per-routine controls:** Mute noisy Bots individually in **Bot Details → Notifications**. Own-thread routines start silent by default; opt in per routine under **Bot Details → Routines**.
@@ -42,7 +42,7 @@ New to using T3 Code from your phone? Start with [Use T3 Code from your phone](p
 1. Enable **Tailscale** in **Settings → Remote access** on the machine running Threebot (requires [HTTPS certificates](https://login.tailscale.com/admin/dns) enabled in your tailnet).
 2. Install the **Tailscale** app from the iOS App Store, sign in to the same tailnet, and turn the VPN toggle on.
 3. Open `https://<machine>.<tailnet>.ts.net` (or your shared failover URL `https://threebot.<tailnet>.ts.net` if you host `svc:threebot`) in Safari and add it to your Home Screen.
-4. Tailscale Serve authenticates your tailnet identity automatically — no Threebot password prompt is required.
+4. Tailscale Serve identifies you by your tailnet account. If you set a Threebot password, you also sign in with it on each device.
 
 ### Cloudflare Access (Custom Domain + Google Sign-In)
 
@@ -96,20 +96,46 @@ The beta app opens your Threebot gateway in its own window, with the same Bots a
 
 ### What the Native App Covers
 
-- **Connect once.** Enter your gateway address. The app checks that it is a Threebot gateway before saving it and accepts only `https://` addresses. If the gateway is offline or Tailscale is off, tap **Use This Address Anyway**. **Change Server…** in Settings switches to another gateway.
+- **Connect once.** Connect to Threebot on your computer (macOS, Windows, or Linux) by tapping **Scan QR Code** and scanning the code from **Get Threebot for mobile** in the account menu (enable Tailscale or a Cloudflare link in **Settings → Remote access** first if no QR code appears; Mac app users can also use **Threebot → Pair iPhone**), or by entering your `https://` gateway address manually. When hosting with the bundled Mac app on the same Wi-Fi, **Find Nearby Computers** also discovers hosts advertising **Threebot → Pair iPhone → Local Wi-Fi** over Bonjour. The app checks that it is a Threebot gateway before saving it. If the gateway is offline or Tailscale is off, tap **Use This Address Anyway** if offered (available for standard HTTPS addresses without a Local Wi-Fi certificate pin). **Change Server…** in Settings switches between saved gateways.
 - **Switch Bots.** Tap or swipe the slim handle on the right edge to open the Bot list. It uses your existing sign-in. Your main and pinned Bots come first, and search also finds hidden Bots. Share or copy a Bot's link from the list, or touch and hold its row.
 - **App links.** `threebot://open` opens your gateway and `threebot://open?bot=<slug>` opens a Bot's chat, which is handy in Apple Shortcuts.
 - **Files and media.** **`+`** uses the iOS photo, camera and file pickers. Downloads open the iOS share sheet so you can Save to Files, Save Image or AirDrop. Original files open in a viewer inside the app. Voice input asks for microphone access once, and the camera asks each time.
+- **Notifications.** When the gateway has an APNs key (see [Native push notifications](#native-push-notifications)), the app asks once for permission and gets notified when a Bot finishes or needs you. Tapping a notification opens that conversation. **Settings → Notifications** shows the permission, whether the server is set up and whether this iPhone is registered, and has **Send Test Notification**. **Sign Out** and **Change Server…** stop that gateway's notifications on the iPhone.
 - **Stays inside Threebot.** Only your gateway and its sign-in pages open in the app. Other links open in Safari, Mail or Phone. If iOS closes the page to free memory, it reloads by itself.
 
 ### What the Home Screen PWA Still Covers (and Fallback)
 
 Keep the Home Screen web app installed next to the beta app. Both use the same gateway and Bots, and the web app still handles the following.
 
-- **Push notifications.** iOS doesn't allow web notifications inside apps like this one, and the beta has no push service of its own. **Settings → Notifications** in the app explains this and has an **Open in Safari** button.
+- **Push notifications without an APNs key.** iOS doesn't allow web notifications inside apps like this one. If the gateway has no APNs key, **Settings → Notifications** in the app says so and has an **Open in Safari** button for the Home Screen web app.
 - **iPad and sharing from other apps.** The beta is iPhone only and doesn't appear in the iOS Share Sheet. Use the Home Screen web app on iPad and the Shortcut from [Section 5](#5-pwa-share-target-on-ios) to share. Widgets and Home Screen quick actions aren't available either.
 - **Google sign-in.** Google and some other providers block sign-in inside apps like this one, for example behind Cloudflare Access. Use Tailscale, a Cloudflare Access one-time PIN, GitHub or a compatible work login, or switch to Safari. Connect Apps sign-ins open in Safari. If one doesn't finish, complete it in Safari or the Home Screen web app.
 - **Quick switch.** Open the right-edge handle, tap the gear icon, then **Open in Safari**.
+
+### Native push notifications
+
+The native app gets notifications through Apple Push Notification service (APNs). The gateway sends them itself over HTTP/2 with a token-signed (ES256) key, so no extra service or package is involved. It needs an Apple Developer account and four settings in `~/.threebot/.env`:
+
+```sh
+APNS_KEY_FILE=/path/to/AuthKey_ABC123DEFG.p8   # Keys → Apple Push Notifications service (APNs)
+APNS_KEY_ID=ABC123DEFG                          # the key's 10-character ID
+APNS_TEAM_ID=ABCDE12345                         # your team ID
+APNS_BUNDLE_ID=com.example.threebot             # the app's bundle ID (THREEBOT_BUNDLE_ID below)
+```
+
+Restart the gateway. The log says `apns: sending to the iPhone app <bundle id>`. If a value is missing or the key doesn't load, the log says which, and the gateway keeps sending Web Push only. `GET /api/push` reports `apnsConfigured`.
+
+Build the app with the same bundle ID and team: copy `mobile/ios/Config/Local.xcconfig.example` to `Local.xcconfig` (git-ignored) and set `THREEBOT_BUNDLE_ID` and `THREEBOT_DEVELOPMENT_TEAM`. Enable the Push Notifications capability for that App ID in the developer account. Debug builds are signed with `aps-environment` `development` and get sandbox tokens. Release builds use `production`. The app reads the value from its embedded provisioning profile (falling back to the build configuration when there is none, as in the Simulator), tells the gateway which one it has, and the gateway picks `api.sandbox.push.apple.com` or `api.push.apple.com` to match.
+
+Notifications follow the same rules as Web Push: one per Bot for completions, one per conversation for waiting requests, nothing for what the iPhone has on screen, and secrets are masked. When a waiting request is answered elsewhere, the gateway sends a silent background push and the app removes that notice. iOS can delay those or skip them after the app is force-quit, so an answered notice may stay until you open the app. A token that Apple reports as `Unregistered` or `BadDeviceToken` is removed.
+
+Each notification shows the Bot's own avatar, through iOS Communication Notifications and a small Notification Service extension (`ThreebotNotificationService`). The app keeps the gateway's Bot avatars in a shared App Group, and the extension falls back to a compact picture in the push itself. Each push names the gateway address the iPhone registered from, so a notice from another gateway never shows this one's avatars, and the app neither opens nor clears it. In a self-hosted build, set these up in the developer account for your `THREEBOT_BUNDLE_ID`:
+
+- An App Group named `group.<bundle id>`, enabled on the app's App ID.
+- The Communication Notifications capability on the app's App ID.
+- A second App ID, `<bundle id>.NotificationService`, for the extension, with the same App Group.
+
+With automatic signing, Xcode can register these for your team. With manual signing, add them and their provisioning profiles before you build.
 
 ### Build, Test, and Try on macOS
 

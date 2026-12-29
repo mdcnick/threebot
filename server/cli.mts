@@ -4,14 +4,18 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { homedir, userInfo } from "node:os";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { activate, channelFor, compareVersions, currentVersion, findRelease, homeDir, installRelease, installedRuntime, parseReleaseChannel, prune, rollback, runtimePaths, updateLogger, type ReleaseChannel } from "./release.mts";
-import { installService, restartService, serviceInstalled, serviceSpec, serviceSupported, uninstallService } from "./service.mts";
+import { activate, channelFor, compareVersions, currentVersion, findRelease, homeDir, installRelease, installedRuntime, parseReleaseChannel, rollback, runtimePaths, switchVersion, updateLogFile, updateLogger, type ReleaseChannel } from "./release.mts";
+import { ensureLinger, installService, resolveServiceScope, restartService, serviceActiveState, serviceFile, serviceInstalled, serviceSpec, serviceSupported, systemdRunning, uninstallService, type ServiceScope } from "./service.mts";
+import { formatDoctor, runDoctor, sshTargetFrom } from "./doctor.mts";
+import { rotateLogIfNeeded } from "./log-rotate.mts";
+import { terminalQr } from "./qr.mts";
 import { randomBytes } from "node:crypto";
 import { addLocalProfile, addProfile, defaultT3SecretsDir, editProfile, profileConnections, profileDirectory, readProfiles, removeProfile, renewProfileToken } from "./profiles.mts";
-import { createAccessStore, createTailscale, findCloudflared, hashPassword, installCloudflared, MIN_PASSWORD, pickServePort, serveOwner, tailnetUrl } from "./remote-access.mts";
-import { antigravityBridgeStatus, installAntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
+import { createAccessStore, createTailscale, findCloudflared, hashPassword, installCloudflared, MIN_PASSWORD, pickServePort, serveOwner, tailnetUrl, type AccessState } from "./remote-access.mts";
+import { antigravityBridgeStatus, antigravityBridgeStatusLines, BRIDGE_FILE, installAntigravityBridge, uninstallAntigravityBridge } from "./harness-bridge.mts";
 import { findT3, isHeadless, isLoopbackT3Url, probeT3, setupT3, startT3Service } from "./t3-setup.mts";
 import { openBrowser, shouldOpenBrowser } from "./open-browser.mts";
 
@@ -28,6 +32,10 @@ Usage: threebot <command> [options]
                        --no-start-t3    Don't start T3 Code's background service (you run T3 Desktop or \`t3 serve\`)
                        --no-service     Write the settings only; start it yourself with \`threebot serve\`
                        --tailscale      Also reach it from your devices over Tailscale
+                       --tunnel         Also open a public HTTPS link (Cloudflare quick tunnel) and print it
+                                        with a QR code to scan from your phone. Asks for a password first.
+                       --system         Linux: install a system unit (/etc/systemd/system), the default for root
+                       --user           Linux: install a systemd user unit even when run as root
                        --no-open        Don't open the app in the browser when it's running
   serve              Run the gateway in this terminal.
   profile list       List local profiles and their app URLs.
@@ -50,7 +58,10 @@ Usage: threebot <command> [options]
                        --preview                  Alias for --channel nightly
                        --yes                      Don't ask before restarting
   rollback           Go back to the version before the last update.
-  service <install|uninstall|restart|status>
+  service <install|uninstall|restart|status> [--system|--user]
+                     Linux: root uses a system unit, other users a systemd user unit.
+  doctor [--json]    Check this machine: memory and swap, disk, Node, the service and linger,
+                     T3 Code, remote access and the MCP bridge, with a fix for each problem.
   tailscale <on|off|status>   Private link for your tailnet, through Tailscale Serve.
   tunnel <on|off|status>      Public Cloudflare quick-tunnel link. Needs a password.
   bridge <install|uninstall|status>  Configure Antigravity's global MCP bridge.
@@ -119,7 +130,17 @@ const accessStore = () => createAccessStore(path.join(appDirOf(), "access.json")
 function serviceCli() {
   return installedRuntime() ? path.join(runtimePaths(home).current, "server", "cli.mjs") : path.join(here, "cli.mjs");
 }
-const spec = () => serviceSpec({ cli: serviceCli(), home });
+/** --system / --user, as asked on this command line. */
+const requestedScope = (): ServiceScope | null => (flags.system === true ? "system" : flags.user === true ? "user" : null);
+/** The service to install (`up`, `service install`) or to manage (everything else). */
+const spec = (purpose: "install" | "manage" = "manage") => serviceSpec({ cli: serviceCli(), home, scope: resolveServiceScope({ requested: requestedScope(), purpose }) });
+/**
+ * BOT_PASSWORD as the gateway sees it: from ~/.threebot/.env, or, where no background service is
+ * installed (Docker, `threebot serve` under a supervisor), from this environment, which the gateway
+ * then shares. A systemd or launchd service never sees the shell that runs this command.
+ */
+const envPassword = () => readEnvFile().BOT_PASSWORD || (serviceSupported() && serviceInstalled(spec()) ? "" : process.env.BOT_PASSWORD ?? "");
+const currentUser = () => { try { return userInfo().username; } catch { return process.env.USER || process.env.LOGNAME || ""; } };
 
 /** The fields of the gateway's /api/health answer this file reads. */
 type Health = { ok?: boolean; version?: string };
@@ -222,13 +243,17 @@ PORT=${port}
   }
 
   if (flags.tailscale) await tailscaleCommand(["on"], { restart: false });
+  if (flags.tunnel) await prepareTunnel();
 
   if (flags.service === false) {
+    // T3 Code's own background service is a systemd user unit too, so linger still matters here.
+    if (process.platform === "linux" && systemdRunning()) await keepRunningAfterLogout();
     say("Settings are ready. Start Threebot with `threebot serve`.");
+    if (flags.tunnel) say("The Cloudflare link starts with it; `threebot tunnel status` shows it.");
     return;
   }
   if (!serviceSupported()) fail("Background services work on macOS, Linux and Windows. Start Threebot with `threebot serve`.");
-  const file = await installService(spec());
+  const file = await installBackgroundService();
   say(`Installed the background service (${file})`);
   const h = await waitForHealth({ port, timeoutMs: 45000 });
   if (!h) fail(`The service started but the app doesn't answer on port ${port}. Logs: ${path.join(home, "logs", "gateway.log")}`);
@@ -238,16 +263,70 @@ PORT=${port}
   say(opened
     ? "Opened it in your browser: connect an AI provider (Claude, Codex, Antigravity, OpenCode, etc.) and create your first Bot."
     : "Open it to finish connecting an AI provider (Claude, Codex, Antigravity, OpenCode, etc.) and create your first Bot.");
-  if (process.platform === "linux") say("On a server, run `loginctl enable-linger $USER` so it keeps running after you log out.");
+  const headless = isHeadless() || Boolean(process.env.SSH_CONNECTION);
+  if (flags.tunnel) {
+    const url = await waitForTunnelUrl();
+    if (url) printTunnelLink(url);
+  } else if (headless && !flags.tailscale) {
+    say("\nNo desktop here? Open it from your computer through an SSH tunnel:");
+    say(`  ssh -L ${port}:127.0.0.1:${port} ${sshTargetFrom(process.env, currentUser()) ?? "you@this-server"}`);
+    say(`  then open http://127.0.0.1:${port}`);
+    say("Or reach it from your phone:");
+    say("  threebot tailscale on    private link for your devices (Tailscale)");
+    say("  threebot up --tunnel     public HTTPS link + QR code (asks for a password)");
+  }
   if (isHeadless()) {
-    say("\nNo desktop here? Open it from your computer over SSH:");
-    say(`  ssh -L ${port}:127.0.0.1:${port} you@this-server   then open http://127.0.0.1:${port}`);
-    say("Sign in to an AI provider from this terminal (sign-in links open on any device):");
+    say("\nSign in to an AI provider from this terminal (sign-in links open on any device):");
     say("  Claude:   claude auth login");
     say("  Codex:    codex login --device-auth   (or: printenv OPENAI_API_KEY | codex login --with-api-key)");
     say("  OpenCode: opencode auth login         (paste an API key)");
   }
-  say("Reach it from your phone: Settings → Remote access, or `threebot tailscale on`.");
+  if (!headless && !flags.tunnel) say("Reach it from your phone: Settings → Remote access, or `threebot tailscale on`.");
+  if (process.platform === "linux") say("\nSomething off? `threebot doctor` checks memory, disk, the service, T3 Code and remote access.");
+}
+
+/**
+ * Install (or reinstall) the background service. On Linux: refuse where systemd can't host it, never
+ * silently turn a `sudo threebot up` into a root service, and keep it running after logout.
+ */
+async function installBackgroundService(): Promise<string> {
+  if (process.platform === "linux") {
+    if (!systemdRunning()) {
+      fail("systemd isn't running on this machine (a container or WSL?). Run `threebot up --no-service`, then keep `threebot serve` running under tmux, supervisord, s6 or your container's start command.");
+    }
+    const sudoUser = process.env.SUDO_USER;
+    if (process.getuid?.() === 0 && sudoUser && sudoUser !== "root") {
+      if (!requestedScope()) fail(`You ran this with sudo. Run it as ${sudoUser} without sudo for a user service, or pass --system to run Threebot as root.`);
+      // `sudo -E` (or a sudoers that keeps HOME) would make a root service own another account's files.
+      let rootHome = "";
+      try { rootHome = userInfo().homedir; } catch { /* no passwd entry */ }
+      if (rootHome && path.resolve(homedir()) !== path.resolve(rootHome)) {
+        fail(`HOME is ${homedir()}, not root's ${rootHome}: a root service would take over another account's files. Use \`sudo -i\` (or log in as root) and run it again.`);
+      }
+    }
+  }
+  const s = spec("install");
+  const file = await installService(s);
+  if (process.platform === "linux") await keepRunningAfterLogout();
+  return file;
+}
+
+/**
+ * Without linger, systemd stops a user's services (threebot.service and T3 Code's t3.service) when
+ * their last SSH session closes. Turn it on when polkit allows; otherwise say loudly how to.
+ */
+async function keepRunningAfterLogout() {
+  const user = currentUser();
+  if (!user) return;
+  const result = await ensureLinger(user);
+  if (result.state === "enabled") say(`Turned on systemd linger for ${user}, so Threebot and T3 Code keep running after you log out.`);
+  if (result.state === "denied") {
+    say("");
+    say("!!! WARNING: systemd will stop Threebot and T3 Code when you log out of this server.");
+    say(`!!! Couldn't turn on linger for ${user}${result.error ? ` (${result.error})` : ""}. Run this once:`);
+    say(`!!!   ${result.command}`);
+    say("");
+  }
 }
 
 async function serve() {
@@ -294,7 +373,7 @@ async function profilesCommand(args: string[], flags: Flags) {
     const t3Url = settings().T3_URL || "http://127.0.0.1:3773";
     const connections = await profileConnections({
       home,
-      profiles: readProfiles(home, port),
+      primaryPort: port,
       current: "personal",
       t3Url,
       token: primaryToken() ?? "",
@@ -378,7 +457,7 @@ async function status(flags: Flags) {
     service: { supported: serviceSupported(), installed: serviceSupported() && serviceInstalled(spec()) },
     gateway: h ? { running: true, version: h.version, url: `http://127.0.0.1:${portOf()}` } : { running: false },
     t3: { url: settings().T3_URL || "http://127.0.0.1:3773" },
-    access: { password: Boolean(saved.password) || Boolean(settings().BOT_PASSWORD), tailscale: Boolean(saved.tailscale?.enabled), tunnel: Boolean(saved.tunnel?.enabled) },
+    access: { password: Boolean(saved.password) || Boolean(envPassword()), tailscale: Boolean(saved.tailscale?.enabled), tunnel: Boolean(saved.tunnel?.enabled) },
   };
   if (flags.json) return say(JSON.stringify(out, null, 2));
   say(`Threebot ${out.version}${out.installed ? "" : " (source checkout)"}`);
@@ -389,7 +468,8 @@ async function status(flags: Flags) {
   say(`Password:  ${out.access.password ? "set" : "none"}`);
   say(`Tailscale: ${out.access.tailscale ? `on${saved.tailscale!.httpsPort ? ` (HTTPS port ${saved.tailscale!.httpsPort})` : ""}` : "off"}`);
   const tunnelUrl = await fs.readFile(path.join(appDirOf(), "tunnel-url"), "utf8").catch(() => "");
-  say(`Cloudflare: ${out.access.tunnel ? `on${tunnelUrl ? ` ${tunnelUrl.trim()}` : ""}` : "off"}`);
+  const tunnelState = tunnelUrl.trim() ? ` ${tunnelUrl.trim()}` : saved.tunnel?.error ? " (not running)" : "";
+  say(`Cloudflare: ${out.access.tunnel ? `on${tunnelState}` : "off"}`);
 }
 
 async function update(flags: Flags, rest: string[]) {
@@ -420,7 +500,8 @@ async function update(flags: Flags, rest: string[]) {
   if (!available && !rest[0]) return say(`Threebot ${from} is up to date.`);
   if (cmp < 0 && !flags["allow-downgrade"] && !switchingChannel) fail(`${release.version} is older than ${from}. Pass --allow-downgrade to go back anyway.`);
 
-  // From here on every step is also written there.
+  // From here on every step is also written there; keep that log from growing without bound first.
+  await rotateLogIfNeeded(updateLogFile(home)).catch(() => {});
   const log = updateLogger(home);
   log(`Updating Threebot ${from} → ${release.version}`);
   try {
@@ -429,25 +510,25 @@ async function update(flags: Flags, rest: string[]) {
     if (managed && !(await confirm(`Restart Threebot to switch from ${from} to ${release.version}? Running Bot turns keep going in T3 Code.`, flags.yes))) {
       stop("Not restarted. Run `threebot update --yes` to switch.");
     }
-    await activate(dir, home);
-    log(`Switched to ${release.version}`);
     if (!managed) {
+      await activate(dir, home);
+      log(`Switched to ${release.version}`);
       log(`Installed ${release.version}. Restart Threebot (\`threebot serve\`) to use it.`);
       return;
     }
-    await restartService(spec());
-    log(`Restarted on ${release.version}; waiting for it to answer`);
-    if (await waitForHealth({ version: release.version, timeoutMs: 90000 })) {
-      const removed = await prune(home);
-      log(`Threebot ${release.version} is running.${removed.length ? ` Removed ${removed.join(", ")}.` : ""}`);
+    // Swap `current` (a junction on Windows), restart, and put the old version back if the new one never answers.
+    const result = await switchVersion(dir, {
+      home,
+      version: release.version,
+      log,
+      restart: () => restartService(spec()),
+      healthy: async (version) => Boolean(await waitForHealth(version ? { version, timeoutMs: 90000 } : { timeoutMs: 60000 })),
+    });
+    if (result.ok) {
+      log(`Threebot ${release.version} is running.${result.removed.length ? ` Removed ${result.removed.join(", ")}.` : ""}`);
       return;
     }
-    // The new version never answered: put the old one back.
-    log(`${release.version} didn't answer; rolling back`);
-    const back = await rollback(home);
-    await restartService(spec());
-    const ok = await waitForHealth({ timeoutMs: 60000 });
-    stop(`${release.version} didn't start, so Threebot went back to ${path.basename(back)}${ok ? "" : ", which isn't answering either"}. Logs: ${path.join(home, "logs", "gateway.log")}`);
+    stop(`${release.version} didn't start, so Threebot went back to ${path.basename(result.back)}${result.backHealthy ? "" : ", which isn't answering either"}. Logs: ${path.join(home, "logs", "gateway.log")}`);
   } catch (error) {
     if (error instanceof CliError) throw error;
     stop(error instanceof Error ? error.message : String(error));
@@ -461,12 +542,16 @@ async function rollbackCommand() {
 }
 
 async function serviceCommand([action = "status"]: string[]) {
+  if (!["install", "uninstall", "restart", "status"].includes(action)) fail(`Unknown service action: ${action}`);
+  if (action === "install") return say(`Installed ${await installBackgroundService()}`);
   const s = spec();
-  if (action === "install") return say(`Installed ${await installService(s)}`);
   if (action === "uninstall") { await uninstallService(s); return say("Removed the background service. Your Bots and settings are kept."); }
   if (action === "restart") { await restartService(s); return say("Restarted."); }
-  if (action === "status") return say(serviceInstalled(s) ? `Installed (${s.cli})` : "Not installed. Run `threebot up`.");
-  fail(`Unknown service action: ${action}`);
+  if (!serviceInstalled(s)) return say("Not installed. Run `threebot up`.");
+  const active = await serviceActiveState(s);
+  const kind = process.platform === "linux" ? (s.scope === "system" ? "system unit" : "user unit") : "";
+  say(`Installed (${s.cli})`);
+  say(`Unit:   ${[kind, serviceFile(s)].filter(Boolean).join(" ")}${active ? `, ${active}` : ""}`);
 }
 
 async function restartIfManaged() {
@@ -507,29 +592,79 @@ async function tailscaleCommand([action = "status"]: string[], { restart = true 
   if (restart) await restartIfManaged();
 }
 
+const tunnelUrlFile = () => path.join(appDirOf(), "tunnel-url");
+/** What the gateway last said on disk, past this process's cached copy of access.json. */
+const accessOnDisk = async () =>
+  fs.readFile(path.join(appDirOf(), "access.json"), "utf8").then((text) => JSON.parse(text) as AccessState).catch(() => null);
+
+/** A password (a quick tunnel is public), cloudflared, and the tunnel switched on for the next gateway start. */
+async function prepareTunnel() {
+  const saved = await accessStore().read();
+  if (!saved.password && !envPassword()) {
+    if (!process.stdin.isTTY) fail("A Cloudflare link is public, so it needs a password first. Set one with `threebot password` (it reads from stdin too), then run this again.");
+    say("A Cloudflare link is public: set the password the app will ask for.");
+    await setPassword();
+  }
+  if (!findCloudflared(home)) { say("Downloading cloudflared"); await installCloudflared(home); }
+  await accessStore().update({ tunnel: { enabled: true } });
+  // Drop any leftover link before the gateway (re)starts, so a later poll can't print the previous process's URL.
+  await fs.rm(tunnelUrlFile(), { force: true });
+}
+
+/** Wait for the gateway to publish the quick tunnel's URL; null (with a hint) if it takes too long. */
+async function waitForTunnelUrl(seconds = 45): Promise<string | null> {
+  for (let i = 0; i < seconds; i++) {
+    const url = (await fs.readFile(tunnelUrlFile(), "utf8").catch(() => "")).trim();
+    if (url) return url;
+    const failure = (await accessOnDisk())?.tunnel?.error;
+    if (failure) fail(`The Cloudflare link didn't start: ${failure}`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  say("The tunnel is starting; `threebot tunnel status` shows the link.");
+  return null;
+}
+
+/** The link, and in a terminal a QR code to open it on a phone straight from an SSH session. */
+function printTunnelLink(url: string) {
+  say(`\nCloudflare link: ${url}`);
+  if (process.stdout.isTTY) {
+    try {
+      say("Scan it with your phone's camera:\n");
+      say(terminalQr(url, { color: !process.env.NO_COLOR }));
+      say("");
+    } catch { /* a URL too long for a terminal QR code: the link above is enough */ }
+  }
+  say("Sign in with your password. The link changes when Threebot restarts: `threebot tunnel status` shows the current one.");
+}
+
 async function tunnelCommand([action = "status"]: string[]) {
   const store = accessStore();
   const saved = await store.read();
+  const onDisk = accessOnDisk;
   if (action === "status") {
+    if (!saved.tunnel?.enabled) return say("Cloudflare link: off");
     const url = await fs.readFile(path.join(appDirOf(), "tunnel-url"), "utf8").catch(() => "");
-    return say(saved.tunnel?.enabled ? `Cloudflare link: ${url.trim() || "starting…"}` : "Cloudflare link: off");
+    if (url.trim()) return say(`Cloudflare link: ${url.trim()}`);
+    // A failed start is reported as one: the old link is gone, and it is not coming back on its own.
+    const failure = saved.tunnel.error ?? (await onDisk())?.tunnel?.error;
+    return say(failure ? `Cloudflare link: not running — ${failure}` : "Cloudflare link: starting…");
   }
-  if (action === "off") { await store.update({ tunnel: { enabled: false } }); say("Cloudflare link off."); return void (await restartIfManaged()); }
+  if (action === "off") {
+    await store.update({ tunnel: { enabled: false } });
+    await fs.rm(path.join(appDirOf(), "tunnel-url"), { force: true });
+    say("Cloudflare link off.");
+    return void (await restartIfManaged());
+  }
   if (action !== "on") fail(`Unknown tunnel action: ${action}`);
-  if (!saved.password && !settings().BOT_PASSWORD) fail("A Cloudflare link is public. Set a password first with `threebot password`.");
-  if (!findCloudflared(home)) { say("Downloading cloudflared"); await installCloudflared(home); }
-  await store.update({ tunnel: { enabled: true } });
-  if (await restartIfManaged()) {
-    for (let i = 0; i < 45; i++) {
-      const url = await fs.readFile(path.join(appDirOf(), "tunnel-url"), "utf8").catch(() => "");
-      if (url.trim()) return say(`Cloudflare link: ${url.trim()}`);
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    say("The tunnel is starting; `threebot tunnel status` shows the link.");
-  }
+  if (!saved.password && !envPassword()) fail("A Cloudflare link is public. Set a password first with `threebot password`.");
+  await prepareTunnel();
+  if (!(await restartIfManaged())) return;
+  const url = await waitForTunnelUrl();
+  if (url) printTunnelLink(url);
 }
 
-async function passwordCommand() {
+/** Ask for a new password (terminal or stdin), store its hash and sign every device out. */
+async function setPassword() {
   const first = await ask("New password: ", { secret: true });
   if (first.length < MIN_PASSWORD) fail(`Use at least ${MIN_PASSWORD} characters.`);
   if (process.stdin.isTTY && (await ask("Again: ", { secret: true })) !== first) fail("The passwords don't match.");
@@ -538,13 +673,34 @@ async function passwordCommand() {
   await fs.mkdir(appDirOf(), { recursive: true });
   await fs.writeFile(path.join(appDirOf(), "session-secret"), randomBytes(32).toString("hex"), { mode: 0o600 });
   say("Password set. Every device signs in again with it.");
+}
+
+async function passwordCommand() {
+  await setPassword();
   await restartIfManaged();
+}
+
+async function doctorCommand() {
+  const report = await runDoctor({
+    home,
+    port: portOf(),
+    t3Url: settings().T3_URL || "http://127.0.0.1:3773",
+    host: settings().HOST || "127.0.0.1",
+    spec: spec(),
+    appDir: appDirOf(),
+    bridgePath: path.join(here, BRIDGE_FILE),
+    botPasswordSet: Boolean(envPassword()),
+    cfAccess: Boolean(process.env.CF_ACCESS_TEAM_DOMAIN && process.env.CF_ACCESS_AUD),
+    user: currentUser(),
+  });
+  say(flags.json ? JSON.stringify(report, null, 2) : formatDoctor(report, { color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR }));
+  if (!report.ok) process.exitCode = 1;
 }
 
 async function bridgeCommand(args: string[]) {
   const action = args[0] ?? "status";
   if (!["install", "uninstall", "status"].includes(action)) fail(`Unknown bridge action: ${action}`);
-  const bridgePath = path.join(here, "threebot-mcp-bridge.mts");
+  const bridgePath = path.join(here, BRIDGE_FILE);
   if (action !== "status" && !existsSync(bridgePath)) fail(`The bridge is missing: ${bridgePath}`);
   const options = { bridgePath };
   const result = action === "install" ? await installAntigravityBridge(options)
@@ -554,7 +710,7 @@ async function bridgeCommand(args: string[]) {
   const { status } = result;
   say(`Antigravity config: ${status.configPath}`);
   say(`Bridge: ${status.bridgePath}`);
-  say(`Status: ${status.installed ? "installed" : "not installed"}${status.bridgeExists ? "" : " (bridge file missing)"}`);
+  for (const line of antigravityBridgeStatusLines(status)) say(line);
   if (status.otherServers.length) say(`Other MCP servers kept: ${status.otherServers.join(", ")}`);
   if (result.backup) say(`Backup: ${result.backup}`);
   if (action === "install" && result.changed) say("Restart Antigravity or start a new T3 thread to load it.");
@@ -578,6 +734,7 @@ try {
   else if (command === "tunnel") await tunnelCommand(args);
   else if (command === "bridge") await bridgeCommand(args);
   else if (command === "password") await passwordCommand();
+  else if (command === "doctor") await doctorCommand();
   else fail(`Unknown command: ${command}. Run \`threebot help\`.`);
 } catch (error) {
   const code = error instanceof CliError ? error.code : 1;

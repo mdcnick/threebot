@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { canEditAction, canRetryAction, parseDraft, sameConversation, type BotRecipient, type Conversation, type DraftContent, type ReviewedAction } from "../shared/reviewed-actions.mts";
+import { canEditAction, canRetryAction, draftRecipient, parseDraft, sameConversation, type BotRecipient, type Conversation, type DraftContent, type PendingDraft, type ReviewedAction } from "../shared/reviewed-actions.mts";
 import type { ThreebotDb } from "./db.mts";
 import { externalDelivery, type Delivery, type ExternalDelivery } from "./draft-delivery.mts";
 import type { EnvironmentPool } from "./environment-pool.mts";
@@ -10,7 +10,8 @@ type Options = {
   db: ThreebotDb;
   listBots: () => Promise<Bot[]>;
   pool: Pick<EnvironmentPool, "keyOf" | "dispatch">;
-  changed: (source: Conversation) => void;
+  /** A draft as it was just saved: new, edited, claimed for sending or settled. */
+  changed: (action: ReviewedAction) => void;
   external?: ExternalDelivery;
   now?: () => number;
 };
@@ -44,12 +45,12 @@ const T3_REFUSED = new Set([
   "ThreadManagementWorktreeRestoreError",
 ]);
 
-function hasT3Receipt(value: unknown): boolean {
+export function hasT3Receipt(value: unknown): boolean {
   const sequence = (value as { sequence?: unknown } | null | undefined)?.sequence;
   return typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence >= 0;
 }
 
-function isT3Refusal(error: unknown, threadId: string): boolean {
+export function isT3Refusal(error: unknown, threadId: string): boolean {
   const seen = new Set<unknown>();
   const deleted = `Thread ${threadId} is deleted.`;
   const archived = `Thread ${threadId} is archived.`;
@@ -78,6 +79,7 @@ export function createReviewedActions({ db, listBots, pool, changed, external = 
   const select = sql.prepare("SELECT data FROM reviewed_actions WHERE id=? AND source=?");
   const save = sql.prepare("UPDATE reviewed_actions SET revision=?, state=?, updated=?, data=? WHERE id=? AND revision=?");
   const byThread = sql.prepare("SELECT data FROM reviewed_actions WHERE source=? ORDER BY updated, rowid");
+  const waiting = sql.prepare(`SELECT data FROM reviewed_actions WHERE state IN ${pending} ORDER BY updated, rowid`);
   const stamp = () => new Date(now()).toISOString();
 
   async function recipient(bot: Bot): Promise<BotRecipient> {
@@ -104,20 +106,26 @@ export function createReviewedActions({ db, listBots, pool, changed, external = 
   function update(old: ReviewedAction, patch: Partial<ReviewedAction>): ReviewedAction {
     const next = { ...old, ...patch, revision: old.revision + 1, updatedAt: stamp() };
     if (!save.run(next.revision, next.state, next.updatedAt, JSON.stringify(next), old.id, old.revision).changes) throw invalid(409);
-    changed(next.source);
+    changed(next);
     return next;
   }
 
+  /** A killed gateway may have delivered the request. Never reopen it as an unsent draft. */
+  function expire(action: ReviewedAction): ReviewedAction {
+    if (action.state !== "sending" || now() - Date.parse(action.updatedAt) <= 120_000) return action;
+    // Another device may settle the same row first: show what it wrote.
+    try { return update(action, { state: "unknown" }); } catch { return decode(select.get(action.id, key(action.source))); }
+  }
+
   function list(source: Conversation) {
-    const actions = byThread.all(key(source)).map(decode).map(action => {
-      // A killed gateway may have delivered the request. Never reopen it as an unsent draft.
-      if (action.state === "sending" && now() - Date.parse(action.updatedAt) > 120_000) {
-        // Another device may settle the same row first: show what it wrote.
-        try { return update(action, { state: "unknown" }); } catch { return decode(select.get(action.id, key(action.source))); }
-      }
-      return action;
-    });
-    return { actions, senders: external.senders };
+    return { actions: byThread.all(key(source)).map(decode).map(expire), senders: external.senders };
+  }
+
+  /** Every Bot's own proposals that still wait on the owner, oldest first. A draft the owner saved is not one. */
+  function proposals(): PendingDraft[] {
+    return waiting.all().map(decode).filter(action => action.itemId === null).map(expire)
+      .flatMap(({ id, source, state, content, createdAt }) =>
+        state === "draft" || state === "failed" || state === "sending" ? [{ id, source, state, to: draftRecipient(content), createdAt }] : []);
   }
 
   async function create(source: Conversation, itemId: string | null, input: unknown) {
@@ -140,7 +148,7 @@ export function createReviewedActions({ db, listBots, pool, changed, external = 
         WHERE source=? AND state NOT IN ${pending} ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET 50)`).run(scope);
       return action;
     });
-    if (saved === action) changed(source);
+    if (saved === action) changed(action);
     return saved;
   }
 
@@ -193,7 +201,7 @@ export function createReviewedActions({ db, listBots, pool, changed, external = 
     return update(claimed, outcome);
   }
 
-  return { create, decide, list, target, recipient };
+  return { create, decide, list, proposals, target, recipient };
 }
 
 export type ReviewedActions = ReturnType<typeof createReviewedActions>;

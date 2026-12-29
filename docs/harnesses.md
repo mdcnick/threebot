@@ -4,6 +4,8 @@ Threebot runs each Bot as a T3 thread, so the provider decides how tools reach t
 Claude Code read a project MCP file directly. Pi reads one too. Antigravity needs one host-level
 stdio bridge because its ACP session only gets T3's own `t3-code` server.
 
+Each harness runs with the provider sign-in you already have, so Bots use your existing plans ([Use your existing Claude, Codex & Gemini subscriptions](existing-subscriptions.md)). To give different Bots different harnesses and fall back across them, see [Route Bots across Claude, Codex, Gemini and local models](multi-provider-fallback.md).
+
 This page documents the difference and the supported setup. It does not require a T3 change: T3
 already loads its Antigravity profile's MCP config, and the bridge is a Threebot script.
 
@@ -17,9 +19,9 @@ When T3 Code supports project-scoped MCP settings (`projectSettingsOverrides[pro
 | Claude Code | T3 project MCP settings (fallback: `.mcp.json` + `.claude/settings.json`) | Automatic, managed by the gateway |
 | Grok Build / OpenCode / ACP | T3 project MCP settings | Automatic, managed by the gateway |
 | Pi | `.pi/mcp.json` (project), after project trust | Automatic, written by the gateway |
-| Antigravity | T3's Antigravity profile `mcp_config.json` (host), through the stdio bridge | Automatic, written by the gateway |
+| Antigravity | T3 project MCP settings (fallback on older T3: T3's Antigravity profile `mcp_config.json` via the stdio bridge) | Automatic, managed by the gateway |
 
-All harnesses receive the `bot` server — Vault (`vault_*`), Memory (`memory_search`), Routine Progress (`routine_progress_*`), Local Docs (`threebot_docs`), Reviewed Drafts (`threebot_propose_message`), and Projects (`projects_*` when enabled) — plus `executor` when configured. Memory editing itself needs no MCP tools: the Bot edits its Markdown files, and the snapshot in `AGENTS.md` works in every harness.
+All harnesses receive the `bot` server: Vault (`vault_*`), Memory (`memory_search`), Routine Progress (`routine_progress_*`), Local Docs (`threebot_docs`), Usage Limits (`usage_limits`), Reviewed Drafts (`threebot_propose_message`), and Projects (`projects_*` when enabled). They also receive `executor` when configured. Memory editing itself needs no MCP tools: the Bot edits its Markdown files, and the snapshot in `AGENTS.md` works in every harness.
 
 Global provider files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.codex/config.toml`) are not mutated by default; see [SANDBOX.md](SANDBOX.md) for workspace-scoped defaults and `THREEBOT_ALLOW_GLOBAL_CONFIG=1`.
 
@@ -112,17 +114,28 @@ gateway still checks the per-Bot bearer.
 
 ## Antigravity
 
-Antigravity's ACP `session/new` only receives T3's `t3-code` server, and Antigravity has no
-per-project MCP file. It loads only `$GEMINI_HOME/config/mcp_config.json`, and T3 sets
-`GEMINI_HOME` to a private profile per Antigravity instance:
-`~/.t3/userdata/providers/antigravity/<instance>/` (set `T3_STATE_DIR` if T3's state lives
-elsewhere). Newer T3 links that profile's `mcp_config.json` to `~/.gemini/config/mcp_config.json`.
+When T3 Code supports project-scoped MCP settings (`projectSettingsOverrides[projectId].mcpServers`),
+T3 injects `bot` (and `executor` when configured) directly into Antigravity ACP sessions just like
+Claude Code, Codex, and OpenCode. In that mode the gateway skips adding the `threebot` stdio bridge
+to T3's Antigravity profiles and removes any previous Threebot-installed entry from T3-owned regular
+profile configs, while leaving `~/.gemini/config/mcp_config.json` intact for standalone Antigravity
+CLI. If `~/.gemini/config/mcp_config.json` is symlinked into T3's profile and has `threebot`
+installed, the bridge reads `.bot/mcp-t3.json` inside T3 sessions and skips servers T3 already
+injects, avoiding duplicate `bot__*` / `executor__*` tools while keeping standalone Antigravity CLI
+working.
 
-The gateway keeps a `threebot` bridge entry in each profile's file whenever it writes a Bot's MCP
-config, so Antigravity Bots get `bot` and `executor` with no setup. A linked file is written through
-the link. A missing or empty file is linked to `~/.gemini`'s when that file exists, as T3 does. The
-entry holds no token, and Bot deletion needs no cleanup: the deleted Bot's `.mcp.json` goes with
-its folder, so the bridge has nothing to serve there.
+On older T3 Code without project-scoped MCP settings, Antigravity's ACP `session/new` only receives
+T3's `t3-code` server and Antigravity has no per-project MCP file. It loads only
+`$GEMINI_HOME/config/mcp_config.json`, and T3 sets `GEMINI_HOME` to a private profile per
+Antigravity instance: `~/.t3/userdata/providers/antigravity/<instance>/` (set `T3_STATE_DIR` if
+T3's state lives elsewhere). Newer T3 links that profile's `mcp_config.json` to
+`~/.gemini/config/mcp_config.json`.
+
+In that fallback mode, the gateway keeps a `threebot` bridge entry in each profile's file whenever
+it writes a Bot's MCP config, so Antigravity Bots still get `bot` and `executor` with no setup. A
+linked file is written through the link. A missing or empty file is linked to `~/.gemini`'s when
+that file exists, as T3 does. The entry holds no token, and Bot deletion needs no cleanup: the
+deleted Bot's `.mcp.json` goes with its folder, so the bridge has nothing to serve there.
 
 For a standalone Antigravity outside T3, install the bridge in `~/.gemini` by hand:
 
@@ -141,7 +154,7 @@ equivalent is:
   "mcpServers": {
     "threebot": {
       "command": "node",
-      "args": ["/absolute/path/to/threebot/server/threebot-mcp-bridge.mts"]
+      "args": ["/absolute/path/to/threebot/server/threebot-mcp-bridge.mjs"]
     }
   }
 }
@@ -176,7 +189,7 @@ cd ~/.threebot/bots/<slug>
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-  | node /absolute/path/to/threebot/server/threebot-mcp-bridge.mts
+  | node /absolute/path/to/threebot/server/threebot-mcp-bridge.mjs
 ```
 
 It should print one JSON line listing tools such as `bot__vault_list`. If it prints an empty

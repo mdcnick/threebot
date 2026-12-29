@@ -12,9 +12,9 @@ const window = domWindow(new Window({ url: 'http://routines.test' }));
 for (const key of ['window','document','navigator','HTMLElement','Element','Node','Event','MouseEvent','localStorage','requestAnimationFrame','cancelAnimationFrame','IntersectionObserver']) Object.defineProperty(globalThis,key,{configurable:true,value:window[key]});
 globalThis.getComputedStyle = window.getComputedStyle.bind(window); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const src = fileURLToPath(new URL('../src/',import.meta.url));
-const bundle = await buildOnce({ configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"development"'}, plugins:[{name:'routine-tests',resolveId:id=>id.endsWith('virtual:routines')?'\0routines':undefined,load:id=>id==='\0routines'?`export {createElement,act} from 'react'; export {createRoot} from 'react-dom/client'; export * from ${JSON.stringify(src+'lib/routines.ts')}; export * from ${JSON.stringify(src+'lib/routineReports.ts')}; export * from ${JSON.stringify(src+'lib/routineAlerts.ts')}; export {chatDraft} from ${JSON.stringify(src+'lib/chatDrafts.ts')}; export {Details, RoutineDetail, RoutineRow} from ${JSON.stringify(src+'components/Details.tsx')}; export {useApp, refreshRoutineRuns} from ${JSON.stringify(src+'store.ts')}; export {t3, T3RpcError, environmentT3} from ${JSON.stringify(src+'lib/t3.ts')}; export {resetT3Features} from ${JSON.stringify(src+'lib/t3Extensions.ts')};`:undefined}],ssr:{noExternal:true},build:{ssr:'virtual:routines',write:false, rollupOptions: { output: { codeSplitting: false } } }});
+const bundle = await buildOnce({ configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"development"'}, plugins:[{name:'routine-tests',resolveId:id=>id.endsWith('virtual:routines')?'\0routines':undefined,load:id=>id==='\0routines'?`export {createElement,act} from 'react'; export {createRoot} from 'react-dom/client'; export * from ${JSON.stringify(src+'lib/routines.ts')}; export * from ${JSON.stringify(src+'lib/routineReports.ts')}; export * from ${JSON.stringify(src+'lib/routineAlerts.ts')}; export {chatDraft} from ${JSON.stringify(src+'lib/chatDrafts.ts')}; export {Details, DetailsRoutinesTab, RoutineDetail, RoutineRow} from ${JSON.stringify(src+'components/Details.tsx')}; export {modelWithDetail} from ${JSON.stringify(src+'components/ModelPicker.tsx')}; export {useApp} from ${JSON.stringify(src+'store.ts')}; export {refreshRoutineRuns} from ${JSON.stringify(src+'store/routineRuns.ts')}; export {t3, T3RpcError, environmentT3} from ${JSON.stringify(src+'lib/t3.ts')}; export {resetT3Features} from ${JSON.stringify(src+'lib/t3Extensions.ts')};`:undefined}],ssr:{noExternal:true},build:{ssr:'virtual:routines',write:false, rollupOptions: { output: { codeSplitting: false } } }});
 const temp = await mkdtemp(join(tmpdir(),'bot-routine-tests-')); const file=join(temp,'test.mjs'); await writeFile(file,entryChunk(bundle).code);
-const {createElement:h,act,createRoot,chatDraft,Details,RoutineDetail,RoutineRow,useApp,t3,T3RpcError,resetT3Features,...r} = await import(pathToFileURL(file).href);
+const {createElement:h,act,createRoot,chatDraft,Details,DetailsRoutinesTab,RoutineDetail,RoutineRow,modelWithDetail,useApp,t3,T3RpcError,resetT3Features,...r} = await import(pathToFileURL(file).href);
 after(async()=>{for(const c of channels){c.port1.close();c.port2.close();}await window.happyDOM.close();await rm(temp,{recursive:true,force:true});});
 const model={instanceId:'provider',model:'example',options:[{id:'effort',value:'high'}]};
 const bot={slug:'lab',name:'Lab',projectId:'project',mainThreadId:'thread',model};
@@ -144,6 +144,41 @@ test('a routine an administrator policy blocks says why',async()=>{
  assert.equal(r.parseRoutineTask(task).blockedByPolicy,task.blockedByPolicy);
  await render(h(RoutineRow,{task,onOpen(){}}));assert.match(host.textContent,/Blocked · Weekdays/);
  await render(h(RoutineDetail,{bot,task,onBack(){},onEdit(){}}));assert.match(host.textContent,/This routine can’t run: Webhooks are turned off by Example Org\./);
+});
+
+test('queued routine runs parse optional lastRunQueued, omit sendMode/lastRunQueued on upsert and show Queued state with precedence',async()=>{
+ assert.equal('lastRunQueued' in r.parseRoutineTask(original),false,'older servers omitting lastRunQueued parse cleanly');
+ assert.equal(r.parseRoutineTask({...original,lastRunQueued:true}).lastRunQueued,true);
+ assert.equal(r.parseRoutineTask({...original,lastRunQueued:false}).lastRunQueued,false);
+ const queuedTask={...original,enabled:true,lastRunStatus:'succeeded',lastRunQueued:true};
+ const input=r.routineInput({task:queuedTask,bot,title:queuedTask.title,prompt:queuedTask.prompt,schedule:queuedTask.schedule,commandId:'queued-1'});
+ assert.equal('lastRunQueued' in input,false);
+ assert.equal('sendMode' in input,false);
+ const saved=r.routineSaveInput(r.parseRoutineTask(queuedTask),{title:'Renamed'});
+ assert.equal('lastRunQueued' in saved,false);
+ assert.equal('sendMode' in saved,false);
+
+ await render(h(RoutineRow,{task:queuedTask,onOpen(){}}));
+ assert.match(host.textContent,/Queued · Weekdays/);
+ assert.equal(host.querySelector('.text-danger'),null);
+ assert.equal(host.querySelector('.text-attention'),null);
+
+ // Not queued when lastRunQueued is false/omitted or lastRunStatus is not succeeded.
+ await render(h(RoutineRow,{task:{...queuedTask,lastRunQueued:false},onOpen(){}}));
+ assert.doesNotMatch(host.textContent,/Queued · /);
+ await render(h(RoutineRow,{task:{...queuedTask,lastRunStatus:'running'},onOpen(){}}));
+ assert.doesNotMatch(host.textContent,/Queued · /);
+
+ // Higher-precedence states win over Queued: paused, blocked, failed.
+ await render(h(RoutineRow,{task:{...queuedTask,enabled:false},onOpen(){}}));
+ assert.match(host.textContent,/Paused · Weekdays/);
+ assert.doesNotMatch(host.textContent,/Queued · /);
+ await render(h(RoutineRow,{task:{...queuedTask,blockedByPolicy:'Policy'},onOpen(){}}));
+ assert.match(host.textContent,/Blocked · Weekdays/);
+ assert.doesNotMatch(host.textContent,/Queued · /);
+ await render(h(RoutineRow,{task:{...queuedTask,lastRunStatus:'failed'},onOpen(){}}));
+ assert.match(host.textContent,/Failed · Weekdays/);
+ assert.doesNotMatch(host.textContent,/Queued · /);
 });
 test('a bound routine can start fresh each run where T3 supports thread modes, and keeps everything else',async()=>{
  const task={...original,threadId:'thread',threadMode:'continue',workspaceStrategy:{type:'root'}};
@@ -305,6 +340,116 @@ test('picking the model the chat already runs closes the sheet without asking',a
  assert.equal(document.querySelector('[role="dialog"]'),null);
  assert.equal(calls.some(c=>c.tag==='scheduledTasks.upsert'||c.tag==='orchestration.launchThread'),false);
 });
+// T3 runs a bound routine on its conversation's model in both modes; the task's stored selection only seeds new threads.
+const accounts=['account-1','account-2'].map((instanceId)=>({instanceId,driver:'claudeAgent',displayName:instanceId,enabled:true,status:'ready',models:[{slug:'big',name:'Big',capabilities:{optionDescriptors:[{id:'effort',type:'select',label:'Effort',options:[{id:'low',label:'Low'},{id:'high',label:'High',isDefault:true}]}]}},{slug:'cheap',name:'Cheap'}]}));
+const savedNote=()=>host.querySelector('#routine-saved-model')?.textContent;
+for(const {what,threadMode,name,shown,saved:savedAs,running,stored} of [
+ {what:'another account of the same model',threadMode:'fresh_session',name:'Big',shown:'Big (2)',saved:'Big (1)',running:{instanceId:'account-2',model:'big',options:[{id:'effort',value:'high'}]},stored:{instanceId:'account-1',model:'big',options:[{id:'effort',value:'high'}]}},
+ {what:'another model',threadMode:'continue',name:'Cheap',shown:'Cheap (1)',saved:'Big (1)',running:{instanceId:'account-1',model:'cheap'},stored:{instanceId:'account-1',model:'big'}},
+ {what:'other options',threadMode:'fresh_session',name:'Big',shown:'Big (1)',saved:'Big (1) (High)',running:{instanceId:'account-1',model:'big',options:[{id:'effort',value:'low'}]},stored:{instanceId:'account-1',model:'big',options:[{id:'effort',value:'high'}]}},
+ {what:'the text "true" for a true option',threadMode:'continue',name:'Cheap',shown:'Cheap (1)',saved:'Cheap (1) (thinking: true)',running:{instanceId:'account-1',model:'cheap',options:[{id:'thinking',value:true}]},stored:{instanceId:'account-1',model:'cheap',options:[{id:'thinking',value:'true'}]}},
+ {what:'an account that is gone',threadMode:'fresh_session',name:'Big',shown:'Big (1)',saved:'big (account-9)',running:{instanceId:'account-1',model:'big'},stored:{instanceId:'account-9',model:'big'}},
+]) test(`picking the shown model again saves it when the routine still stores ${what}`,async()=>{
+ const task={...original,threadId:'routine',threadMode,modelSelection:stored};
+ useApp.setState({threads:{routine:{id:'routine',modelSelection:running,latestRunId:'run-1'}},tasks:[structuredClone(task)],providers:accounts});
+ transport=async(tag,payload)=>({task:{...task,...payload}});
+ await render(h(LiveRoutine,{bot,task}));
+ assert.ok(host.textContent.includes(`Runs on ${shown} in its own conversation`),'the model shown is the one that runs');
+ assert.equal(savedNote(),`Saved model: ${savedAs}. Pick ${shown} again to update it.`);
+ assert.match(document.querySelector('.model-trigger').getAttribute('aria-describedby'),/routine-saved-model/);
+ await click(document.querySelector('.model-trigger'));
+ assert.equal(modelRow(name).getAttribute('aria-checked'),'true');
+ await act(async()=>modelRow(name).click());
+ assert.deepEqual(calls.map(c=>c.tag),['scheduledTasks.upsert'],'the conversation already runs it, so only the routine is saved');
+ const saved=calls[0].payload;
+ assert.deepEqual(saved.modelSelection,running);assert.equal(saved.id,task.id);assert.equal(saved.threadId,'routine');assert.equal(saved.threadMode,threadMode);
+ assert.deepEqual(useApp.getState().tasks.find(t=>t.id===task.id).modelSelection,running);
+ assert.equal(savedNote(),undefined,'nothing extra once both agree');
+ await act(async()=>modelRow(name).click());
+ assert.equal(calls.length,1,'once both agree, picking it again changes nothing');
+});
+for(const [state,extra] of Object.entries({disabled:{enabled:false,status:'disabled'},'signed-out':{status:'ready',auth:{status:'unauthenticated'}}})) for(const place of ['own conversation','chat']) test(`picking the shown model again on a ${state} account saves nothing (${place})`,async()=>{
+ const running={instanceId:'account-2',model:'big',options:[]};const threadId=place==='chat'?'thread':'routine';
+ const task={...original,threadId,threadMode:'fresh_session',modelSelection:{instanceId:'account-1',model:'big',options:[]}};
+ const list=accounts.map((p)=>p.instanceId==='account-2'?{...p,...extra}:p);
+ useApp.setState({threads:{[threadId]:{id:threadId,modelSelection:running,latestRunId:'run-1'}},tasks:[structuredClone(task)],providers:list,allProviders:list});
+ try{
+  await render(h(LiveRoutine,{bot,task}));
+  assert.equal(savedNote(),'Saved model: Big (1).','the difference shows, without offering a pick that cannot work');
+  await click(place==='chat'?button('Use its own model…'):document.querySelector('.model-trigger'));
+  const row=[...document.querySelectorAll('.model-row')].find((el)=>el.getAttribute('aria-checked')==='true');
+  assert.equal(row.getAttribute('data-instance-id'),'account-2');assert.equal(row.getAttribute('aria-disabled'),'true');
+  await click(row);
+  assert.deepEqual(calls.map(c=>c.tag).filter(tag=>tag==='dispatch'||tag==='scheduledTasks.upsert'||tag==='orchestration.launchThread'),[]);
+ }finally{useApp.setState({allProviders:[]});}
+});
+test('until the chat has loaded, its fallback model is neither compared nor saved',async()=>{
+ const fallback={instanceId:'account-1',model:'cheap',options:[]};const stored={instanceId:'account-1',model:'big',options:[]};
+ const task={...original,threadId:'thread',threadMode:'fresh_session',modelSelection:stored};
+ useApp.setState({bots:{lab:{...bot,model:fallback}},threads:{},projects:{project:{id:'project',defaultModelSelection:fallback}},tasks:[structuredClone(task)],providers:accounts});
+ try{
+  await render(h(LiveRoutine,{bot:{...bot,model:fallback},task}));
+  assert.equal(savedNote(),undefined);
+  await click(button('Use its own model…'));
+  assert.doesNotMatch(document.querySelector('[role="dialog"]').textContent,/Saved model/);
+  assert.equal(modelRow('Cheap').getAttribute('aria-checked'),'true','the fallback is what the row shows');
+  await act(async()=>modelRow('Cheap').click());
+  assert.deepEqual(calls,[],'the fallback never replaces the stored model');
+  await act(async()=>useApp.setState({threads:{thread:{id:'thread',modelSelection:stored}}}));
+  assert.equal(savedNote(),undefined,'the chat runs what is stored');
+  await act(async()=>useApp.setState({threads:{thread:{id:'thread',modelSelection:{...stored,instanceId:'account-2'}}}}));
+  assert.equal(savedNote(),'Saved model: Big (1). Pick Big (2) again to update it.');
+ }finally{useApp.setState({projects:{}});}
+});
+test('until its own conversation has loaded, a routine shows its stored model and nothing to update',async()=>{
+ const task={...original,threadId:'routine',threadMode:'continue',modelSelection:{instanceId:'account-1',model:'big',options:[]}};
+ useApp.setState({threads:{},tasks:[structuredClone(task)],providers:accounts});
+ await render(h(LiveRoutine,{bot,task}));
+ assert.equal(savedNote(),undefined);
+ await click(document.querySelector('.model-trigger'));
+ await act(async()=>modelRow('Big').click());
+ assert.deepEqual(calls,[]);
+});
+test('a running model hidden from the picker is not offered as a pick',async()=>{
+ const task={...original,threadId:'routine',threadMode:'continue',modelSelection:{instanceId:'account-1',model:'big',options:[]}};
+ const preferences=useApp.getState().providerModelPreferences;
+ useApp.setState({threads:{routine:{id:'routine',modelSelection:{instanceId:'account-1',model:'cheap',options:[]},latestRunId:'run-1'}},tasks:[structuredClone(task)],providers:accounts,providerModelPreferences:{'account-1':{hiddenModels:['cheap'],modelOrder:[]}}});
+ try{
+  await render(h(LiveRoutine,{bot,task}));
+  assert.equal(savedNote(),'Saved model: Big (1).');
+  await click(document.querySelector('.model-trigger'));
+  assert.equal(modelRow('Cheap'),undefined,'the picker does not list it');
+ }finally{useApp.setState({providerModelPreferences:preferences});}
+});
+test('a model listed without a name is called by its slug',()=>{
+ const nameless=[{instanceId:'pi',driver:'pi',displayName:'Pi',enabled:true,status:'ready',models:[{slug:'big',name:''}]}];
+ assert.equal(modelWithDetail({instanceId:'pi',model:'big'},nameless,false),'big');
+ assert.equal(modelWithDetail({instanceId:'pi',model:'big',options:[{id:'effort',value:'high'}]},nameless,true),'big (effort: high)');
+});
+test('a stored option of another type is not the chat model',async()=>{
+ const chatModel={instanceId:'pi',model:'big',options:[{id:'thinking',value:true}]};
+ useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}}});
+ transport=async(tag,payload)=>tag==='orchestration.launchThread'?{threadId:'routine-thread'}:{task:{...original,...payload}};
+ const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};
+ assert.equal(await r.setRoutineModel(task,bot,structuredClone(chatModel)),null);
+ assert.equal((await r.setRoutineModel(task,bot,{...chatModel,options:[{id:'thinking',value:'true'}]})).threadId,'routine-thread');
+});
+test('picking the chat model for a chat routine saves a stored selection that fell behind, without moving it',async()=>{
+ const chatModel={instanceId:'account-2',model:'big',options:[]};
+ const task={...original,threadId:'thread',threadMode:'fresh_session',modelSelection:{instanceId:'account-1',model:'big',options:[]}};
+ useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}},tasks:[structuredClone(task)],providers:accounts});
+ transport=async(tag,payload)=>({task:{...task,...payload}});
+ await render(h(LiveRoutine,{bot,task}));
+ const note='Saved model: Big (1). Pick Big (2) again to update it.';
+ assert.equal(savedNote(),note);
+ await click(button('Use its own model…'));
+ assert.ok(document.querySelector('[role="dialog"]').textContent.includes(note),'the sheet says it where the pick is made');
+ await act(async()=>modelRow('Big').click());
+ assert.equal(document.querySelector('[role="dialog"]'),null,'nothing moves, so there is nothing to confirm');
+ assert.deepEqual(calls.map(c=>c.tag),['scheduledTasks.upsert']);
+ assert.deepEqual(calls[0].payload.modelSelection,chatModel);assert.equal(calls[0].payload.threadId,'thread');assert.equal(calls[0].payload.threadMode,'fresh_session');
+ assert.equal(savedNote(),undefined);
+});
 test('a run that starts while the move is being confirmed holds the move until it finishes',async()=>{
  const chatModel={instanceId:'pi',model:'chat-model',options:[]};
  const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};
@@ -409,6 +554,7 @@ test('the line follows the run in its conversation, not only T3\u2019s dispatch 
  const done={[id]:own(id,{status:'completed',latestRunId:'run-3',latestRunCompletedAt:'2026-11-20T03:31:00Z'})};
  assert.notEqual(r.reportKey(task,running[id]),r.reportKey(task,done[id]),'the reply landing is a new key');
  assert.equal((await r.readRoutineReports(bot,[task],done))[0].summary,'Today\u2019s report.');
+ status='waiting';
  const asking={[id]:own(id,{status:'running',latestRunId:'run-3',latestRunCompletedAt:null,pendingRuntimeRequest:{id:'req',kind:'approval',blocking:true}})};
  assert.equal((await r.readRoutineReports(bot,[task],asking))[0].summary,'Waiting for you in its conversation.');
  status='failed';
@@ -1060,15 +1206,17 @@ test('non-integer inherited sub-minute interval survives untouched schedule save
 
 test('gate script UI tracks scheduledTaskGateScripts, hides on webhooks, omits gateTimeoutSeconds, and clears with null',async()=>{
  const features=useApp.getState().runtimeFeatures;
- // Older T3 without scheduledTaskGateScripts: Advanced section stays hidden when routine has no gateScript.
+ // Older T3 without scheduledTaskGateScripts: no gate script. Advanced still shows for this machine's
+ // routines, because the gateway keeps their fallback chain (server/routine-fallbacks.mts).
  await mount(original);
- assert.equal(document.querySelector('[aria-label="Edit advanced options"]'),null);
+ assert.match(host.textContent,/No fallback models configured\./);
+ assert.ok(!document.querySelector('[aria-label="Gate script"]'));
 
  // Webhook routines hide gate scripts even when T3 advertises scheduledTaskGateScripts.
  const webhookTask={...original,schedule:{type:'webhook',signature:null}};
  useApp.setState({runtimeFeatures:{...features,scheduledTaskGateScripts:true}});
  await mount(webhookTask);
- assert.equal(document.querySelector('[aria-label="Edit advanced options"]'),null);
+ assert.match(host.textContent,/No fallback models configured\./,'a webhook routine has no gate script');
 
  // Timed routine on T3 with scheduledTaskGateScripts shows gate editor with no timeout control.
  transport=async(_tag,payload)=>{
@@ -1097,6 +1245,38 @@ test('gate script UI tracks scheduledTaskGateScripts, hides on webhooks, omits g
  assert.equal(upserts()[1].payload.gateScript,null);
  assert.equal('gateTimeoutSeconds' in upserts()[1].payload,false);
  assert.equal('gateScript' in useApp.getState().tasks[0],false);
+});
+
+test('a chain the gateway keeps: a late load never counts as removed, and saving only the chain leaves T3 alone',async()=>{
+ const chain=[{instanceId:'backup',model:'backup-model'}];
+ const puts: unknown[]=[];
+ let release=()=>{};
+ const loaded=new Promise<void>(resolve=>{release=resolve;});
+ globalThis.fetch=async(url,init)=>{
+  const path=String(url);
+  if(path==='/api/routine-fallbacks'&&!init?.method){ await loaded; return new Response(JSON.stringify({tasks:{[original.id]:{fallbackModels:chain,updatedAt:'2026-12-14T00:00:00Z'}}}),{status:200,headers:{'content-type':'application/json'}}); }
+  if(path===`/api/routine-fallbacks/${original.id}`&&init?.method==='PUT'){ const body=JSON.parse(String(init.body)); puts.push(body.fallbackModels); return new Response(JSON.stringify({taskId:original.id,fallbackModels:body.fallbackModels}),{status:200,headers:{'content-type':'application/json'}}); }
+  return new Response('{}',{status:404});
+ };
+ useApp.setState({routineChains:{}});
+ await mount(original);
+ // Opened before the chains arrive: the draft fills in once they do, and an untouched save sends nothing.
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ await act(async()=>{release();await loaded;await new Promise(resolve=>setTimeout(resolve,0));});
+ assert.equal(document.querySelectorAll('[aria-label="Remove"]').length,1,'the loaded chain fills the untouched draft');
+ await click(button('Save'));
+ assert.deepEqual(puts,[],'nothing changed, nothing saved');
+ assert.match(host.textContent,/1 fallback model/);
+
+ // Removing it saves on the gateway only: T3's task is not touched and the editor closes.
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ await click(document.querySelector('[aria-label="Remove"]'));
+ await click(button('Save'));
+ assert.deepEqual(puts,[[]]);
+ assert.equal(upserts().length,0,'T3 is not asked to save anything');
+ assert.match(host.textContent,/No fallback models configured\./);
+ assert.ok(!button('Save'),'the editor closed');
+ assert.deepEqual(useApp.getState().routineChains[original.id],[]);
 });
 
 test('gate script capability and learned refusals are scoped per owning environment',async()=>{
@@ -1145,6 +1325,144 @@ test('gate script capability and learned refusals are scoped per owning environm
  }
 });
 
+test('a Markdown-wrapped gate script gets a calm warning and saves exactly as typed',async()=>{
+ useApp.setState({runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ transport=async(_tag,payload)=>({task:{...original,...payload}});
+ await mount(original);
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ const fenced='```sh\ntest -n "$(git status --porcelain)"\n```';
+ await typeInto(field('Gate script'),fenced);
+ assert.equal(document.querySelector('[data-gate-wrapping]')?.getAttribute('data-gate-wrapping'),'fence');
+ assert.match(host.textContent,/looks like a Markdown code block/);
+ assert.equal(field('Gate script')!.value,fenced,'the field is never rewritten');
+ await typeInto(field('Gate script'),'`exit 0`');
+ assert.equal(document.querySelector('[data-gate-wrapping]')?.getAttribute('data-gate-wrapping'),'inline');
+ await typeInto(field('Gate script'),'echo `date` > .bot/last-run');
+ assert.equal(document.querySelector('[data-gate-wrapping]'),null,'command substitution inside a command is fine');
+ await typeInto(field('Gate script'),fenced);
+ await click(button('Save'));
+ assert.equal(upserts().length,1,'a warning never blocks saving');
+ assert.equal(upserts()[0].payload.gateScript,fenced,'saved as typed, backticks included');
+});
+
+test('Test gate runs the draft on this machine, shows each verdict, and clears when the script changes',async()=>{
+ useApp.setState({runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ const posts:{url:string;body:unknown}[]=[];
+ let reply:()=>Response|Promise<Response>=()=>new Response('{}',{status:404});
+ globalThis.fetch=async(url,init)=>{
+  const path=String(url);
+  if(path.endsWith('/test-gate')&&init?.method==='POST'){posts.push({url:path,body:JSON.parse(String(init.body))});return reply();}
+  return new Response('{}',{status:404});
+ };
+ const result=(patch:Record<string,unknown>)=>new Response(JSON.stringify({exitCode:0,signal:null,timedOut:false,durationMs:42,stdout:'',stderr:'',truncated:false,wouldRun:true,...patch}),{status:200,headers:{'content-type':'application/json'}});
+ await mount(original);
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ assert.equal(button('Test gate'),undefined,'nothing to test until there is a script');
+ await typeInto(field('Gate script'),'  exit 0  ');
+
+ // Exit 0, held open first to show the running state.
+ let release=()=>{};
+ const held=new Promise<void>(resolve=>{release=resolve;});
+ reply=async()=>{await held;return result({});};
+ await click(button('Test gate'));
+ const testing=button('Testing...');
+ assert.ok(testing,'the button says it is running');
+ assert.equal(testing!.disabled,true,'and cannot be pressed again');
+ await act(async()=>{release();await held;await new Promise(resolve=>setTimeout(resolve,0));});
+ assert.deepEqual(posts.at(-1),{url:`/api/bots/lab/routines/${original.id}/test-gate`,body:{script:'exit 0'}});
+ assert.match(host.textContent,/Exit 0 · would run the Bot/);
+ assert.match(host.textContent,/42 ms/);
+ assert.equal(document.querySelector('[data-gate-test] details'),null,'no output block when nothing was printed');
+
+ // A non-zero exit, with capped output.
+ reply=()=>result({exitCode:1,wouldRun:false,durationMs:1500,stdout:'no changes',stderr:'warn',truncated:true});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Exit 1 · would skip \(0 tokens\)/);
+ assert.match(host.textContent,/1\.5 s/);
+ assert.equal(document.querySelector('[data-stream="stdout"]')?.textContent,'no changes');
+ assert.equal(document.querySelector('[data-stream="stderr"]')?.textContent,'warn');
+ assert.match(document.querySelector('[data-gate-test] summary')?.textContent??'',/first 8 KB of each stream/);
+ assert.equal(document.querySelector('[data-gate-test] [role="status"] details'),null,'live region covers verdict/error only, not script output');
+ assert.equal(document.querySelector('[data-stream="stdout"]')?.previousElementSibling?.textContent,'stdout','each stream is labeled');
+ assert.equal(document.querySelector('[data-stream="stderr"]')?.previousElementSibling?.textContent,'stderr');
+
+ // Editing the script drops the stale result, and testing saves nothing.
+ await typeInto(field('Gate script'),'exit 1');
+ assert.doesNotMatch(host.textContent,/would skip|would run/);
+ assert.equal(upserts().length,0,'a test never saves the routine');
+
+ reply=()=>result({exitCode:null,signal:'SIGKILL',timedOut:true,wouldRun:false,durationMs:30000});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Test stopped after 30s\. Scheduled gates have 60s\./);
+
+ reply=()=>result({exitCode:null,wouldRun:false,durationMs:3,error:'spawn /bin/sh ENOENT'});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Could not start/);
+ assert.match(host.textContent,/spawn \/bin\/sh ENOENT/);
+
+ reply=()=>new Response(JSON.stringify({code:'busy',error:'A gate test is already running. Try again when it finishes.'}),{status:429,headers:{'content-type':'application/json'}});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/A gate test is already running/);
+ assert.equal(button('Test gate')!.disabled,false,'ready to try again');
+
+ // Another routine starts clean.
+ reply=()=>result({});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Exit 0 · would run the Bot/);
+ // The open editor stays open on the next routine, but the result belonged to the last one.
+ await mount({...original,id:'routine-2'});
+ assert.ok(field('Gate script'));
+ assert.doesNotMatch(host.textContent,/would run the Bot/);
+ globalThis.fetch=async()=>new Response('{}',{status:404});
+});
+
+test('Test gate is not offered for an ambiguous routine in a shared project',async()=>{
+ useApp.setState({runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ const other={...bot,slug:'other',name:'Other',mainThreadId:'other-thread'};
+ const task={...original,id:'routine-shared',threadId:'shared-thread',threadMode:'continue',gateScript:'exit 0'};
+ useApp.setState({bots:{lab:bot,other},routineAlerts:{},threads:{'shared-thread':own('shared-thread')}});
+ try{
+  await mount(task);
+  assert.match(host.textContent,/Bot association unavailable/);
+  const edit=document.querySelector('[aria-label="Edit advanced options"]');
+  if(edit)await click(edit);
+  assert.equal(button('Test gate'),undefined,'the gateway would refuse it, so it is not offered');
+  assert.equal(document.querySelector('[data-gate-test]'),null);
+ }finally{
+  useApp.setState({bots:{lab:bot}});
+ }
+});
+
+test('Test gate is not offered for a routine on another machine',async()=>{
+ const baseMachine={status:'online' as const,lastSeenAt:null,t3Version:'0.1.16',threebotVersion:'0.1.46',laptop:false,paired:true,lastError:null};
+ const localMachine={...baseMachine,environmentId:'env-local',label:'Local',local:true,route:'local' as const,scheduledTaskGateScripts:true};
+ const remoteNew={...baseMachine,environmentId:'env-remote-new',label:'New Remote',local:false,route:'direct' as const,scheduledTaskGateScripts:true};
+ useApp.setState({machines:[localMachine,remoteNew],runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ resetT3Features({routineGateScript:'supported'});
+ try{
+  await mount({...original,environmentId:'env-remote-new',gateScript:'exit 0'});
+  await click(document.querySelector('[aria-label="Edit advanced options"]'));
+  assert.ok(field('Gate script'),'the gate script is still editable there');
+  assert.equal(button('Test gate'),undefined,'but only its own machine can run it');
+  assert.equal(document.querySelector('[data-gate-test]'),null);
+
+  // This machine's routine of a Bot hosted on another machine is not offered either.
+  const savedBot=useApp.getState().bots.lab;
+  const remoteBot={...bot,activeEnvironmentId:'env-remote-new'};
+  useApp.setState({bots:{lab:remoteBot}});
+  useApp.setState({tasks:[structuredClone({...original,gateScript:'exit 0'})]});
+  await render(h(LiveRoutine,{bot:remoteBot,task:{...original,gateScript:'exit 0'}}));
+  const edit=document.querySelector('[aria-label="Edit advanced options"]');
+  if(edit)await click(edit);
+  assert.ok(field('Gate script'));
+  assert.equal(button('Test gate'),undefined);
+  useApp.setState({bots:{lab:savedBot}});
+ }finally{
+  useApp.setState({machines:null});
+  resetT3Features({});
+ }
+});
+
 test("a routine on another machine reads that machine's projection and opens the scoped thread", async () => {
   const task = { ...original, id: "shared-id", threadId: "same", threadMode: "continue", environmentId: "env-remote" };
   const key = r.routineThreadKey(task);
@@ -1160,4 +1478,527 @@ test("a routine on another machine reads that machine's projection and opens the
   assert.equal(report.threadId, "environment:env-remote:same");
   assert.deepEqual(remoteReads, [["orchestration.getThreadProjection", "same"]]);
   assert.deepEqual(calls, []);
+});
+
+test('in-progress routine runs parse optional lastRunInProgress, follow T3 precedence, disable Test/moves and reload history & reports on completion', async () => {
+  assert.equal('lastRunInProgress' in r.parseRoutineTask(original), false, 'older servers omitting lastRunInProgress parse cleanly');
+  assert.equal(r.parseRoutineTask({ ...original, lastRunInProgress: true }).lastRunInProgress, true);
+  assert.equal(r.parseRoutineTask({ ...original, lastRunInProgress: false }).lastRunInProgress, false);
+  assert.equal('lastRunInProgress' in r.parseRoutineTask({ ...original, lastRunInProgress: 'yes' }), false, 'non-boolean values are ignored');
+
+  // Precedence matching T3 reportedScheduledRunStatus.
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'succeeded', lastRunInProgress: true }), 'running');
+  assert.equal(r.isRoutineRunning({ lastRunStatus: 'succeeded', lastRunInProgress: true }), true);
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'succeeded', lastRunQueued: true, lastRunInProgress: true }), 'queued');
+  assert.equal(r.isRoutineRunning({ lastRunStatus: 'succeeded', lastRunQueued: true, lastRunInProgress: true }), false);
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'succeeded', lastRunInProgress: false }), 'succeeded');
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'failed', lastRunInProgress: true }), 'failed');
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'never', lastRunInProgress: true }), 'never');
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'running', lastRunQueued: true }), 'running');
+
+  const inProgressTask = { ...original, id: 'routine-in-progress', enabled: true, threadId: 'thread', threadMode: 'continue', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  const input = r.routineInput({ task: inProgressTask, bot, title: inProgressTask.title, prompt: inProgressTask.prompt, schedule: inProgressTask.schedule, commandId: 'inprog-1' });
+  assert.equal('lastRunInProgress' in input, false);
+  const saved = r.routineSaveInput(r.parseRoutineTask(inProgressTask), { title: 'Renamed' });
+  assert.equal('lastRunInProgress' in saved, false);
+
+  // RoutineRow displays "Running · " for succeeded+lastRunInProgress, "Queued · " when queued also set, and higher-precedence states win.
+  await render(h(RoutineRow, { task: inProgressTask, onOpen() {} }));
+  assert.match(host.textContent, /Running · Weekdays/);
+  assert.equal(host.querySelector('.text-danger'), null);
+  assert.equal(host.querySelector('.text-attention'), null);
+
+  await render(h(RoutineRow, { task: { ...inProgressTask, lastRunQueued: true }, onOpen() {} }));
+  assert.match(host.textContent, /Queued · Weekdays/);
+  assert.doesNotMatch(host.textContent, /Running · /);
+
+  await render(h(RoutineRow, { task: { ...inProgressTask, lastRunInProgress: false }, onOpen() {} }));
+  assert.doesNotMatch(host.textContent, /Running · /);
+  assert.doesNotMatch(host.textContent, /Queued · /);
+
+  await render(h(RoutineRow, { task: { ...inProgressTask, enabled: false }, onOpen() {} }));
+  assert.match(host.textContent, /Paused · Weekdays/);
+  assert.doesNotMatch(host.textContent, /Running · /);
+
+  // RoutineDetail disables Test ("Running…") and move controls while lastRunInProgress=true, and reloads History when it flips false.
+  let historyReads = 0;
+  let historyRows = [{ id: 'execution:thread:run-ip', taskId: inProgressTask.id, at: '2026-10-30T08:00:00Z', status: 'running', trigger: 'scheduled', threadId: 'thread', runId: 'run-ip', source: 'execution' }];
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith('/api/routine-history?task=')) {
+      historyReads += 1;
+      return new Response(JSON.stringify({ rows: historyRows, observingSince: '2026-01-01T00:00:00Z', incomplete: false, observing: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  await render(h(RoutineDetail, { bot, task: inProgressTask, onBack() {}, onEdit() {} }));
+  const runningTestBtn = [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Running…');
+  assert.ok(runningTestBtn && runningTestBtn.disabled, 'Test button shows Running… and is disabled while lastRunInProgress=true');
+  assert.match(host.textContent, /A run is in progress\. You can move it when the run finishes\./);
+  assert.equal(historyReads, 1);
+
+  // When queued takes precedence, it is not treated as running.
+  await render(h(RoutineDetail, { bot, task: { ...inProgressTask, lastRunQueued: true }, onBack() {}, onEdit() {} }));
+  const queuedTestBtn = [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Test');
+  assert.ok(queuedTestBtn && !queuedTestBtn.disabled, 'queued precedence does not disable Test as running');
+  assert.equal(historyReads, 2);
+
+  // Flipping back to in-progress then false reloads history without any change to lastRunAt/lastRunStatus/runCount.
+  await render(h(RoutineDetail, { bot, task: inProgressTask, onBack() {}, onEdit() {} }));
+  assert.equal(historyReads, 3);
+  historyRows = [{ id: 'execution:thread:run-ip', taskId: inProgressTask.id, at: '2026-10-30T08:00:00Z', status: 'completed', trigger: 'scheduled', threadId: 'thread', runId: 'run-ip', source: 'execution' }];
+  await render(h(RoutineDetail, { bot, task: { ...inProgressTask, lastRunInProgress: false }, onBack() {}, onEdit() {} }));
+  assert.equal(historyReads, 4, 'flipping lastRunInProgress true -> false reloads routine history');
+  const finishedTestBtn = [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Test');
+  assert.ok(finishedTestBtn && !finishedTestBtn.disabled);
+
+  // routineReports: cache key tracks lastRunInProgress, reports running before thread resolves, and refreshes when it flips false.
+  const newThreadTask = { ...original, id: 'routine-new-inprog', threadId: null, threadMode: 'new_thread', runCount: 1, lastRunAt: '2026-11-21T03:30:00Z', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  assert.notEqual(
+    r.reportKey(newThreadTask, undefined),
+    r.reportKey({ ...newThreadTask, lastRunInProgress: false }, undefined),
+    'reportKey changes when lastRunInProgress flips true -> false',
+  );
+  assert.notEqual(
+    r.reportKey(newThreadTask, undefined),
+    r.reportKey({ ...newThreadTask, lastRunQueued: true }, undefined),
+    'reportKey distinguishes queued vs running',
+  );
+  globalThis.fetch = async () => new Response(JSON.stringify({ rows: [], observingSince: '2026-11-01T00:00:00Z', incomplete: true, observing: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  const runningReports = await r.readRoutineReports(bot, [newThreadTask], {});
+  assert.deepEqual(runningReports.map((item) => [item.state, item.summary]), [['running', 'Running in a new conversation.']]);
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ rows: [{ id: 'execution:new-ip:run-ip', taskId: newThreadTask.id, at: '2026-11-21T03:30:01Z', status: 'completed', trigger: 'scheduled', threadId: 'new-ip', runId: 'run-ip', source: 'execution' }], observingSince: '2026-11-01T00:00:00Z', incomplete: true, observing: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? { messages: [{ id: 'msg-ip', runId: 'run-ip', scheduledTaskId: newThreadTask.id }], runs: [{ id: 'run-ip', status: 'completed', completedAt: '2026-11-21T03:30:20Z' }], turnItems: [{ type: 'assistant_message', runId: 'run-ip', text: 'Done after in-progress.' }] }
+    : {};
+  const finishedReports = await r.readRoutineReports(bot, [{ ...newThreadTask, lastRunInProgress: false }], {});
+  assert.deepEqual(finishedReports.map((item) => [item.threadId, item.state, item.summary]), [['new-ip', 'finished', 'Done after in-progress.']]);
+  globalThis.fetch = async () => new Response('{}', { status: 404 });
+});
+
+test('chat reports and RoutineRow never misclassify lagging post-completion or previous-turn states as final', async () => {
+  // 1. Bound routine whose previous turn failed: while a new run is in progress, report shows running (not old failure),
+  //    unless the current dispatch itself is waiting for user input.
+  const boundTask = { ...original, id: 'routine-bound-retry', enabled: true, threadId: R + 'retry', threadMode: 'continue', runCount: 2, lastRunAt: '2026-11-22T04:00:00Z', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? {
+        messages: [{ id: 'msg-prev', runId: 'run-prev', scheduledTaskId: boundTask.id }],
+        runs: [{ id: 'run-prev', status: 'failed', requestedAt: '2026-11-22T03:00:00Z', completedAt: '2026-11-22T03:00:20Z' }],
+        turnItems: [],
+      }
+    : {};
+  const failedShell = own(boundTask.threadId, { status: 'failed', latestRunId: 'run-prev', latestRunCompletedAt: '2026-11-22T03:00:20Z' });
+  const runningOverOldFailure = await r.readRoutineReport(boundTask, failedShell);
+  assert.equal(runningOverOldFailure?.state, 'running');
+  assert.equal(runningOverOldFailure?.summary, 'Running now, in its conversation.');
+
+  // Waiting for input on the current dispatch still wins over generic running.
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? {
+        messages: [{ id: 'msg-cur', runId: 'run-cur', scheduledTaskId: boundTask.id }],
+        runs: [{ id: 'run-cur', status: 'waiting', requestedAt: '2026-11-22T04:00:00Z', startedAt: '2026-11-22T04:00:01Z' }],
+        turnItems: [],
+      }
+    : {};
+  const waitingShell = own(boundTask.threadId, { status: 'waiting', latestRunId: 'run-cur', pendingRuntimeRequest: { id: 'req-cur', kind: 'approval', blocking: true } });
+  const waitingCurrent = await r.readRoutineReport(boundTask, waitingShell);
+  assert.equal(waitingCurrent?.state, 'waiting');
+
+  // 2. New-thread task already resolved in latestThreads while running: when lastRunInProgress flips false,
+  //    a lagging 'running' projection must NOT be cached as final so the subsequent retry picks up 'finished'.
+  const lagNew = { ...original, id: 'routine-lag-complete', threadId: null, threadMode: 'new_thread', runCount: 1, lastRunAt: '2026-11-22T05:00:00Z', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  let historyPhase: 'running' | 'completed' = 'running';
+  let projPhase: 'running' | 'completed' = 'running';
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    rows: [{ id: 'execution:new-lag:run-lag', taskId: lagNew.id, at: '2026-11-22T05:00:01Z', status: historyPhase, trigger: 'scheduled', threadId: 'new-lag', runId: 'run-lag', source: 'execution' }],
+    observingSince: '2026-11-01T00:00:00Z', incomplete: true, observing: true,
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? {
+        messages: [{ id: 'msg-lag', runId: 'run-lag', scheduledTaskId: lagNew.id }],
+        runs: [{ id: 'run-lag', status: projPhase, requestedAt: '2026-11-22T05:00:00Z', startedAt: '2026-11-22T05:00:01Z' }],
+        turnItems: projPhase === 'completed' ? [{ type: 'assistant_message', runId: 'run-lag', text: 'Caught up report.' }] : [],
+      }
+    : {};
+  const whileRunning = await r.readRoutineReport(lagNew);
+  assert.equal(whileRunning?.state, 'running');
+  // Task flips to lastRunInProgress: false before projection settles.
+  const afterFlip = { ...lagNew, lastRunInProgress: false };
+  const laggingRead = await r.readRoutineReport(afterFlip);
+  assert.equal(laggingRead?.state, 'running');
+  // Both history and projection settle: the next read must NOT return a cached 'running' report.
+  historyPhase = 'completed';
+  projPhase = 'completed';
+  const settledRead = await r.readRoutineReport(afterFlip);
+  assert.equal(settledRead?.state, 'finished');
+  assert.equal(settledRead?.summary, 'Caught up report.');
+
+  // 3. refreshRoutineRuns keeps routineRunsStale=true when /latest lags completion with an active status,
+  //    then clears it once a terminal status arrives.
+  const lagTask = { ...original, id: 'task-latest-lag', enabled: true, lastRunAt: '2026-11-22T06:00:00Z', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  useApp.setState({ tasks: [lagTask], routineRuns: {}, routineRunsStale: {} });
+  let latestStatus = 'running';
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    tasks: { 'task-latest-lag': { threadId: 't-lag', runId: 'r-lag', at: '2026-11-22T06:00:01Z', status: latestStatus, consecutiveFailures: latestStatus === 'failed' ? 3 : 0 } },
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  await r.refreshRoutineRuns(['task-latest-lag']);
+  assert.equal(useApp.getState().routineRunsStale['task-latest-lag'], undefined);
+  useApp.setState({ tasks: [{ ...lagTask, lastRunInProgress: false }] });
+  await r.refreshRoutineRuns(['task-latest-lag']);
+  assert.equal(useApp.getState().routineRunsStale['task-latest-lag'], true, 'lagging active ref stays stale after completion so Details keeps retrying');
+  latestStatus = 'failed';
+  await r.refreshRoutineRuns(['task-latest-lag']);
+  assert.equal(useApp.getState().routineRunsStale['task-latest-lag'], undefined);
+  assert.equal(useApp.getState().routineRuns['task-latest-lag']?.status, 'failed');
+  assert.equal(useApp.getState().routineRuns['task-latest-lag']?.consecutiveFailures, 3);
+
+  // 4. RoutineRow prioritizes Running over stale/old failed refs, and preserves direct dispatch failure when stale.
+  useApp.setState({
+    tasks: [boundTask],
+    routineRuns: { [boundTask.id]: { threadId: boundTask.threadId, runId: 'run-prev', at: '2026-11-22T03:00:00Z', status: 'failed', consecutiveFailures: 3 } },
+    routineRunsStale: { [boundTask.id]: true },
+    threads: { [boundTask.threadId]: failedShell },
+  } as any);
+  await render(h(RoutineRow, { task: boundTask, onOpen() {} }));
+  assert.match(host.textContent, /Running · Weekdays/);
+  assert.doesNotMatch(host.textContent, /Run state unavailable|Failed/);
+
+  // Even before stale flips true, an older knownRun must not paint Failed during a new running dispatch.
+  useApp.setState({ routineRunsStale: {} });
+  await render(h(RoutineRow, { task: boundTask, onOpen() {} }));
+  assert.match(host.textContent, /Running · Weekdays/);
+  assert.doesNotMatch(host.textContent, /Failed/);
+
+  // A direct dispatch failure stays visible even when the old execution ref is marked stale.
+  const dispatchFailedTask = { ...boundTask, lastRunStatus: 'failed', lastRunInProgress: false };
+  useApp.setState({ tasks: [dispatchFailedTask], routineRunsStale: { [boundTask.id]: true } });
+  await render(h(RoutineRow, { task: dispatchFailedTask, onOpen() {} }));
+  assert.match(host.textContent, /Failed · Weekdays/);
+  assert.doesNotMatch(host.textContent, /Run state unavailable/);
+
+  // 5. Fresh terminal projection overrides a lagging shell's running status or blocking approval request,
+  //    while a non-blocking post-run card still reports waiting.
+  const settledTask = { ...original, id: 'routine-shell-lag', enabled: true, threadId: R + 'shell-lag', threadMode: 'continue', runCount: 1, lastRunAt: '2026-11-22T07:00:00Z', lastRunStatus: 'succeeded' };
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? {
+        messages: [{ id: 'msg-sl', runId: 'run-sl', scheduledTaskId: settledTask.id }],
+        runs: [{ id: 'run-sl', status: 'completed', requestedAt: '2026-11-22T07:00:00Z', completedAt: '2026-11-22T07:00:20Z' }],
+        turnItems: [{ type: 'assistant_message', runId: 'run-sl', text: 'Finished despite lagging shell.' }],
+      }
+    : {};
+  const laggingWaitingShell = own(settledTask.threadId, { status: 'waiting', latestRunId: 'run-sl', pendingRuntimeRequest: { id: 'req-old', kind: 'approval', blocking: true } });
+  const fromLaggingWaiting = await r.readRoutineReport(settledTask, laggingWaitingShell);
+  assert.equal(fromLaggingWaiting?.state, 'finished');
+  assert.equal(fromLaggingWaiting?.summary, 'Finished despite lagging shell.');
+
+  const laggingRunningShell = own(settledTask.threadId, { status: 'running', latestRunId: 'run-sl', latestRunCompletedAt: null });
+  const fromLaggingRunning = await r.readRoutineReport(settledTask, laggingRunningShell);
+  assert.equal(fromLaggingRunning?.state, 'finished');
+  assert.equal(fromLaggingRunning?.summary, 'Finished despite lagging shell.');
+
+  const postRunCardShell = own(settledTask.threadId, { status: 'completed', latestRunId: 'run-sl', pendingRuntimeRequest: { id: 'card-1', kind: 'user_input', blocking: false } });
+  const fromPostRunCard = await r.readRoutineReport(settledTask, postRunCardShell);
+  assert.equal(fromPostRunCard?.state, 'waiting');
+
+  // 5b. When the task is already terminal and the FIRST read still sees an active projection with a
+  //     blocking approval request, do NOT cache 'waiting' as final so a subsequent retry observes completion.
+  const waitingLagTask = { ...original, id: 'routine-wait-lag', enabled: true, threadId: R + 'wait-lag', threadMode: 'continue', runCount: 1, lastRunAt: '2026-11-22T07:30:00Z', lastRunStatus: 'succeeded', lastRunInProgress: false };
+  const waitingLagShell = own(waitingLagTask.threadId, { status: 'waiting', latestRunId: 'run-wl', pendingRuntimeRequest: { id: 'req-wl', kind: 'approval', blocking: true } });
+  let wlPhase: 'waiting' | 'completed' = 'waiting';
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? {
+        messages: [{ id: 'msg-wl', runId: 'run-wl', scheduledTaskId: waitingLagTask.id }],
+        runs: [{ id: 'run-wl', status: wlPhase, requestedAt: '2026-11-22T07:30:00Z', ...(wlPhase === 'completed' ? { completedAt: '2026-11-22T07:30:20Z' } : {}) }],
+        turnItems: wlPhase === 'completed' ? [{ type: 'assistant_message', runId: 'run-wl', text: 'Approved and finished.' }] : [],
+      }
+    : {};
+  const firstLagWait = await r.readRoutineReport(waitingLagTask, waitingLagShell);
+  assert.equal(firstLagWait?.state, 'waiting');
+  wlPhase = 'completed';
+  // Same task + same lagging shell (same reportKey): must NOT hit a cached 'waiting' entry.
+  const retryAfterWait = await r.readRoutineReport(waitingLagTask, waitingLagShell);
+  assert.equal(retryAfterWait?.state, 'finished');
+  assert.equal(retryAfterWait?.summary, 'Approved and finished.');
+
+  // 6. refreshRoutineRuns marks lagging active refs stale for BOTH omitted lastRunInProgress (succeeded)
+  //    when never observed running AND failed tasks, then clears once terminal.
+  const omittedDone = { ...original, id: 'task-omitted-done', enabled: true, lastRunAt: '2026-11-22T08:00:00Z', lastRunStatus: 'succeeded' };
+  const failedDone = { ...original, id: 'task-failed-done', enabled: true, lastRunAt: '2026-11-22T08:00:00Z', lastRunStatus: 'failed' };
+  useApp.setState({ tasks: [omittedDone, failedDone], routineRuns: {}, routineRunsStale: {} });
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    tasks: {
+      'task-omitted-done': { threadId: 't-o', runId: 'r-o', at: '2026-11-22T08:00:01Z', status: 'waiting', consecutiveFailures: 0 },
+      'task-failed-done': { threadId: 't-f', runId: 'r-f', at: '2026-11-22T08:00:01Z', status: 'running', consecutiveFailures: 0 },
+    },
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  await r.refreshRoutineRuns(['task-omitted-done', 'task-failed-done']);
+  assert.equal(useApp.getState().routineRunsStale['task-omitted-done'], true, 'omitted lastRunInProgress after completion keeps active ref stale');
+  assert.equal(useApp.getState().routineRunsStale['task-failed-done'], true, 'failed reported status keeps active ref stale');
+
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    tasks: {
+      'task-omitted-done': { threadId: 't-o', runId: 'r-o', at: '2026-11-22T08:00:01Z', status: 'completed', consecutiveFailures: 0 },
+      'task-failed-done': { threadId: 't-f', runId: 'r-f', at: '2026-11-22T08:00:01Z', status: 'failed', consecutiveFailures: 1 },
+    },
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  await r.refreshRoutineRuns(['task-omitted-done', 'task-failed-done']);
+  assert.equal(useApp.getState().routineRunsStale['task-omitted-done'], undefined);
+  assert.equal(useApp.getState().routineRunsStale['task-failed-done'], undefined);
+  globalThis.fetch = async () => new Response('{}', { status: 404 });
+});
+
+test('Details folds only finished one-shots and keeps their routine pages reachable', async () => {
+  const once = { ...original, schedule: { type: 'once', runAt: original.lastRunAt }, runCount: 1 };
+  const tasks = [
+    { ...once, id: 'finished', title: 'Sent reminder' },
+    { ...original, id: 'paused', title: 'Paused weekdays' },
+    { ...once, id: 'pending', title: 'Future reminder', enabled: true },
+    { ...once, id: 'blocked', title: 'Policy check', blockedByPolicy: 'Policy' },
+    { ...once, id: 'unused', title: 'Never fired', runCount: 0, lastRunAt: null, lastRunStatus: null },
+    { ...once, id: 'failed', title: 'Dispatch failed', lastRunStatus: 'failed' },
+    { ...once, id: 'running', title: 'In progress', lastRunInProgress: true },
+    { ...once, id: 'queued', title: 'In queue', lastRunQueued: true },
+    { ...once, id: 'second', title: 'Second reminder', lastRunStatus: 'completed' },
+  ];
+  useApp.setState({ tasks, routineRuns: {}, routineRunsStale: {} });
+  await render(h(Details, { bot: { ...bot, shape: 'blob', color: 'blue' }, threadId: null }));
+  const names = () => [...host.querySelectorAll('[role="switch"][aria-label^="Routine enabled: "]')]
+    .map(el => el.getAttribute('aria-label').slice('Routine enabled: '.length));
+  const visible = ['Paused weekdays', 'Future reminder', 'Policy check', 'Never fired', 'Dispatch failed', 'In progress', 'In queue'];
+  assert.deepEqual(names(), visible);
+  const toggle = button('Completed (2)');
+  assert.equal(toggle?.getAttribute('aria-expanded'), 'false');
+  await click(toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(names(), [...visible, 'Sent reminder', 'Second reminder']);
+  // T3 turned these off after they ran; nobody paused them.
+  assert.match(host.querySelector('[data-completed-routines]').textContent, /Completed · Once/);
+  assert.doesNotMatch(host.querySelector('[data-completed-routines]').textContent, /Paused/);
+  await click(toggle);
+  assert.deepEqual(names(), visible);
+  await click(toggle);
+  await click([...host.querySelectorAll('button')].find(el => el.textContent.startsWith('Sent reminder')));
+  assert.ok(button('Edit in chat'));
+});
+
+test('Details waits for the task stream before offering an empty routine list', async () => {
+  useApp.setState({ tasks: [], tasksLoaded: false });
+  await render(h(Details, { bot: { ...bot, shape: 'blob', color: 'blue' }, threadId: null }));
+  assert.match(host.querySelector('.routine-section [role="status"]')?.textContent ?? '', /Loading/);
+  assert.doesNotMatch(host.textContent, /Routines are recurring/);
+  await act(async () => useApp.setState({ tasksLoaded: true }));
+  assert.match(host.textContent, /Routines are recurring/);
+  assert.equal(button('Completed (0)'), undefined);
+});
+
+test('the phone Routines page folds quiet passes and brings re-enabled reminders back', async () => {
+  const task = { ...original, id: 'quiet-once', schedule: { type: 'once', runAt: original.lastRunAt } };
+  const run = { threadId: 'quiet-thread', runId: 'quiet-run', at: task.lastRunAt, status: 'passed' };
+  globalThis.fetch = async url => String(url).startsWith('/api/routine-history/latest')
+    ? Response.json({ tasks: { [task.id]: run } }) : new Response('{}', { status: 404 });
+  useApp.setState({ tasks: [task], routineRuns: {}, routineRunsStale: {} });
+  await render(h(Details, { bot: { ...bot, shape: 'blob', color: 'blue' }, threadId: null }));
+  await click(host.querySelector('.profile-actions button'));
+  assert.equal(button('Completed (1)')?.getAttribute('aria-expanded'), 'false');
+  assert.doesNotMatch(host.textContent, /Check example/);
+  await act(async () => useApp.setState({ tasks: [{ ...task, enabled: true }] }));
+  assert.match(host.textContent, /Check example/);
+  assert.equal(button('Completed (1)'), undefined);
+});
+
+test('isCompletedOneShotRoutine separates completed one-shots from recurring, pending, and actionable tasks', () => {
+  const baseOnce = {
+    ...original,
+    id: 'once-done',
+    title: 'Send recap once',
+    enabled: false,
+    schedule: { type: 'once' as const, runAt: '2026-11-20T09:00:00Z' },
+    runCount: 1,
+    lastRunAt: '2026-11-20T09:00:02Z',
+    lastRunStatus: 'succeeded',
+  };
+  assert.equal(r.isCompletedOneShotRoutine(baseOnce), true);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, enabled: true }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, runCount: 0, lastRunAt: null }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, lastRunStatus: 'failed' }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, lastRunInProgress: true }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, lastRunQueued: true }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, blockedByPolicy: 'Policy' }), false);
+  assert.equal(r.isCompletedOneShotRoutine(baseOnce, { actionable: true }), false);
+  // Paused recurring routines stay in the main list.
+  assert.equal(r.isCompletedOneShotRoutine({ ...original, enabled: false, runCount: 5, lastRunAt: '2026-11-20T09:00:02Z', lastRunStatus: 'succeeded' }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, schedule: { type: 'interval', everyMs: 3_600_000 } }), false);
+});
+
+test('DetailsRoutinesTab collapses completed one-shots, keeps actionable items visible, and clears completed on confirm', async () => {
+  const recurringPaused = { ...original, id: 'rec-paused', title: 'Weekly digest', enabled: false, runCount: 3, lastRunAt: '2026-11-20T08:00:00Z', lastRunStatus: 'succeeded' };
+  const failedOnce = { ...original, id: 'once-failed', title: 'Failed one-shot', enabled: false, schedule: { type: 'once' as const, runAt: '2026-11-20T09:00:00Z' }, runCount: 1, lastRunAt: '2026-11-20T09:00:01Z', lastRunStatus: 'failed' };
+  const attentionOnce = { ...original, id: 'once-attn', title: 'Waiting one-shot', enabled: false, threadId: 't-attn', schedule: { type: 'once' as const, runAt: '2026-11-20T09:30:00Z' }, runCount: 1, lastRunAt: '2026-11-20T09:30:01Z', lastRunStatus: 'succeeded' };
+  const doneOnceA = { ...original, id: 'once-done-a', title: 'One-off A', enabled: false, schedule: { type: 'once' as const, runAt: '2026-11-19T09:00:00Z' }, runCount: 1, lastRunAt: '2026-11-19T09:00:02Z', lastRunStatus: 'succeeded' };
+  const doneOnceB = { ...original, id: 'once-done-b', title: 'One-off B', enabled: false, schedule: { type: 'once' as const, runAt: '2026-11-19T10:00:00Z' }, runCount: 1, lastRunAt: '2026-11-19T10:00:02Z', lastRunStatus: 'succeeded' };
+  const allTasks = [recurringPaused, failedOnce, attentionOnce, doneOnceA, doneOnceB];
+
+  useApp.setState({
+    tasks: allTasks,
+    routineRuns: {
+      'once-attn': { threadId: 't-attn', runId: 'run-attn', at: '2026-11-20T09:30:05Z', status: 'waiting', consecutiveFailures: 0 },
+    },
+    routineRunsStale: {},
+    threads: {
+      't-attn': {
+        threadId: 't-attn',
+        projectId: 'p1',
+        title: 'Waiting one-shot',
+        status: 'waiting',
+        latestRunId: 'run-attn',
+        pendingRuntimeRequest: { id: 'req-1', kind: 'approval', blocking: true },
+        archivedAt: null,
+        updatedAt: '2026-11-20T09:30:05Z',
+      },
+    },
+    threadData: {},
+    previews: {},
+  } as any);
+
+  const opened: string[] = [];
+  const deleted: string[] = [];
+  transport = async (tag, payload: any) => {
+    if (tag === 'scheduledTasks.delete') {
+      deleted.push(payload.id);
+      return { id: payload.id };
+    }
+    return {};
+  };
+
+  await render(h(DetailsRoutinesTab, {
+    bot,
+    tasks: allTasks,
+    onOpenRoutine: (id: string) => opened.push(id),
+    onCreate() {},
+    routinesOnly: false,
+  }));
+
+  // Active list shows paused recurring, failed one-shot, and needs-attention one-shot; completed one-shots stay collapsed.
+  const activeBox = host.querySelector('[data-active-routines]');
+  assert.ok(activeBox);
+  assert.match(activeBox.textContent ?? '', /Weekly digest/);
+  assert.match(activeBox.textContent ?? '', /Failed one-shot/);
+  assert.match(activeBox.textContent ?? '', /Waiting one-shot/);
+  assert.doesNotMatch(host.textContent ?? '', /One-off A|One-off B/);
+
+  const disclosureBtn = [...host.querySelectorAll('button')].find((b) => /Completed \(2\)/.test(b.textContent ?? ''));
+  assert.ok(disclosureBtn, 'expected Completed (2) disclosure toggle');
+  assert.equal(disclosureBtn.getAttribute('aria-expanded'), 'false');
+
+  // Expand disclosure and open one completed row.
+  await click(disclosureBtn);
+  assert.equal(disclosureBtn.getAttribute('aria-expanded'), 'true');
+  assert.match(host.textContent ?? '', /One-off A/);
+  assert.match(host.textContent ?? '', /One-off B/);
+  const rowBtn = [...host.querySelectorAll('button')].find((b) => /One-off A/.test(b.textContent ?? ''));
+  assert.ok(rowBtn);
+  await click(rowBtn);
+  assert.deepEqual(opened, ['once-done-a']);
+
+  // Clear completed asks for confirmation; cancel keeps tasks intact.
+  const clearBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Clear completed');
+  assert.ok(clearBtn);
+  await click(clearBtn);
+  assert.match(host.textContent ?? '', /Delete 2 completed one-shot routines\?/);
+  const cancelBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel');
+  assert.ok(cancelBtn);
+  await click(cancelBtn);
+  assert.deepEqual(deleted, []);
+
+  // Confirm deletes only the two completed one-shots, leaving active/paused/failed/attention tasks untouched.
+  await click(clearBtn);
+  const confirmBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Delete completed');
+  assert.ok(confirmBtn);
+  await click(confirmBtn);
+  assert.deepEqual(deleted, ['once-done-a', 'once-done-b']);
+  assert.deepEqual(useApp.getState().tasks.map((task: any) => task.id), ['rec-paused', 'once-failed', 'once-attn']);
+});
+
+test('isFrequentContinueRoutine enforces the 6h boundary, legacy fallback threadMode, and schedule/mode exclusions', () => {
+  const SIX_H = 6 * 60 * 60 * 1000;
+  // Included: continue (explicit or omitted on a bound thread) with 0 < everyMs <= 6h.
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: 30_000 } }), true);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: SIX_H } }), true);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', schedule: { type: 'interval', everyMs: 3_600_000 } }), true);
+  // Excluded: > 6h, non-positive/non-finite, unbound omitted threadMode (resolves to new_thread), fresh_session, new_thread, non-interval.
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: SIX_H + 1 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: 0 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: -1000 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: Number.NaN } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: null, schedule: { type: 'interval', everyMs: 3_600_000 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'new_thread', schedule: { type: 'interval', everyMs: 3_600_000 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'fresh_session', schedule: { type: 'interval', everyMs: 3_600_000 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'fixed_time', timeOfDay: '09:00' } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'once', runAt: '2026-12-30T09:00:00Z' } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'webhook', signature: null } }), false);
+});
+
+test('frequent interval routines in continue mode show a calm guardrail under Start fresh each run', async () => {
+  const SIX_H = 6 * 60 * 60 * 1000;
+  const activeChatAtBoundary = {
+    ...original,
+    id: 'routine-chat-6h',
+    enabled: true,
+    threadId: bot.mainThreadId,
+    // Omit threadMode to exercise legacy continue fallback on bound tasks.
+    schedule: { type: 'interval' as const, everyMs: SIX_H },
+  };
+  useApp.setState({
+    tasks: [structuredClone(activeChatAtBoundary)],
+    threads: { [bot.mainThreadId]: { id: bot.mainThreadId, projectId: 'project', title: 'Main', latestRunId: 'run-1' } as any },
+    runtimeFeatures: { ...useApp.getState().runtimeFeatures, scheduledTaskThreadModes: true },
+  });
+  transport = async (_tag, payload) => {
+    const next = { ...useApp.getState().tasks[0], ...payload };
+    useApp.setState({ tasks: [next] });
+    return { task: next };
+  };
+
+  await render(h(LiveRoutine, { bot, task: activeChatAtBoundary }));
+  const note = host.querySelector('#routine-fresh-note');
+  const toggle = host.querySelector('[role="switch"][aria-labelledby="routine-fresh-label"]');
+  assert.ok(note && toggle);
+  assert.equal(toggle.getAttribute('aria-describedby'), 'routine-fresh-note');
+  assert.equal(note.getAttribute('role'), null);
+  assert.equal(note.getAttribute('aria-live'), null);
+  assert.match(note.className, /border-accent/);
+  assert.match(note.className, /text-fg/);
+  assert.equal(note.textContent, 'Each run re-reads the conversation. Frequent runs can use more tokens over time. Start fresh each run to limit this.');
+
+  // Paused routine in its own conversation also shows the guardrail (Test still runs paused routines).
+  await act(async () => {
+    useApp.setState({ tasks: [{ ...activeChatAtBoundary, enabled: false, threadId: 'own-thread', threadMode: 'continue', schedule: { type: 'interval', everyMs: 60 * 60 * 1000 } }] });
+  });
+  assert.equal(host.querySelector('#routine-fresh-note')?.textContent, 'Each run re-reads the conversation. Frequent runs can use more tokens over time. Start fresh each run to limit this.');
+
+  // Toggling Start fresh each run ON clears the guardrail and visual emphasis immediately.
+  await click(host.querySelector('[role="switch"][aria-labelledby="routine-fresh-label"]'));
+  const freshEl = host.querySelector('#routine-fresh-note');
+  assert.match(freshEl?.textContent ?? '', /starts a fresh session/);
+  assert.doesNotMatch(freshEl?.className ?? '', /border-accent/);
+
+  // Toggling back to continue restores the guardrail; widening interval to 6h + 1ms clears it to neutral copy.
+  await click(host.querySelector('[role="switch"][aria-labelledby="routine-fresh-label"]'));
+  assert.match(host.querySelector('#routine-fresh-note')?.textContent ?? '', /Frequent runs can use more tokens/);
+  await act(async () => {
+    useApp.setState({ tasks: [{ ...useApp.getState().tasks[0], schedule: { type: 'interval', everyMs: SIX_H + 1 } }] });
+  });
+  assert.equal(host.querySelector('#routine-fresh-note')?.textContent, 'Each run continues the conversation, re-reading the earlier runs.');
+
+  // Non-interval schedules (fixed_time, once, webhook) never trigger the guardrail.
+  for (const schedule of [
+    { type: 'fixed_time', timeOfDay: '09:00', weekdays: [0, 1, 2, 3, 4, 5, 6] },
+    { type: 'once', runAt: '2026-12-30T09:00:00Z' },
+    { type: 'webhook', signature: null },
+  ]) {
+    await act(async () => {
+      useApp.setState({ tasks: [{ ...activeChatAtBoundary, schedule }] });
+    });
+    assert.doesNotMatch(host.querySelector('#routine-fresh-note')?.textContent ?? '', /Frequent runs can use more tokens/);
+  }
 });

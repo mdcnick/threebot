@@ -20,6 +20,16 @@ test("a waiting notification carries the Bot icon, badge, vibration and timestam
   assert.equal(options.timestamp, 1_700_000_000_000);
   assert.deepEqual(options.data, { url: "/?bot=alpha&thread=thread-1" });
   assert.equal("renotify" in options, false, "a replacement stays quiet");
+
+  const alerted = notificationContent({
+    title: "Alpha",
+    body: "Waiting for you",
+    tag: "waiting:alpha:thread-1",
+    url: "/?bot=alpha&thread=thread-1&request=req-2",
+    renotify: true,
+  });
+  assert.equal(alerted.options.renotify, true, "explicit renotify re-alerts on the same tag");
+  assert.equal("renotify" in notificationContent({ tag: "waiting:alpha:thread-1", renotify: false }).options, false);
 });
 
 test("malformed extras are dropped instead of reaching the browser", () => {

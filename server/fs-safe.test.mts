@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -249,6 +249,25 @@ test("writeInside writes atomically, creates nested dirs, rejects invalid target
       const secretFile = await writeInside(root, "private.key", "secret", { mode: 0o600 });
       assert.equal((await lstat(secretFile)).mode & 0o777, 0o600);
     }
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("writeInside applies preserveMtimeMs to the temp file atomically before renaming into place (#558)", async () => {
+  const base = await mkdtemp(path.join(tmpdir(), "fs-safe-mtime-"));
+  try {
+    const preservedMs = Date.UTC(2025, 0, 1, 0, 0, 0);
+    let observedTempMtimeMs: number | null = null;
+    await writeInside(base, "AGENTS.md", "hello\n", {
+      preserveMtimeMs: preservedMs,
+      renameImpl: async (from, to) => {
+        observedTempMtimeMs = Math.floor((await stat(from)).mtimeMs);
+        await rename(from, to);
+      },
+    });
+    assert.equal(observedTempMtimeMs, preservedMs, "temp file carries preserved mtime before rename");
+    assert.equal(Math.floor((await stat(path.join(base, "AGENTS.md"))).mtimeMs), preservedMs, "published file never exposes a fresh mtime");
   } finally {
     await rm(base, { recursive: true, force: true });
   }

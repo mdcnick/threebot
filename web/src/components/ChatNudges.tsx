@@ -33,7 +33,7 @@ export function StarterPrompts({ bot, threadId }: { bot: Bot; threadId: string |
         const prompt = t(key);
         return (
           <button key={key} type="button" data-starter-prompt="" onClick={() => send(prompt)}
-            className="min-w-0 max-w-full rounded-full border border-line bg-elevated/60 px-3.5 py-1.5 text-start text-[13px] leading-5 text-fg hover:bg-hover">
+            className="min-h-9 min-w-0 max-w-full rounded-full pointer-coarse:min-h-11 border border-line bg-elevated/60 px-3.5 py-1.5 text-start text-[13px] leading-5 text-fg hover:bg-hover">
             {prompt}
           </button>
         );

@@ -259,3 +259,13 @@ test("partial reply metadata round trips without changing legacy quotes", () => 
   assert.deepEqual(parseReply(withReply("draft", quote)), { quote, text: "draft" });
   assert.deepEqual(parseReply(withReply("draft", "legacy")), { quote: "legacy", text: "draft" });
 });
+
+test("a long reply without spaces is read out whole, in pieces the browser can finish", () => {
+  const reply = "明日の会議は午前十時からです。資料は共有フォルダに入れました。".repeat(12);
+  const chunks = speechChunks(reply);
+  assert.equal(chunks.join(""), reply, "no part of the reply may be left unread");
+  // Chrome stops some 15 seconds into an utterance and never says it ended, which would hang the call.
+  assert.ok(chunks.every((chunk) => chunk.length <= 60), chunks.map((chunk) => chunk.length).join(" "));
+  const word = "x".repeat(500);
+  assert.equal(speechChunks(`Here: ${word} done.`).join("").replace(/\s/g, ""), `Here:${word}done.`);
+});

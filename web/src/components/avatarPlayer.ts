@@ -10,6 +10,7 @@ export interface AvatarProps {
   fill: string;
   size: number;
   state: AvatarState;
+  still?: boolean;
 }
 
 const players = new Set<AvatarPlayer>();
@@ -164,7 +165,7 @@ export class AvatarPlayer {
   }
 
   private isStill() {
-    return reducedMotion || this.props.size < STILL_BELOW;
+    return reducedMotion || !!this.props.still || this.props.size < STILL_BELOW;
   }
 
   refresh() {

@@ -37,6 +37,27 @@ test("redaction reports high confidence secrets without claiming complete covera
   assert.equal(redactArchiveText('{"api_key": "abcdef123456", "name": "demo"}').text, '{"api_key": "[REDACTED]", "name": "demo"}');
 });
 
+test('masking a value in bot.json keeps the file importable', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'bot-archive-masked-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const label of ['-----BEGIN PRIVATE KEY-----', '-----BEGIN PRIVATE KEY-----\nMIIEabcdefgh', 'say "password: hunter2pass"', 'password: "hunter2pass']) {
+    const { bytes, report } = await exportBotArchive({ ...botFor(root), label });
+    const text = (await readBotArchive(bytes)).get('.bot/bot.json')!.toString('utf8');
+    const identity = JSON.parse(text) as { label: string; color: string };
+    assert.equal(identity.color, botFor(root).color, label);
+    assert.doesNotMatch(text, /MIIEabcdefgh|hunter2pass/);
+    assert.equal(report.redacted.includes('.bot/bot.json'), identity.label !== label);
+  }
+});
+
+test('a secret under a telling name in bot.json is masked too', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'bot-archive-named-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { bytes } = await exportBotArchive({ ...botFor(root), avatarDefinition: { password: 'hunter2pass', title: 'kept' } } as unknown as Parameters<typeof exportBotArchive>[0]);
+  const identity = JSON.parse((await readBotArchive(bytes)).get('.bot/bot.json')!.toString('utf8'));
+  assert.deepEqual(identity.avatarDefinition, { password: '[REDACTED]', title: 'kept' });
+});
+
 test('export keeps every harness skill folder, so .pi/skills survives export and import', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'bot-archive-skills-'));
   t.after(() => rm(root, { recursive: true, force: true }));

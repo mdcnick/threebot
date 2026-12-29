@@ -99,7 +99,7 @@ export function ExecutorAppSheet({ app, initialUrl, logo, description, twin, onC
   const name = view.kind === "app" ? view.app.name : view.kind === "connection" ? view.app?.name ?? "Connect account" : app?.name ?? "Apps";
   const icon = view.kind === "app" ? view.app : view.kind === "connection" ? view.app : app ?? null;
 
-  return <Modal onClose={onClose} onBack={view.kind === "connection" && view.app ? back : undefined} title={<span className="sr-only">{name}</span>} className="executor-app-sheet h-[min(720px,90vh)] w-[min(560px,96vw)]">
+  return <Modal onClose={onClose} onBack={view.kind === "connection" && view.app ? back : undefined} title={<span className="sr-only">{name}</span>} className="executor-app-sheet h-[min(720px,90dvh)] w-[min(560px,96vw)]">
     <div className="dialog-body scroll-thin flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pt-2 pb-6">
       <div className="flex flex-col items-center pb-4 text-center">
         <AppIcon name={name} src={[icon?.icon, logo]} domain={icon?.domain} />

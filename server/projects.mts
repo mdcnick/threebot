@@ -7,6 +7,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { flushStoreSnapshot } from "./store-snapshot.mts";
 import type { ThreebotDb } from "./db.mts";
+import { singleFlight } from "./single-flight.mts";
 
 export type Kind = "project" | "task" | "machine" | "service" | "repo" | "note" | "link";
 export type LinkType = "thread" | "bot" | "item" | "url" | "t3project";
@@ -98,7 +99,6 @@ const MAX_ITEMS = 5000;
 const MAX_BATCH = 100;
 const MAX_ACTIVITY = 300;
 const ID_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789";
-const ID_PATTERN = /^[a-z0-9]{4,24}$/;
 const REF_PATTERN = /^ref:([\w-]{1,40})$/;
 
 const invalid = (message: string): ProjectsError => Object.assign(new Error(message), { status: 400, expose: true });
@@ -258,7 +258,9 @@ export function createProjects({ file, now = () => new Date().toISOString(), db,
     return { version, seq, items, activity };
   }
 
-  async function load(): Promise<BoardState> {
+  // Concurrent first reads share one: a stray read (say a live stream's hello) must not overwrite a save.
+  const load = singleFlight(readState);
+  async function readState(): Promise<BoardState> {
     if (state) return state;
     if (db) {
       state = fromDatabase(db);
@@ -274,7 +276,7 @@ export function createProjects({ file, now = () => new Date().toISOString(), db,
     return state;
   }
 
-  async function persist(next = state, incomingTime?: number) {
+  async function persist(next: BoardState, incomingTime?: number) {
     if (db) {
       db.transaction(() => {
         db.recordSnapshotTime("projects", incomingTime);
@@ -314,26 +316,30 @@ export function createProjects({ file, now = () => new Date().toISOString(), db,
     }
   }
 
-  function record(entries: ActivityEntry[]) {
-    state.activity.push(...entries);
-    if (state.activity.length > MAX_ACTIVITY) state.activity.splice(0, state.activity.length - MAX_ACTIVITY);
+  // Publish items, activity and both counters together only after the write succeeds.
+  async function commit(next: BoardState, entries: ActivityEntry[]) {
+    next.version += 1;
+    next.activity = [...next.activity, ...entries].slice(-MAX_ACTIVITY);
+    await persist(next);
+    state = next;
+    onChange?.();
   }
 
-  function resolveRef(value: string, refs: Map<string, string>, field: string): string;
-  function resolveRef(value: unknown, refs: Map<string, string>, field: string): string | null | undefined;
-  function resolveRef(value: unknown, refs: Map<string, string>, field: string): string | null | undefined {
+  function resolveRef(items: BoardState["items"], value: string, refs: Map<string, string>, field: string): string;
+  function resolveRef(items: BoardState["items"], value: unknown, refs: Map<string, string>, field: string): string | null | undefined;
+  function resolveRef(items: BoardState["items"], value: unknown, refs: Map<string, string>, field: string): string | null | undefined {
     if (value === null) return null;
     if (value === undefined) return undefined;
     if (typeof value !== "string") throw invalid(`${field} must be an item id.`);
     const ref = REF_PATTERN.exec(value);
     const id = ref ? refs.get(ref[1]) : value;
     if (!id) throw invalid(`${field} "${value}" doesn't name an item in this batch.`);
-    if (!state.items[id]) throw invalid(`${field} "${value}" isn't on the board.`);
+    if (!items[id]) throw invalid(`${field} "${value}" isn't on the board.`);
     return id;
   }
 
-  function assertNoCycle(id: string, parentId: string) {
-    for (let at: string | undefined = parentId, steps = 0; at; at = state.items[at]?.parentId, steps++) {
+  function assertNoCycle(items: BoardState["items"], id: string, parentId: string) {
+    for (let at: string | undefined = parentId, steps = 0; at; at = items[at]?.parentId, steps++) {
       if (at === id || steps > 50) throw invalid("An item can't be inside itself.");
     }
   }
@@ -355,7 +361,7 @@ export function createProjects({ file, now = () => new Date().toISOString(), db,
       if (inputs.length > MAX_BATCH) throw invalid(`Save at most ${MAX_BATCH} items at a time.`);
       const stamp = now();
       const who: Actor = actor?.type === "bot" ? { type: "bot", name: actor.name, slug: actor.slug } : { type: "user" };
-      const before = structuredClone(state.items);
+      const next = { ...state, items: structuredClone(state.items) };
       const refs = new Map<string, string>();
       const taken = new Set(Object.keys(state.items));
       // Give every new item its id first, so items later in the batch can point at earlier ones and back.
@@ -375,84 +381,76 @@ export function createProjects({ file, now = () => new Date().toISOString(), db,
         return { input, id, created: true };
       });
       if (Object.keys(state.items).length + plan.filter((p) => p.created).length > MAX_ITEMS) throw invalid(`The board holds at most ${MAX_ITEMS} items. Archive or delete some first.`);
-      try {
-        for (const step of plan) if (step.created) state.items[step.id] = { id: step.id, kind: KINDS.includes(step.input.kind) ? step.input.kind : "task", title: "(untitled)", fields: {}, links: [], pinned: false, archived: false, createdAt: stamp, updatedAt: stamp, createdBy: who, updatedBy: who };
-        const changed: Item[] = [];
-        const entries: ActivityEntry[] = [];
-        for (const { input, id, created } of plan) {
-          const prev = before[id];
-          const item = state.items[id];
-          if (created && !KINDS.includes(input.kind)) throw invalid(`kind must be one of ${KINDS.join(", ")}.`);
-          if (!created && input.kind !== undefined && input.kind !== item.kind) {
-            if (!KINDS.includes(input.kind)) throw invalid(`kind must be one of ${KINDS.join(", ")}.`);
-            item.kind = input.kind;
-          }
-          if (created || input.title !== undefined) {
-            const title = oneLine(input.title, "title", 200);
-            if (!title) throw invalid("Every item needs a title.");
-            item.title = title;
-          }
-          const statuses = STATUSES[item.kind];
-          if (input.status !== undefined) {
-            if (input.status === null || input.status === "") delete item.status;
-            else if (!statuses.includes(input.status)) throw invalid(statuses.length ? `A ${item.kind}'s status is one of ${statuses.join(", ")}.` : `A ${item.kind} has no status.`);
-            else item.status = input.status;
-          }
-          if (item.status && !statuses.includes(item.status)) delete item.status;
-          if (!item.status && statuses.length) item.status = statuses[item.kind === "machine" || item.kind === "service" ? statuses.length - 1 : 0];
-          if (input.area !== undefined) {
-            const area = oneLine(input.area, "area", 40)?.toLowerCase();
-            if (area) item.area = area; else delete item.area;
-          }
-          if (input.body !== undefined) {
-            const body = text(input.body, "body", 20000);
-            if (body) item.body = body; else delete item.body;
-          }
-          for (const key of ["parentId", "machineId"] as const) {
-            if (input[key] === undefined) continue;
-            const target = resolveRef(input[key], refs, key);
-            if (target === id) throw invalid(`An item can't be its own ${key === "parentId" ? "parent" : "machine"}.`);
-            if (target && key === "machineId" && state.items[target].kind !== "machine") throw invalid("machineId must point at a machine.");
-            if (target) item[key] = target; else delete item[key];
-          }
-          if (item.parentId) assertNoCycle(id, item.parentId);
-          if (input.fields !== undefined) item.fields = cleanFields(input.fields, item.fields);
-          if (input.links !== undefined) item.links = input.links === null ? [] : cleanLinks(input.links);
-          if (input.addLinks !== undefined) item.links = cleanLinks([...item.links, ...(Array.isArray(input.addLinks) ? input.addLinks : [input.addLinks])]);
-          if (input.removeLinks !== undefined) {
-            const drop = new Set(cleanLinks(Array.isArray(input.removeLinks) ? input.removeLinks : [input.removeLinks]).map(linkKey));
-            item.links = item.links.filter((link) => !drop.has(linkKey(link)));
-          }
-          for (const link of item.links) if (link.type === "item") link.id = resolveRef(link.id, refs, "link id");
-          if (input.pinned !== undefined) item.pinned = Boolean(input.pinned);
-          if (input.order !== undefined) {
-            if (input.order === null) delete item.order;
-            else if (typeof input.order !== "number" || !Number.isFinite(input.order)) throw invalid("order must be a number.");
-            else item.order = input.order;
-          }
-          if (input.archived !== undefined) item.archived = Boolean(input.archived);
-          const fieldsChanged = (["kind", "title", "status", "area", "body", "parentId", "machineId", "fields", "links", "pinned", "order", "archived"] as const).filter((key) => created || !sameValue(prev?.[key], item[key]));
-          if (!created && fieldsChanged.length === 0) continue;
-          if (item.kind === "task" && item.status === "done" && (created || prev?.status !== "done")) item.doneAt = stamp;
-          if (item.status !== "done") delete item.doneAt;
-          item.updatedAt = stamp;
-          item.updatedBy = who;
-          changed.push(item);
-          const action = created ? "created" : fieldsChanged.includes("archived") ? (item.archived ? "archived" : "restored") : item.kind === "task" && fieldsChanged.includes("status") && item.status === "done" ? "completed" : "updated";
-          entries.push({ seq: ++state.seq, at: stamp, actor: who, itemId: id, kind: item.kind, title: item.title, action, changed: created ? [] : fieldsChanged });
+      for (const step of plan) if (step.created) next.items[step.id] = { id: step.id, kind: KINDS.includes(step.input.kind) ? step.input.kind : "task", title: "(untitled)", fields: {}, links: [], pinned: false, archived: false, createdAt: stamp, updatedAt: stamp, createdBy: who, updatedBy: who };
+      const changed: Item[] = [];
+      const entries: ActivityEntry[] = [];
+      for (const { input, id, created } of plan) {
+        const prev = state.items[id];
+        const item = next.items[id];
+        if (created && !KINDS.includes(input.kind)) throw invalid(`kind must be one of ${KINDS.join(", ")}.`);
+        if (!created && input.kind !== undefined && input.kind !== item.kind) {
+          if (!KINDS.includes(input.kind)) throw invalid(`kind must be one of ${KINDS.join(", ")}.`);
+          item.kind = input.kind;
         }
-        if (changed.length === 0) return { version: state.version, items: [], unchanged: true };
-        state.version += 1;
-        record(entries);
-        await persist();
-        onChange?.();
-        const event: ProjectsEvent = { version: state.version, items: structuredClone(changed), removed: [], activity: entries };
-        emit(event);
-        return { version: state.version, items: event.items };
-      } catch (error) {
-        state.items = before;
-        throw error;
+        if (created || input.title !== undefined) {
+          const title = oneLine(input.title, "title", 200);
+          if (!title) throw invalid("Every item needs a title.");
+          item.title = title;
+        }
+        const statuses = STATUSES[item.kind];
+        if (input.status !== undefined) {
+          if (input.status === null || input.status === "") delete item.status;
+          else if (!statuses.includes(input.status)) throw invalid(statuses.length ? `A ${item.kind}'s status is one of ${statuses.join(", ")}.` : `A ${item.kind} has no status.`);
+          else item.status = input.status;
+        }
+        if (item.status && !statuses.includes(item.status)) delete item.status;
+        if (!item.status && statuses.length) item.status = statuses[item.kind === "machine" || item.kind === "service" ? statuses.length - 1 : 0];
+        if (input.area !== undefined) {
+          const area = oneLine(input.area, "area", 40)?.toLowerCase();
+          if (area) item.area = area; else delete item.area;
+        }
+        if (input.body !== undefined) {
+          const body = text(input.body, "body", 20000);
+          if (body) item.body = body; else delete item.body;
+        }
+        for (const key of ["parentId", "machineId"] as const) {
+          if (input[key] === undefined) continue;
+          const target = resolveRef(next.items, input[key], refs, key);
+          if (target === id) throw invalid(`An item can't be its own ${key === "parentId" ? "parent" : "machine"}.`);
+          if (target && key === "machineId" && next.items[target].kind !== "machine") throw invalid("machineId must point at a machine.");
+          if (target) item[key] = target; else delete item[key];
+        }
+        if (item.parentId) assertNoCycle(next.items, id, item.parentId);
+        if (input.fields !== undefined) item.fields = cleanFields(input.fields, item.fields);
+        if (input.links !== undefined) item.links = input.links === null ? [] : cleanLinks(input.links);
+        if (input.addLinks !== undefined) item.links = cleanLinks([...item.links, ...(Array.isArray(input.addLinks) ? input.addLinks : [input.addLinks])]);
+        if (input.removeLinks !== undefined) {
+          const drop = new Set(cleanLinks(Array.isArray(input.removeLinks) ? input.removeLinks : [input.removeLinks]).map(linkKey));
+          item.links = item.links.filter((link) => !drop.has(linkKey(link)));
+        }
+        for (const link of item.links) if (link.type === "item") link.id = resolveRef(next.items, link.id, refs, "link id");
+        if (input.pinned !== undefined) item.pinned = Boolean(input.pinned);
+        if (input.order !== undefined) {
+          if (input.order === null) delete item.order;
+          else if (typeof input.order !== "number" || !Number.isFinite(input.order)) throw invalid("order must be a number.");
+          else item.order = input.order;
+        }
+        if (input.archived !== undefined) item.archived = Boolean(input.archived);
+        const fieldsChanged = (["kind", "title", "status", "area", "body", "parentId", "machineId", "fields", "links", "pinned", "order", "archived"] as const).filter((key) => created || !sameValue(prev?.[key], item[key]));
+        if (!created && fieldsChanged.length === 0) continue;
+        if (item.kind === "task" && item.status === "done" && (created || prev?.status !== "done")) item.doneAt = stamp;
+        if (item.status !== "done") delete item.doneAt;
+        item.updatedAt = stamp;
+        item.updatedBy = who;
+        changed.push(item);
+        const action = created ? "created" : fieldsChanged.includes("archived") ? (item.archived ? "archived" : "restored") : item.kind === "task" && fieldsChanged.includes("status") && item.status === "done" ? "completed" : "updated";
+        entries.push({ seq: ++next.seq, at: stamp, actor: who, itemId: id, kind: item.kind, title: item.title, action, changed: created ? [] : fieldsChanged });
       }
+      if (changed.length === 0) return { version: state.version, items: [], unchanged: true };
+      await commit(next, entries);
+      const event: ProjectsEvent = { version: next.version, items: structuredClone(changed), removed: [], activity: entries };
+      emit(event);
+      return { version: next.version, items: event.items };
     });
   }
 
@@ -465,14 +463,15 @@ export function createProjects({ file, now = () => new Date().toISOString(), db,
       const stamp = now();
       const gone: string[] = ids.filter((id) => state.items[id]);
       if (gone.length === 0) throw invalid("None of those items are on the board.");
+      const next = { ...state, items: structuredClone(state.items) };
       const goneSet = new Set(gone);
       const moved: Item[] = [];
-      for (const item of Object.values(state.items)) {
+      for (const item of Object.values(next.items)) {
         if (goneSet.has(item.id)) continue;
         let changed = false;
         if (item.parentId && goneSet.has(item.parentId)) {
-          let parent = state.items[item.parentId].parentId;
-          while (parent && goneSet.has(parent)) parent = state.items[parent].parentId;
+          let parent = next.items[item.parentId].parentId;
+          while (parent && goneSet.has(parent)) parent = next.items[parent].parentId;
           if (parent) item.parentId = parent; else delete item.parentId;
           changed = true;
         }
@@ -481,12 +480,9 @@ export function createProjects({ file, now = () => new Date().toISOString(), db,
         if (links.length !== item.links.length) { item.links = links; changed = true; }
         if (changed) { item.updatedAt = stamp; moved.push(item); }
       }
-      const entries = gone.map((id): ActivityEntry => ({ seq: ++state.seq, at: stamp, actor: who, itemId: id, kind: state.items[id].kind, title: state.items[id].title, action: "deleted", changed: [] }));
-      for (const id of gone) delete state.items[id];
-      state.version += 1;
-      record(entries);
-      await persist();
-      onChange?.();
+      const entries = gone.map((id): ActivityEntry => ({ seq: ++next.seq, at: stamp, actor: who, itemId: id, kind: next.items[id].kind, title: next.items[id].title, action: "deleted", changed: [] }));
+      for (const id of gone) delete next.items[id];
+      await commit(next, entries);
       const event: ProjectsEvent = { version: state.version, items: structuredClone(moved), removed: gone, activity: entries };
       emit(event);
       return { version: state.version, removed: gone };

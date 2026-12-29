@@ -25,7 +25,7 @@ import type { TemplateSettings } from "../bot-template.mts";
 import type { UsageRow } from "../bot-usage.mts";
 import { verifyWorkspaceFiles } from "../file-verify.mts";
 import { writeInside } from "../fs-safe.mts";
-import type { InstructionsTarget } from "../instructions.mts";
+import { readInstructionSize, type InstructionsTarget } from "../instructions.mts";
 import type { MemoryTidyFrequency } from "../memory-tidy.mts";
 
 const ENVIRONMENT_ID = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -61,6 +61,7 @@ export function createBotRoutes({
   adoptProject,
   releaseAdopted,
   readAvatarImage,
+  readAvatarAnimation,
   sendBotImage,
   botFace,
   botBadgePng,
@@ -109,6 +110,7 @@ export function createBotRoutes({
   adoptProject: (input: any) => Promise<unknown>;
   releaseAdopted: (slug: string) => Promise<unknown>;
   readAvatarImage: (bot: Bot, urlPath: string) => Promise<Buffer>;
+  readAvatarAnimation: (bot: Bot, urlPath: string) => Promise<Buffer>;
   sendBotImage: (res: ServerResponse, image: Promise<Buffer | { png: Buffer; fallback: boolean }>) => Promise<void>;
   botFace: (bot: Bot) => Promise<Buffer | { png: Buffer; fallback: boolean }>;
   botBadgePng: (bot: Bot) => Promise<Buffer | { png: Buffer; fallback: boolean }>;
@@ -121,7 +123,7 @@ export function createBotRoutes({
   memoryTidyPrompt: (bot: Bot) => string;
   setMemoryTidy: (opts: { client: any; bot: Bot; frequency: MemoryTidyFrequency; modelSelection: unknown }) => Promise<{ task?: { id: string } | null }>;
   loadInstructions: (bot: Bot) => Promise<{ revision: string; [key: string]: unknown }>;
-  instructionsTarget: (bot: Bot) => InstructionsTarget;
+  instructionsTarget: (bot: Bot, userName?: string) => InstructionsTarget;
   saveInstructions: (target: InstructionsTarget, opts: { text: unknown; expectedRevision: unknown }) => Promise<{ ok: boolean; code?: string; [key: string]: unknown }>;
   writeAgentsMd: (bot: Bot, settings: TemplateSettings) => Promise<void>;
   getSettings: () => Promise<TemplateSettings>;
@@ -167,7 +169,9 @@ export function createBotRoutes({
     const bot = await getBot(url.searchParams.get("slug") ?? "");
     if (!bot) return send(res, 404, { error: "Bot not found" });
     const files = await readMemoryFiles({ botDir: bot.dataDir, sharedFile: path.join(appDir, "shared-memory.md"), botPath: bot.adopted ? ".bot/memory/MEMORY.md" : undefined });
-    return send(res, 200, { ...files, tidyPrompt: memoryTidyPrompt(bot) }, { "cache-control": "no-store" });
+    // Memory is copied into the instructions file, so the tab warns when that file grows long enough to be cut.
+    const instructionsSize = await readInstructionSize(instructionsTarget(bot)).catch(() => null);
+    return send(res, 200, { ...files, tidyPrompt: memoryTidyPrompt(bot), ...(instructionsSize ? { instructionsSize } : {}) }, { "cache-control": "no-store" });
   });
 
   router.get(/^\/api\/bots\/([^/]+)\/memory\/notes(?:\/([^/]+))?$/u, async ({ res, match }) => {
@@ -217,7 +221,7 @@ export function createBotRoutes({
     await loadInstructions(bot);
     // An adopted Bot's text is copied into its managed files, which are written from the settings: read them before saving.
     const settings = bot.adopted ? await getSettings() : null;
-    const result = await saveInstructions(instructionsTarget(bot), { text: body?.text, expectedRevision: body?.expectedRevision });
+    const result = await saveInstructions(instructionsTarget(bot, settings?.userName), { text: body?.text, expectedRevision: body?.expectedRevision });
     // Write the managed files now, not on the next watcher tick.
     if (result.ok && settings) await writeAgentsMd(bot, settings);
     return send(res, result.ok ? 200 : result.code === "conflict" ? 409 : 400, result, { "cache-control": "no-store" });
@@ -328,6 +332,7 @@ export function createBotRoutes({
         material: preview.material,
         avatarDefinition: preview.avatarDefinition,
         avatarImage: preview.avatarImage,
+        avatarAnimation: preview.avatarAnimation,
         instructions: preview.instructions,
       }, async (bot) => {
         await writeInside(bot.workspaceRoot, "memory/MEMORY.md", Buffer.from(preview.memory), { mode: 0o600 });
@@ -405,11 +410,14 @@ export function createBotRoutes({
     return send(res, 200, released, { "cache-control": "no-store" });
   });
 
-  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/avatar\/([a-f0-9]{64})\.png$/, async ({ res, path: p, match }) => {
+  // The still and the animation it was made from: one hashed name, one folder, two content types.
+  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/avatar\/([a-f0-9]{64})\.(png|webp)$/, async ({ res, path: p, match }) => {
+    const webp = match![3] === "webp";
+    const read = webp ? readAvatarAnimation : readAvatarImage;
     const candidates = [await getBot(match![1]), ...await archivedBotIdentities(path.join(appDir, "trash"))].filter((b): b is NonNullable<typeof b> => b?.slug === match![1]);
     for (const bot of candidates) {
       try {
-        return send(res, 200, await readAvatarImage(bot as Parameters<typeof readAvatarImage>[0], p), { "content-type": "image/png", "content-security-policy": "default-src 'none'", "cache-control": "private, max-age=31536000, immutable" });
+        return send(res, 200, await read(bot as Parameters<typeof readAvatarImage>[0], p), { "content-type": webp ? "image/webp" : "image/png", "content-security-policy": "default-src 'none'", "cache-control": "private, max-age=31536000, immutable" });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }

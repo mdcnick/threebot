@@ -70,11 +70,11 @@ export function ComputerDock({ bot, threadId }: { bot: Bot; threadId: string | n
   return <>
     <DockDivider width={shown} max={max} />
     <div ref={anchor} className="computer-dock" style={{ width: shown }}>
-      <Suspense fallback={<div className="grid flex-1 place-items-center"><Spinner size={18} /></div>}>
+      <Suspense fallback={<div role="status" className="m-auto flex items-center gap-2 text-[14px]"><Spinner size={18} />{t("computer.checking")}</div>}>
         <ComputerView key={`${bot.slug}:${threadId}`} bot={bot} threadId={threadId} variant="dock" actions={<>
-          <IconButton aria-label={t("computer.expand")} aria-pressed={expanded} title={expanded ? t("computer.restore") : t("computer.expand")} onClick={() => setComputerExpanded(!expanded)} className="text-white/70">{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</IconButton>
-          <IconButton aria-label={t("computer.collapse")} title={t("computer.collapse")} onClick={() => setComputerCollapsed(true)} className="text-white/70"><PanelRightClose size={17} /></IconButton>
-          <IconButton aria-label={t("computer.closePanel")} title={t("computer.closePanel")} onClick={close} className="text-white/70"><X size={17} /></IconButton>
+          <IconButton aria-label={t("computer.expand")} aria-pressed={expanded} title={expanded ? t("computer.restore") : t("computer.expand")} onClick={() => setComputerExpanded(!expanded)}>{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</IconButton>
+          <IconButton aria-label={t("computer.collapse")} title={t("computer.collapse")} onClick={() => setComputerCollapsed(true)}><PanelRightClose size={17} /></IconButton>
+          <IconButton aria-label={t("computer.closePanel")} title={t("computer.closePanel")} onClick={close}><X size={17} /></IconButton>
         </>} />
       </Suspense>
     </div>
@@ -82,11 +82,11 @@ export function ComputerDock({ bot, threadId }: { bot: Bot; threadId: string | n
 }
 
 /** A draggable, keyboard-operable edge between chat and the panel. The panel is on the right, so Left widens it. */
-function DockDivider({ width, max }: { width: number; max: number }) {
+export function DockDivider({ width, max, label, onResize = setComputerWidth }: { width: number; max: number; label?: string; onResize?: (width: number, persist: boolean) => void }) {
   const t = useT();
   const start = useRef<{ x: number; width: number; latest?: number } | null>(null);
   useEffect(() => () => document.documentElement.classList.remove("resizing-columns"), []);
-  const resize = (next: number, persist = true) => setComputerWidth(Math.min(max, next), persist);
+  const resize = (next: number, persist = true) => onResize(Math.min(max, next), persist);
   const finish = () => {
     if (!start.current) return;
     const { latest } = start.current;
@@ -94,7 +94,7 @@ function DockDivider({ width, max }: { width: number; max: number }) {
     if (latest !== undefined) resize(latest);
     document.documentElement.classList.remove("resizing-columns");
   };
-  return <div className="computer-dock-divider" role="separator" tabIndex={0} aria-label={t("computer.resize")} aria-orientation="vertical" aria-valuemin={DOCK_LIMITS.min} aria-valuemax={max} aria-valuenow={width}
+  return <div className="computer-dock-divider" role="separator" tabIndex={0} aria-label={label ?? t("computer.resize")} aria-orientation="vertical" aria-valuemin={DOCK_LIMITS.min} aria-valuemax={max} aria-valuenow={width}
     onPointerDown={event => { if (!event.isPrimary || event.button !== 0) return; event.preventDefault(); start.current = { x: event.clientX, width }; event.currentTarget.setPointerCapture?.(event.pointerId); document.documentElement.classList.add("resizing-columns"); }}
     onPointerMove={event => {
       const drag = start.current;

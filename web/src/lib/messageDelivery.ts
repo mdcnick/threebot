@@ -1,4 +1,5 @@
 import type { Attachment } from "../store/context";
+import type { ModelSelection } from "./types";
 import { dispatchThread, T3RpcError, threadTarget, uuid } from "./t3";
 
 export type OutgoingMessage = {
@@ -7,6 +8,8 @@ export type OutgoingMessage = {
   text: string;
   attachments: Attachment[];
   fresh: boolean;
+  /** Send on this model instead of the conversation's (T3 then keeps it): the backup when the model is out of usage. */
+  modelSelection?: ModelSelection;
 };
 
 export type WorkAttachment = Omit<Attachment, "previewUrl" | "environmentId">;
@@ -57,7 +60,7 @@ export async function deliverCommand<T extends { type: string; threadId: string;
 export function dispatchMessage(entry: OutgoingMessage, replace?: (id: string) => void) {
   checkDestination(entry);
   const request = command(entry.threadId, entry.id, entry.text, entry.attachments, "steer", "start_immediately");
-  return deliverCommand({ ...request, ...(entry.fresh ? { freshContext: true } : {}) },
+  return deliverCommand({ ...request, ...(entry.fresh ? { freshContext: true } : {}), ...(entry.modelSelection ? { modelSelection: entry.modelSelection } : {}) },
     replace && (next => replace(next.commandId)));
 }
 

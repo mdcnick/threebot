@@ -33,6 +33,9 @@
 .avatar-crop img { position: absolute; left: 50%; top: 50%; height: auto; user-select: none; pointer-events: none; }
 .avatar-zoom { display: flex; gap: 16px; align-items: center; margin: 20px auto; max-width: 300px; }
 .avatar-zoom input { min-width: 0; flex: 1; }
+.avatar-keep-moving { display: flex; gap: 8px; align-items: center; justify-content: center; margin-top: -8px; font-size: 14px; }
+.avatar-keep-moving input { accent-color: var(--accent); }
+.avatar-keep-moving-hint { margin: 6px 0 0; color: var(--muted); font-size: 13px; text-align: center; }
 .avatar-editor-error { padding: 12px 22px; color: var(--danger); font-size: 14px; }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .avatar-desktop { display: none; }

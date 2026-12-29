@@ -17,12 +17,60 @@
 .side-chat-row { display: flex; min-height: 40px; width: 100%; align-items: center; gap: 8px; border-radius: 12px; padding: 0 10px; font-size: 13px; text-align: left; }
 .side-chat-row > .truncate { min-width: 0; flex: 1; }
 .side-chat-row:hover { background: var(--bg-hover); }
+.side-chat-row[aria-current="true"] { background: var(--bg-active); }
+.side-chat-rows { margin: 0; padding: 0; list-style: none; }
+.side-chat-pill-state[data-state="needs-you"] { color: var(--attention); }
+.side-chat-hint-text { margin: 0; font-size: 12.5px; line-height: 18px; color: var(--fg-muted); }
+
+/* New side chat: one look everywhere (details, the sheet's strip, the header popover). */
+.side-chat-new { display: inline-flex; min-height: 32px; flex-shrink: 0; align-items: center; justify-content: center; gap: 5px; border-radius: 999px; padding: 0 12px; font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: background-color 120ms ease, opacity 120ms ease; }
+.side-chat-new[data-variant="soft"] { background: var(--pill-soft); }
+.side-chat-new[data-variant="soft"]:hover { background: var(--bg-active); }
+.side-chat-new[data-variant="primary"] { background: var(--pill); color: var(--pill-fg); }
+.side-chat-new[data-variant="primary"]:hover { opacity: .9; }
+.side-chat-new[data-variant="ghost"] { color: var(--fg-muted); }
+.side-chat-new[data-variant="ghost"]:hover { background: var(--bg-hover); color: var(--fg); }
+.side-chat-new:disabled { cursor: default; opacity: .5; }
+
+/* The chat header's Side chats control: icon, label and count; icon and count when space is short. */
+.side-chats-trigger { position: relative; display: inline-flex; height: 32px; flex-shrink: 0; align-items: center; gap: 6px; border-radius: 999px; padding: 0 10px; font-size: 12.5px; color: var(--fg-muted); transition: background-color 120ms ease, color 120ms ease; }
+.side-chats-trigger:hover, .side-chats-trigger[aria-expanded="true"] { background: var(--bg-hover); color: var(--fg); }
+.side-chats-count { display: inline-grid; min-width: 18px; height: 18px; flex-shrink: 0; place-items: center; border-radius: 999px; background: var(--pill-soft); padding: 0 5px; font-size: 11px; font-weight: 600; line-height: 1; color: var(--fg); font-variant-numeric: tabular-nums; }
+.side-chats-news { width: 7px; height: 7px; flex-shrink: 0; border-radius: 999px; background: var(--accent); }
+.side-chats-news[data-state="needs-you"] { background: var(--attention); }
+.side-chats-trigger > .side-chats-news { position: absolute; top: 4px; right: 4px; box-shadow: 0 0 0 2px var(--bg-chat); }
+.side-chats-trigger-compact .side-chats-trigger-label { display: none; }
+.side-chats-trigger-compact { padding: 0 8px; }
+@media (max-width: 1279px) {
+  .side-chats-trigger .side-chats-trigger-label { display: none; }
+  .side-chats-trigger { padding: 0 8px; }
+}
+
+html[data-ui-style="grokbot"] .chat-header .side-chats-trigger { border: 0.5px solid var(--sand-border-tertiary, var(--border)); background: color-mix(in srgb, var(--bg-elevated) 78%, transparent); backdrop-filter: blur(var(--sand-blur)); -webkit-backdrop-filter: blur(var(--sand-blur)); }
+
+.side-chats-popover-new { flex-shrink: 0; margin-top: 2px; min-height: 36px; width: 100%; }
+
+/* Under the sheet's bar: tabs between this conversation's side chats, and New side chat. */
+.side-chat-strip { display: flex; min-height: 40px; flex-shrink: 0; align-items: center; gap: 6px; border-bottom: 1px solid var(--border); padding: 4px 8px; }
+.side-chat-tabs { display: flex; min-width: 0; flex: 1; gap: 4px; overflow-x: auto; }
+.side-chat-tab { display: inline-flex; min-height: 30px; max-width: 168px; flex-shrink: 0; align-items: center; gap: 6px; border-radius: 999px; padding: 0 11px; font-size: 12.5px; color: var(--fg-muted); white-space: nowrap; }
+.side-chat-tab:hover { background: var(--bg-hover); color: var(--fg); }
+.side-chat-tab[aria-selected="true"] { background: var(--bg-active); color: var(--fg); }
+.side-chat-tab > .truncate { min-width: 0; }
+.side-chat-strip-new { margin-left: auto; }
 
 @keyframes side-chat-in { from { opacity: 0; transform: translateX(16px); } }
 
-@media (max-width: 768px) {
-  .side-chat-sheet { inset: max(44px, env(safe-area-inset-top)) 0 0 0; width: 100%; border-top: 1px solid var(--border); border-left: 0; border-radius: 18px 18px 0 0; animation-name: side-chat-up; }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  /* Anchored inside #root, which already reserves env(safe-area-inset-top). */
+  .side-chat-sheet { inset: 44px 0 0 0; width: 100%; border-top: 1px solid var(--border); border-left: 0; border-radius: 18px 18px 0 0; animation-name: side-chat-up; }
   .side-chat-bar { border-radius: 18px 18px 0 0; }
+  /* Touch targets stay at least 44px tall on the phone. */
+  .side-chats-trigger { width: auto; min-width: 44px; height: 44px; justify-content: center; border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--fg); }
+  html[data-ui-style="grokbot"] .chat-header .side-chats-trigger { border: 0.5px solid var(--sand-border-secondary, var(--border-strong)); background: color-mix(in srgb, var(--bg-elevated) 84%, transparent); box-shadow: var(--sand-shadow-inline, var(--shadow-pop)); }
+  .side-chats-trigger > .side-chats-news { top: 6px; right: 6px; }
+  .side-chats-popover .side-chat-row, .side-chats-popover-new, .side-chat-list .side-chat-row, .side-chat-list .side-chat-new, .side-chat-strip-new, .side-chat-tab { min-height: 44px; }
+  .side-chat-row, .side-chat-hint-text, .side-chat-new, .side-chat-tab { font-size: 15px; }
   @keyframes side-chat-up { from { opacity: 0; transform: translateY(24px); } }
 }
 

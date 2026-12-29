@@ -382,6 +382,12 @@ export function SkillsView(props: SkillsViewProps) {
   };
 
   useEffect(() => {
+    // Focus the page heading once the lazily loaded view mounts in bot Details mode.
+    if (props.mode === "bot") props.headingRef?.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     if (confirm) {
       confirmRef.current?.focus({ preventScroll: true });
     } else if (restoreConfirmFocusRef.current) {

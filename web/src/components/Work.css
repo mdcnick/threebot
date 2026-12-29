@@ -1,0 +1,149 @@
+.work-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.work-filters button,
+.work-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  background: var(--bg-card);
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+}
+
+.work-filters button { flex: 1 1 auto; }
+.work-count {
+  flex: none;
+  min-width: 20px;
+  padding-inline: 5px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-active);
+}
+
+.work-filters [data-empty="true"] { color: color-mix(in srgb, var(--fg) 78%, transparent); }
+.work-filters [aria-pressed="true"] { background: var(--pill); color: var(--pill-fg); }
+.work-filters [aria-pressed="true"] .work-count { background: color-mix(in srgb, currentColor 12%, transparent); }
+
+@media (hover: hover) {
+  .work-filters [aria-pressed="false"]:hover,
+  .work-reset:hover { background: var(--bg-active); color: var(--fg); }
+}
+
+.work-filters button:active,
+.work-reset:active { box-shadow: inset 0 0 0 1px currentColor; }
+
+.work-filters button:focus-visible,
+.work-reset:focus-visible,
+[data-work-row]:focus-visible { outline: 2px solid var(--pill); outline-offset: 2px; }
+
+@media (pointer: coarse) {
+  .work-filters button, .work-reset { min-height: 44px; }
+}
+
+/* PendingThreadCards also renders a loading paragraph. Only flatten the request
+   shell and its immediate panels, leaving inputs, menus and code intact. */
+.work-request > div { padding: 2px 8px 12px; }
+
+.work-request > div > :is(.bg-card, .request-card, .question-card[data-question-status]) {
+  max-width: none;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--bg-card-inner);
+  border: 0;
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.work-request .request-seal,
+.work-request [data-request-kind="approval"] ~ .bg-card-inner,
+.work-request [data-card-state="pending"] > .bg-card-inner {
+  background-color: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.work-request .request-seal {
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.work-request .request-seal .truncate { white-space: normal; }
+.work-request :is(.bg-card, .request-card) > .request-seal + :is(div, .request-title),
+.work-request [data-card-state="pending"] > :first-child {
+  height: auto;
+  min-height: 32px;
+  padding-inline: 0;
+}
+.work-request [data-approval-actions] { padding: 12px 0 0; }
+
+[data-work-row] {
+  --work-secondary: color-mix(in srgb, var(--fg) 78%, transparent);
+}
+
+[data-work-row] .text-muted,
+[data-work-row] > svg:last-child { color: var(--work-secondary); }
+[data-work-row]:is(:hover, :focus-visible) > svg:last-child { color: var(--fg); }
+[data-work-row] .work-failure { color: var(--danger-text); }
+
+.work-status {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  max-width: 40%;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  overflow-wrap: anywhere;
+  color: var(--work-secondary);
+}
+
+.work-status > time { padding-inline-end: 8px; }
+[data-work-status] {
+  --tone: var(--fg-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tone) 9%, transparent);
+  color: color-mix(in srgb, var(--tone) 45%, var(--fg));
+  font-weight: 500;
+}
+
+[data-work-status="Needs you"] { --tone: var(--attention); }
+[data-work-status="Failed"] { --tone: var(--danger); }
+[data-work-status="Working"] { --tone: var(--accent); }
+[data-work-status="Completed"] { --tone: var(--success); }
+[data-work-status]::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--tone) 70%, var(--fg));
+}
+[data-work-status="Working"]::before { animation: work-working-pulse 2s ease-in-out infinite; }
+@keyframes work-working-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-work-status="Working"]::before { animation: none; }
+}

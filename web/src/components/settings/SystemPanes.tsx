@@ -1,18 +1,18 @@
 import { useContext, useEffect, useState } from "react";
 import clsx from "clsx";
 import { Bot as BotIcon } from "lucide-react";
+import type { IosStatusBarStyle } from "../../../../shared/ios-status-bar.mts";
 import { BUILTIN_PALETTE_IDS, type ThemePreferences } from "../../../../shared/theme-preferences.mts";
 import { useT } from "../../i18n";
 import { cloudTranscription, PROVIDER_LABELS, saveCloudTranscription, type CloudProvider, type CloudTranscription, type CloudTranscriptionPatch } from "../../lib/cloudSpeech";
 import { setSquareCorners, squareCorners } from "../../lib/corners";
 import { fullscreenSupported, fullscreenWanted, setFullscreen } from "../../lib/fullscreen";
-import { disablePushNotifications, enablePushNotifications, pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
+import { disablePushNotifications, enablePushNotifications, pushDeviceStatus, sendTestPush, type PushDeviceStatus } from "../../lib/push";
 import { t3http } from "../../lib/t3";
 import { activeThemeLabel, resolveThemePreferences } from "../../lib/themeEngine";
 import type { Settings } from "../../lib/types";
 import { saveVoiceSettings } from "../../lib/voiceChat";
 import { toast, useApp } from "../../store";
-import { GithubFeedbackSettings } from "../FeedbackCard";
 import { HostResourcesBadge } from "../HostResourcesBadge";
 import { Group, Row, Select } from "../SettingsParts";
 import { SpeechTuningPanel } from "../SpeechTuningPanel";
@@ -240,6 +240,24 @@ export function AppearancePane({ s }: { s: Settings }) {
               </Row>
             </Group>
             <DeviceGroup />
+            <Group title={t("settings.appearance.iosHomeScreen")}>
+              <Row title={t("settings.appearance.iosStatusBar")} desc={t("settings.appearance.iosStatusBarDesc")}>
+                <Select<IosStatusBarStyle>
+                  label={t("settings.appearance.iosStatusBar")}
+                  value={s.iosStatusBarStyle ?? "default"}
+                  onChange={(iosStatusBarStyle) => void (async () => {
+                    if (!(await save({ iosStatusBarStyle }))) return;
+                    // Pull the new shell right away: its worker installs the rewritten page and reloads open windows.
+                    try { await (await navigator.serviceWorker?.getRegistration?.())?.update?.(); } catch { /* no service worker on this device */ }
+                  })()}
+                  options={[
+                    ["default", t("settings.appearance.iosStatusBarDefault")],
+                    ["black", t("settings.appearance.iosStatusBarBlack")],
+                    ["black-translucent", t("settings.appearance.iosStatusBarTranslucent")],
+                  ]}
+                />
+              </Row>
+            </Group>
           </>
         }
       />
@@ -320,16 +338,12 @@ export function NotificationsPane() {
     setBusy(true);
     setProblem("");
     try {
-      const response = await fetch("/api/push/test", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ endpoint: status?.endpoint }),
-      });
-      if (!response.ok) throw new Error(`The gateway answered ${response.status}.`);
-      const body = await response.json() as { sent?: unknown };
-      toast(typeof body.sent === "number" && body.sent > 0 ? "Test notification sent to this device" : "This device did not accept the test");
-    } catch (error) {
-      setProblem(error instanceof Error ? error.message : String(error));
+      const result = await sendTestPush(status?.endpoint);
+      // A reason stays on the page: a toast is gone before a status code can be read or copied.
+      if (result.ok) toast("Test notification sent to this device");
+      else setProblem(result.reason ?? "This device did not accept the test.");
+      // The gateway and the browser have just let go of a gone subscription: the switch shows it.
+      if (result.removed) await refresh();
     } finally {
       setBusy(false);
     }
@@ -394,12 +408,6 @@ export function BetaPane({ s }: { s: Settings }) {
             <Switch checked={beta[f.key] === true} onChange={(v) => save({ beta: { ...beta, [f.key]: v } })} label={f.title} />
           </Row>
         ))}
-      </Group>
-      <Group title="GitHub issue feedback">
-        <GithubFeedbackSettings
-          mode={s.githubFeedback ?? "ask"}
-          onChange={(githubFeedback) => void save({ githubFeedback })}
-        />
       </Group>
     </>
   );

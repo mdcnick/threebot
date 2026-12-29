@@ -1,9 +1,12 @@
-import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { FileX2 } from "lucide-react";
 import { FILE_CARD_COLORS, cachedFileSize, fileSizeFromHead, formatSize, type FileGlyphKind } from "../lib/fileCards";
 import { workspaceFileSnapshot, type WorkspaceSnapshot } from "../lib/fileSnapshots";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
-import { workspaceClient } from "../lib/workspaceTransport";
-import { WorkspaceFileContext } from "./WorkspaceResource";
+import { workspaceClient, workspaceEnvironment } from "../lib/workspaceTransport";
+import { machineSigns } from "../store";
+import { useT } from "../i18n";
+import { WorkspaceFileContext, useCanSign } from "./WorkspaceResource";
 
 type Mark = readonly [x: number, y: number, width: number, height: number, radius: number];
 
@@ -80,21 +83,30 @@ export function useWorkspaceSnapshot(path: string | undefined): SnapshotState {
   return state?.key === key ? state.state : { kind: "loading" };
 }
 
-/** The signed URL of a workspace file, for HEAD probes and playback. */
-/** A signed URL for a workspace file. A new `attempt` signs again: signed URLs expire in minutes. */
-export function useWorkspaceAssetUrl(path: string | undefined, attempt = 0): string | null {
+/**
+ * A signed URL for a workspace file, for HEAD probes and playback. A new `attempt` signs again: signed URLs
+ * expire in minutes. Its machine starting or ceasing to sign leaves the one in use as it is, unless its
+ * file didn't arrive (`broken`): that one is signed again once the machine can.
+ */
+export function useWorkspaceAssetUrl(path: string | undefined, attempt = 0, broken?: RefObject<boolean>): string | null {
   const threadId = useContext(WorkspaceFileContext)?.threadId ?? null;
-  const [signed, setSigned] = useState<{ threadId: string; path: string; url: string } | null>(null);
+  const signs = useCanSign(threadId);
+  const [signed, setSigned] = useState<{ key: string; url: string } | null>(null);
+  const key = threadId && path ? JSON.stringify([threadId, path, attempt]) : null;
+  const loaded = useRef<string | null>(null);
   useEffect(() => {
+    if (key && loaded.current === key && !(signs && broken?.current)) return;
+    loaded.current = null;
+    if (broken) broken.current = false;
     setSigned(null);
-    if (!threadId || !path) return;
+    if (!threadId || !path || !signs) return;
     let live = true;
     Promise.resolve().then(() => { workspaceClient(threadId); return workspaceAssetUrl({ _tag: "workspace-file", threadId, path }); })
-      .then((url) => { if (live) setSigned({ threadId, path, url }); })
+      .then((url) => { if (live && key) { loaded.current = key; setSigned({ key, url }); } })
       .catch(() => {});
     return () => { live = false; };
-  }, [threadId, path, attempt]);
-  return signed?.threadId === threadId && signed.path === path ? signed.url : null;
+  }, [key, signs]);
+  return signed && signed.key === key ? signed.url : null;
 }
 
 /**
@@ -105,35 +117,41 @@ export function useWorkspaceAsset(path: string | undefined, attempt = 0): {
   kind: "loading" | "ready" | "unavailable";
   url: string | null;
   size: number | null;
+  /** For the element drawing or playing `url`, when it can't. */
+  onError: () => void;
 } {
+  const broken = useRef(false);
+  const onError = useCallback(() => { broken.current = true; }, []);
   const snapshot = useWorkspaceSnapshot(path);
   const livePath = snapshot.kind === "unsupported" ? path : undefined;
-  const liveUrl = useWorkspaceAssetUrl(livePath, attempt);
+  const liveUrl = useWorkspaceAssetUrl(livePath, attempt, broken);
   const liveSize = useFileSize(livePath, liveUrl);
-  if (snapshot.kind === "ready") return { kind: "ready", url: snapshot.snapshot.url, size: snapshot.snapshot.size };
-  if (snapshot.kind === "missing" || snapshot.kind === "unavailable") return { kind: "unavailable", url: null, size: null };
-  if (snapshot.kind === "loading") return { kind: "loading", url: null, size: null };
-  return { kind: liveUrl ? "ready" : "loading", url: liveUrl, size: liveSize };
+  if (snapshot.kind === "ready") return { kind: "ready", url: snapshot.snapshot.url, size: snapshot.snapshot.size, onError };
+  if (snapshot.kind === "missing" || snapshot.kind === "unavailable") return { kind: "unavailable", url: null, size: null, onError };
+  if (snapshot.kind === "loading") return { kind: "loading", url: null, size: null, onError };
+  return { kind: liveUrl ? "ready" : "loading", url: liveUrl, size: liveSize, onError };
 }
 
-/** The Content-Length of a workspace file, probed once via HEAD on its signed URL. */
+/** The Content-Length of a workspace file, probed once via HEAD on its signed URL, while its machine signs and a card shows it. */
 export function useFileSize(path: string | undefined, url: string | null): number | null {
   const threadId = useContext(WorkspaceFileContext)?.threadId ?? null;
+  const signs = useCanSign(threadId);
   const [size, setSize] = useState<number | null>(null);
+  useEffect(() => setSize(null), [threadId, path, url]);
   useEffect(() => {
-    setSize(null);
-    if (!threadId || !path || !url) return;
+    if (!threadId || !path || !url || !signs) return;
     let live = true;
-    void cachedFileSize(`${threadId}:${path}`, () => fileSizeFromHead(url)).then((bytes) => {
+    const reads = () => live && machineSigns(workspaceEnvironment(threadId));
+    void cachedFileSize(`${threadId}:${path}`, (wanted) => fileSizeFromHead(url, wanted), reads).then((bytes) => {
       if (live && bytes !== null) setSize(bytes);
     });
     return () => { live = false; };
-  }, [threadId, path, url]);
+  }, [threadId, path, url, signs]);
   return size;
 }
 
 /** True once the element has scrolled near the viewport, so long histories don't probe every file at once. */
-function useSeen(element: RefObject<HTMLElement | null>): boolean {
+export function useSeen(element: RefObject<HTMLElement | null>): boolean {
   const [seen, setSeen] = useState(false);
   useEffect(() => {
     const node = element.current;
@@ -155,26 +173,27 @@ export function FileCard({ name, detail, kind, onOpen, buttonRef, workspacePath,
   workspacePath?: string;
   children?: ReactNode;
 }) {
+  const t = useT();
   const root = useRef<HTMLDivElement>(null);
   const visible = useSeen(root);
   const asset = useWorkspaceAsset(visible ? workspacePath : undefined);
   const unavailable = asset.kind === "unavailable";
-  const subtitle = unavailable ? "Unavailable" : asset.size !== null ? formatSize(asset.size) ?? detail : detail;
+  const subtitle = unavailable ? t("cards.status.unavailable") : asset.size !== null ? formatSize(asset.size) ?? detail : detail;
   return (
-    <div ref={root} className="group relative flex h-[72px] w-[355px] min-w-0 max-w-full items-center gap-[10px] rounded-[18px] border-[0.5px] border-file-card-border bg-file-card-bg pr-6 pl-[15.5px]">
-      <button type="button" ref={buttonRef} onClick={onOpen} aria-label={`Open ${name}`} title={name}
-        className="flex min-w-0 flex-1 items-center gap-[10px] rounded-xl text-left focus-visible:outline-2 focus-visible:outline-accent">
-        <FileGlyph kind={kind} />
+    <div ref={root} className={`flex h-[72px] w-[355px] min-w-0 max-w-full items-center gap-[10px] rounded-[18px] pr-3 pl-[15.5px] ${unavailable
+      ? "cursor-default border border-dashed border-fg/30 bg-fg/[0.025] text-fg/85"
+      : "border-[0.5px] border-file-card-border bg-file-card-bg"}`}>
+      <button type="button" ref={buttonRef} disabled={unavailable} onClick={onOpen} aria-label={unavailable ? `${name}, ${subtitle}` : `Open ${name}`} title={name}
+        className="flex min-h-11 min-w-0 flex-1 items-center gap-[10px] rounded-xl text-left enabled:hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none">
+        {unavailable
+          ? <span className="grid w-[41px] shrink-0 place-items-center text-muted"><FileX2 size={26} strokeWidth={1.6} aria-hidden="true" /></span>
+          : <FileGlyph kind={kind} />}
         <span className="min-w-0">
           <span className="block truncate text-[15px] leading-5">{name}</span>
           <span className="mt-[2px] block truncate text-[13px] leading-4 text-muted">{subtitle}</span>
         </span>
       </button>
-      {children && (
-        <span className="pointer-events-none ml-auto grid w-[18px] shrink-0 place-items-center opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-          {children}
-        </span>
-      )}
+      {children}
     </div>
   );
 }

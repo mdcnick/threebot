@@ -27,7 +27,7 @@ export function launchedThreads(items: TurnItem[]): { threadId: string; environm
   });
 }
 
-const STATUS = { needs: "waiting", working: "running", Completed: "done", Failed: "failed", Cancelled: "stopped" } as const;
+const STATUS = { needs: "waiting", working: "running", Completed: "done", Failed: "failed", Stopped: "stopped" } as const;
 
 /** Projects and threads share one namespace per machine. Only wire requests use raw IDs. */
 export function botScopedKey(bot: Pick<Bot, "environmentId" | "activeEnvironmentId">, id: string) {
@@ -39,10 +39,12 @@ export function botMainThreadKey(bot: Pick<Bot, "mainThreadId" | "environmentId"
   return bot.mainThreadId ? botScopedKey(bot, bot.mainThreadId) : null;
 }
 
+/** Closed in T3 Code, by the user or by T3 after a quiet week. */
+export const isSettled = (thread: ThreadShell | undefined) => thread?.settledOverride === "settled" || (thread?.settledOverride !== "active" && !!thread?.settledAt);
+
 /**
  * Unsettled, unarchived threads the Bot's main conversation opened, oldest first, and the other threads in
- * its T3 thread group (other projects and machines) while that machine has Thread groups on. Same settled
- * rule as isSettled in the store.
+ * its T3 thread group (other projects and machines) while that machine has Thread groups on.
  */
 export function botThreadRows(bot: Bot, threads: Record<string, ThreadShell>, items: TurnItem[], subagents: Record<string, Subagent> = {}, groups: BotThreadGroups = { machines: {}, mains: new Set() }): BotThreadRow[] {
   const main = bot.mainThreadId;
@@ -64,7 +66,7 @@ export function botThreadRows(bot: Bot, threads: Record<string, ThreadShell>, it
   }
   // ponytail: launches older than the loaded history are missed; server/bot-map.mts senderThreadId if that matters.
   return [...shells]
-    .filter(([key, t]) => key !== main && key !== mainKey && !isSideChat(t) && !isWorkflowStep(t) && !t.archivedAt && !(t.settledOverride === "settled" || (t.settledOverride !== "active" && t.settledAt)))
+    .filter(([key, t]) => key !== main && key !== mainKey && !isSideChat(t) && !isWorkflowStep(t) && !t.archivedAt && !isSettled(t))
     .sort(([, a], [, b]) => a.createdAt.localeCompare(b.createdAt))
     .flatMap(([key, t]) => {
       const state = workState(t, agents.get(t.id));

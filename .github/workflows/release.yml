@@ -1,16 +1,23 @@
 name: Release
 on:
   push:
-    tags: ["v*"]
-permissions:
-  contents: write
-  pull-requests: read
+    tags: ["v*", "!v*-nightly.*"]
+permissions: {}
 jobs:
-  release:
+  # Run the full test suite in an unprivileged read-only job before any write-scoped job starts.
+  verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Tagged commit is on main
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD origin/main || { echo "Tag $GITHUB_REF_NAME ($GITHUB_SHA) is not an ancestor of origin/main"; exit 1; }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
           cache: npm
@@ -29,16 +36,48 @@ jobs:
           esac
       - run: npm run setup
       - run: npm run check
+
+  # Build and stage the Linux/macOS tarball into a draft release from a clean checkout (no tests,
+  # no shared npm cache), so all platform assets upload before `publish` seals the release.
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          # Full history and tags: the shipped-issues manifest maps each fixed issue to its first release.
+          fetch-depth: 0
+      - name: Tagged commit is on main
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD origin/main || { echo "Tag $GITHUB_REF_NAME ($GITHUB_SHA) is not an ancestor of origin/main"; exit 1; }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      - run: npm run setup
+      - name: Verify clean working tree before packing
+        run: |
+          git diff --exit-code
+          test -z "$(git status --porcelain)" || { echo "Working tree modified before packing:"; git status --porcelain; exit 1; }
       - run: node scripts/pack-release.mts --out release
-      - name: Publish the release
+      - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Avoid duplicate drafts if the workflow is re-run from scratch.
+          if gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
+            gh release delete "$GITHUB_REF_NAME" --yes
+          fi
           case "$GITHUB_REF_NAME" in
             *-*)
               gh release create "$GITHUB_REF_NAME" release/*.tar.gz release/SHA256SUMS release/install.ps1 \
                 --title "Threebot ${GITHUB_REF_NAME#v}" \
-                --generate-notes --prerelease
+                --generate-notes --prerelease --draft
               ;;
             *)
               notes_file="$RUNNER_TEMP/release-notes.md"
@@ -50,25 +89,29 @@ jobs:
                 --out "$notes_file"
               gh release create "$GITHUB_REF_NAME" release/*.tar.gz release/SHA256SUMS release/install.ps1 \
                 --title "Threebot ${GITHUB_REF_NAME#v}" \
-                --notes-file "$notes_file"
+                --notes-file "$notes_file" --draft
               ;;
           esac
 
-  # The Windows installer and portable bundle, attached to the release the job above published. It
-  # runs after that job, so a Windows failure never holds back the tarball and SHA256SUMS.
+  # The Windows installer and portable bundle, attached to the draft release above before `publish`
+  # seals it. Runs after `release`, and `publish` still runs if Windows fails so a Windows flake
+  # never holds back the tarball and SHA256SUMS.
   release-windows:
     needs: release
     runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          # Full history and tags: the shipped-issues manifest maps each fixed issue to its first release.
+          fetch-depth: 0
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           # This node.exe ships inside the bundle and the installer: pin it.
           node-version: 24.22.3
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            server/package-lock.json
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.27.4 # builds the shipped Threebot.exe; go.mod's 1.21 is only the minimum
@@ -79,9 +122,15 @@ jobs:
         run: |
           npm ci --prefix web
           npm run build --prefix web
+      - name: Verify clean working tree before packaging
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw "Tracked files modified before packaging" }
+          $dirty = git status --porcelain
+          if ($dirty) { throw "Working tree dirty before packaging:`n$dirty" }
       - name: Build the Windows bundle and installer
         run: powershell -ExecutionPolicy Bypass -File windows/build-installer.ps1
-      - name: Upload the Windows assets to the release
+      - name: Upload the Windows assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -91,3 +140,19 @@ jobs:
           [System.IO.File]::WriteAllText("$PWD\dist\windows\SHA256SUMS-windows", (($sums -join "`n") + "`n"))
           gh release upload "$env:GITHUB_REF_NAME" @assets "dist\windows\SHA256SUMS-windows" --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+
+  # Flip the draft to published once both Linux and Windows uploads succeed, compatible with
+  # GitHub Immutable Releases (once published, missing Windows assets cannot be added later;
+  # if Windows flakes, use "Re-run failed jobs" to attach them and publish the same draft).
+  publish:
+    needs: [release, release-windows]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false

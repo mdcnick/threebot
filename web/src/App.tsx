@@ -1,59 +1,75 @@
-import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { CircleAlert, Info, X } from "lucide-react";
 import { Avatar } from "./components/Avatar";
-import { Chat } from "./components/Chat";
-import { RemoteThread } from "./components/RemoteThread";
+import { LazyChat, preloadChat } from "./components/LazyChat";
+import { ArtifactHost } from "./components/ArtifactHost";
 import { ComputerDock } from "./components/ComputerDock";
 import { LazyDetails, preloadDetails } from "./components/LazyDetails";
 import { Sidebar } from "./components/Sidebar";
+import { T3HealthBanner } from "./components/T3HealthBanner";
+import { StaleUpdateBanner } from "./components/StaleUpdateBanner";
 import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
-import { Modal, Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openWork, refreshBots, saveSettings, select, setDetailsOpen, setMainBot, setSidebarCompact, updateBot, useApp, useExecutorOn, useProjectsOn, type MainBotIntent } from "./store";
-import { t3 } from "./lib/t3";
+import { Pill, Spinner } from "./components/ui";
+import { boot, botMainThreadKey, botStatus, invalidatingExchange, leavingThread, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, toggleFocusMode, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
+import { localEnvironment, t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
-import { firstRunDone } from "./lib/firstRun";
-import { buildHtmlPreviewThemePayload, useHtmlRenderTheme } from "./lib/useHtmlRenderTheme";
+import { firstRunDone, rememberFirstRunDone } from "./lib/firstRun";
 import { appBadgeCount, syncAppBadge } from "./lib/notification";
 import { threadDot } from "./lib/notificationDots";
 import { api } from "./lib/api";
 import { comparePinnedBots, isPinnedBot } from "./lib/botRoles";
 import { MOBILE_LAYOUT_QUERY } from "./lib/layout";
-import { navigationFor, pushNavigation, readNavigation, replaceNavigation, restoreNavigation } from "./lib/navigation";
+import { navigationFor, pushNavigation, readNavigation, replaceNavigation, restoreNavigation, viewBelow } from "./lib/navigation";
 import { useEdgeNavigation } from "./components/useEdgeNavigation";
 import { runBackGuard } from "./lib/backGuard";
+import { isStaleChunkError, reloadForUpdate } from "./lib/staleShell";
 import "./home-avatar.css";
 import { DEFAULT_PALETTE } from "./lib/themes";
 import { resolveThemePreferences, watchThemePreferences } from "./lib/themeEngine";
 import { globalShortcutsActive } from "./lib/shortcuts";
-import { readStoredLocale, useLocale } from "./i18n";
+import { hasOpenOverlay, isStopEscape, stopEscapeOwned } from "./lib/doubleEsc";
+import { readStoredLocale, useLocale, useT } from "./i18n";
 import { whatsNewOnLaunch, writeLastSeenVersion } from "./lib/whatsNew";
 import { optionalView } from "./components/optionalView";
 import { completedReplies, hasOwnRoutine, recordValueSignals } from "./lib/valueSignals";
 import type { ReleaseSummary } from "./components/ReleaseNotes";
 
-const WhatsNewDialog = optionalView(() => import("./components/WhatsNewDialog").then(module => module.WhatsNewDialog));
-const BotMap = lazy(() => import("./components/BotMap").then((module) => ({ default: module.BotMap })));
-const ComputerOverlay = lazy(() => import("./components/ComputerOverlay").then((module) => ({ default: module.ComputerOverlay })));
-const ShareDialog = lazy(() => import("./components/ShareDialog").then((module) => ({ default: module.ShareDialog })));
-const ExecutorAppSheet = lazy(() => import("./components/ExecutorAppSheet").then((module) => ({ default: module.ExecutorAppSheet })));
-const DeleteBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.DeleteBotDialog })));
-const NewBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.NewBotDialog })));
-const RenameBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.RenameBotDialog })));
-const AdoptProjectDialog = lazy(() => import("./components/AdoptProjectDialog").then((module) => ({ default: module.AdoptProjectDialog })));
-const SearchDialog = lazy(() => import("./components/SearchDialog").then((module) => ({ default: module.SearchDialog })));
-const MobileDialog = lazy(() => import("./components/MobileDialog").then((module) => ({ default: module.MobileDialog })));
-const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((module) => ({ default: module.SettingsDialog })));
-const ProjectsPage = lazy(() => import("./components/Projects").then((module) => ({ default: module.ProjectsPage })));
-const RoomDialog = lazy(() => import("./components/RoomDialog").then((module) => ({ default: module.RoomDialog })));
-const RoomView = lazy(() => import("./components/RoomView").then((module) => ({ default: module.RoomView })));
-const WorkPage = lazy(() => import("./components/Work").then((module) => ({ default: module.WorkPage })));
-const SetupExperience = lazy(() => import("./components/SetupGuide").then((module) => ({ default: module.SetupExperience })));
-const ProviderSetupDialog = lazy(() => import("./components/SetupGuide").then((module) => ({ default: module.ProviderSetupDialog })));
-const FirstRunWizard = lazy(() => import("./components/FirstRunWizard").then((module) => ({ default: module.FirstRunWizard })));
-const ImportWorkspaceDialog = lazy(() => import("./components/ImportWorkspaceDialog").then((module) => ({ default: module.ImportWorkspaceDialog })));
-const TemplateStoreDialog = lazy(() => import("./components/TemplateStore").then((module) => ({ default: module.TemplateStoreDialog })));
+/** A lazy view that survives a shell left behind by an update: one reload instead of the error screen. */
+const lazyView = <T extends ComponentType<any>>(load: () => Promise<{ default: T }>) => lazy(() => load().catch((error: unknown) => {
+  if (isStaleChunkError(error) && reloadForUpdate()) return new Promise<{ default: T }>(() => {});
+  throw error;
+}));
 
+const KeyboardShortcutsDialog = optionalView(() => import("./components/KeyboardShortcutsDialog").then(module => module.KeyboardShortcutsDialog));
+const WhatsNewDialog = optionalView(() => import("./components/WhatsNewDialog").then(module => module.WhatsNewDialog));
+const RemoteThread = lazyView(() => import("./components/RemoteThread").then((module) => ({ default: module.RemoteThread })));
+const BotMap = lazyView(() => import("./components/BotMap").then((module) => ({ default: module.BotMap })));
+const ComputerOverlay = lazyView(() => import("./components/ComputerOverlay").then((module) => ({ default: module.ComputerOverlay })));
+const ShareDialog = lazyView(() => import("./components/ShareDialog").then((module) => ({ default: module.ShareDialog })));
+const ExecutorAppSheet = lazyView(() => import("./components/ExecutorAppSheet").then((module) => ({ default: module.ExecutorAppSheet })));
+const DeleteBotDialog = lazyView(() => import("./components/NewBotDialog").then((module) => ({ default: module.DeleteBotDialog })));
+const NewBotDialog = lazyView(() => import("./components/NewBotDialog").then((module) => ({ default: module.NewBotDialog })));
+const RenameBotDialog = lazyView(() => import("./components/NewBotDialog").then((module) => ({ default: module.RenameBotDialog })));
+const AdoptProjectDialog = lazyView(() => import("./components/AdoptProjectDialog").then((module) => ({ default: module.AdoptProjectDialog })));
+const SearchDialog = lazyView(() => import("./components/SearchDialog").then((module) => ({ default: module.SearchDialog })));
+const MobileDialog = lazyView(() => import("./components/MobileDialog").then((module) => ({ default: module.MobileDialog })));
+const SettingsDialog = lazyView(() => import("./components/SettingsDialog").then((module) => ({ default: module.SettingsDialog })));
+const ProjectsPage = lazyView(() => import("./components/Projects").then((module) => ({ default: module.ProjectsPage })));
+const RoomDialog = lazyView(() => import("./components/RoomDialog").then((module) => ({ default: module.RoomDialog })));
+const RoomView = lazyView(() => import("./components/RoomView").then((module) => ({ default: module.RoomView })));
+const WorkPage = lazyView(() => import("./components/Work").then((module) => ({ default: module.WorkPage })));
+const SetupExperience = lazyView(() => import("./components/SetupGuide").then((module) => ({ default: module.SetupExperience })));
+const ProviderSetupDialog = lazyView(() => import("./components/SetupGuide").then((module) => ({ default: module.ProviderSetupDialog })));
+const FirstRunWizard = lazyView(() => import("./components/FirstRunWizard").then((module) => ({ default: module.FirstRunWizard })));
+const ImportWorkspaceDialog = lazyView(() => import("./components/ImportWorkspaceDialog").then((module) => ({ default: module.ImportWorkspaceDialog })));
+const TemplateStoreDialog = lazyView(() => import("./components/TemplateStore").then((module) => ({ default: module.TemplateStoreDialog })));
+const MainBotDialog = lazyView(() => import("./components/MainBotDialog").then((module) => ({ default: module.MainBotDialog })));
+
+// A wide window always opens a chat, so it loads while the app signs in. A phone may stop at the Bot list,
+// which paints first (Shell).
+if (typeof matchMedia === "function" && !matchMedia(MOBILE_LAYOUT_QUERY).matches) preloadChat();
 // Open at startup (the desktop default): fetch the column alongside the chat, not after it.
 if (useApp.getState().detailsOpen) preloadDetails();
 
@@ -79,7 +95,6 @@ function useTheme() {
 }
 
 function useHtmlPreviewThemeSync() {
-  const activeTheme = useHtmlRenderTheme();
   const connection = useApp((s) => s.connection);
   const supported = useApp((s) => s.runtimeFeatures.htmlPreviewTheme === true);
   const lastSentRef = useRef<string>("");
@@ -88,14 +103,27 @@ function useHtmlPreviewThemeSync() {
       if (connection !== "open") lastSentRef.current = "";
       return;
     }
-    const payload = buildHtmlPreviewThemePayload(activeTheme);
-    const key = JSON.stringify(payload);
-    if (key === lastSentRef.current) return;
-    lastSentRef.current = key;
-    void t3.call("server.setHtmlPreviewTheme", { theme: payload }).catch(() => {
-      // Graceful no-op on older T3 Code servers without htmlPreviewTheme.
-    });
-  }, [activeTheme, connection, supported]);
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    void import("./lib/useHtmlRenderTheme").then(({ buildHtmlPreviewThemePayload, readActiveHtmlRenderTheme, subscribeActiveTheme }) => {
+      if (!active) return;
+      const send = () => {
+        const payload = buildHtmlPreviewThemePayload(readActiveHtmlRenderTheme());
+        const key = JSON.stringify(payload);
+        if (key === lastSentRef.current) return;
+        lastSentRef.current = key;
+        void t3.call("server.setHtmlPreviewTheme", { theme: payload }).catch(() => {
+          // Graceful no-op on older T3 Code servers without htmlPreviewTheme.
+        });
+      };
+      send();
+      unsubscribe = subscribeActiveTheme(send);
+    }).catch(() => {});
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [connection, supported]);
 }
 
 function useLocaleSync() {
@@ -109,11 +137,46 @@ function useLocaleSync() {
   }, [serverLocale, locale, setLocale]);
 }
 
+/** Escape leaves Focus mode only when nothing else owns it: a field other than the composer, the Computer, an overlay, or a running turn (double-Esc Stop). */
+function escapeLeavesFocus(e: KeyboardEvent) {
+  if (!isStopEscape(e) || stopEscapeOwned() || hasOpenOverlay(document)) return false;
+  if (!(e.target instanceof Element) || e.target.closest(".chat-composer")) return true;
+  return !e.target.closest("input, textarea, select, [contenteditable='true'], .computer-dock, .computer-view");
+}
+
+/** A field that takes typing, including one inside a shadow root. Ctrl/Cmd+Shift combinations can mean something to it or its input method. */
+function typingInto(e: KeyboardEvent) {
+  const target = e.composedPath()[0] ?? e.target;
+  if (!(target instanceof Element)) return false;
+  return (target instanceof HTMLElement && target.isContentEditable) || target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") !== null;
+}
+
 export function handleGlobalShortcutKeydown(e: KeyboardEvent): boolean {
-  if (e.defaultPrevented || !globalShortcutsActive()) return false;
+  if (e.defaultPrevented) return false;
+  const state = useApp.getState();
+  const inChat = !!state.selected && !state.page && !state.dialog && !state.sideChat && !state.exchangeBotSlug;
+  const wide = !(typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches);
+  // The way out works even with global shortcuts off.
+  if (inChat && wide && state.focusMode && escapeLeavesFocus(e)) {
+    e.preventDefault();
+    toggleFocusMode();
+    return true;
+  }
+  if (!globalShortcutsActive()) return false;
   const mod = e.metaKey || e.ctrlKey;
   if (!mod) return false;
   const key = e.key.toLowerCase();
+  if (key === "/" && !e.altKey && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!e.repeat) openDialog("shortcuts");
+    return true;
+  }
+  if (inChat && wide && key === "f" && e.shiftKey && !e.altKey
+    && !e.isComposing && e.keyCode !== 229 && !typingInto(e) && !hasOpenOverlay(document)) {
+    e.preventDefault();
+    if (!e.repeat) toggleFocusMode();
+    return true;
+  }
   if (key === "k" && !e.altKey && !e.shiftKey) {
     e.preventDefault();
     openDialog("search");
@@ -180,7 +243,17 @@ export default function App() {
     boot();
   }, []);
   if (auth === "unknown" || auth === "loading") return <div className="grid h-full place-items-center bg-app"><div role="status" className="flex items-center gap-2 text-[14px] text-muted"><Spinner size={16} />Loading Bot…</div></div>;
-  if (auth === "error") return <div className="grid h-full place-items-center bg-app"><div className="flex w-full max-w-[340px] flex-col items-center px-5 text-center"><h1 className="text-[22px] font-medium">Couldn't load Bot</h1><p role="alert" className="mt-2 text-[13.5px] text-muted">Check your connection and try again.</p><Pill className="mt-5 h-10 w-full text-[14px]" onClick={() => { void boot(); }}>Try again</Pill><a href={`${location.pathname}${location.search}`} className="mt-3 text-[13.5px] text-muted underline">Reload page</a></div></div>;
+  if (auth === "error") return (
+    <div className="grid h-full place-items-center bg-app">
+      <div className="notice w-[calc(100%-32px)] max-w-[340px] flex-col text-center">
+        <CircleAlert className="notice-icon mt-3" aria-hidden="true" />
+        <h1 className="text-[22px] font-medium leading-7">Couldn't load Bot</h1>
+        <p role="alert" className="mt-2 text-[13.5px]">Check your connection and try again.</p>
+        <Pill className="mt-5 h-10 w-full text-[14px]" onClick={() => { void boot(); }}>Try again</Pill>
+        <a href={`${location.pathname}${location.search}`} className="mt-1 text-[13.5px] underline">Reload page</a>
+      </div>
+    </div>
+  );
   if (auth === "access") return <AccessLogin />;
   if (auth === "password") return <Login />;
   return (
@@ -198,14 +271,20 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
+  componentDidCatch(error: Error) {
+    // A view whose chunk belongs to an older build: reload once to pick up the new shell.
+    if (isStaleChunkError(error)) reloadForUpdate();
+  }
   render() {
     if (!this.state.error) return this.props.children;
+    const stale = isStaleChunkError(this.state.error);
     return (
       <div className="grid flex-1 place-items-center bg-chat p-8 text-center">
-        <div>
-          <div className="text-[15px] font-medium">Something went wrong</div>
-          <div className="mt-2 max-w-[420px] font-mono text-[12px] text-muted">{this.state.error.message}</div>
-          <Pill className="mt-4" onClick={() => this.setState({ error: null })}>Try again</Pill>
+        <div className="notice min-w-0 flex-col">
+          <CircleAlert className="notice-icon" aria-hidden="true" />
+          <div role="alert" className="text-[15px] font-medium">{stale ? "Threebot was updated" : "Something went wrong"}</div>
+          <div className="mt-2 max-w-[420px] font-mono text-[12px]">{stale ? "This page belongs to an older version. Reload to continue." : this.state.error.message}</div>
+          <Pill className="mt-4" onClick={() => stale ? window.location.reload() : this.setState({ error: null })}>{stale ? "Reload" : "Try again"}</Pill>
         </div>
       </div>
     );
@@ -250,7 +329,8 @@ function Shell() {
   const [importing, setImporting] = useState(false);
   const projectsOn = useProjectsOn();
   // Settings → Labs → Projects board off: the page (and links to it) lead home instead.
-  const page = useApp((s) => (s.page === "projects" && !projectsOn ? null : s.page));
+  const routedPage = useApp((s) => s.page);
+  const page = routedPage === "projects" && !projectsOn ? null : routedPage;
   const selectedRoom = useApp((s) => s.selectedRoom);
   const bot = selected ? bots[selected] ?? historicalBots[selected] : undefined;
   const activeThreadId = selectedThreadId ?? (bot ? botMainThreadKey(bot) : null);
@@ -258,11 +338,14 @@ function Shell() {
   const remoteLinked = useApp((s) => { const route = machineOf(activeThreadId, s.machines)?.route; return route === "linked" || route === "none"; });
   const narrow = useNarrow();
   useNavigationHistory(narrow);
+  useEffect(preloadChat, []);
   const shell = useEdgeNavigation(narrow);
 
+  // Only once the gateway has confirmed the settings: a Projects link opened on a saved copy waits for them.
+  const settingsConfirmed = useApp((s) => s.settingsConfirmed);
   useEffect(() => {
-    if (settings && !projectsOn && useApp.getState().page === "projects") useApp.setState({ page: null, projectItemId: null });
-  }, [settings, projectsOn]);
+    if (settings && settingsConfirmed && !projectsOn && routedPage === "projects") useApp.setState({ page: null, projectItemId: null });
+  }, [settings, settingsConfirmed, projectsOn, routedPage]);
 
   useEffect(() => {
     if (!narrow && !bot && !page && Object.keys(bots).length) {
@@ -271,6 +354,8 @@ function Shell() {
     }
   }, [bot, bots, narrow, page]);
 
+  // A phone already shows one screen at a time, so Focus mode changes nothing there.
+  const focused = useApp((s) => s.focusMode) && !!bot && !page && !narrow;
   const showSetup = (needsT3Setup || setupFlowActive) && !bot && !page;
   const noBots = Object.keys(bots).length === 0;
   const waitingForProviders = providersLoaded && providers.length === 0;
@@ -283,10 +368,13 @@ function Shell() {
     }
   }, [settings, showSetup, bot, page, noBots, waitingForProviders, wizardDismissed]);
   const content = (
-    <div ref={shell} className="app-shell flex h-full bg-app">
+    <div className="flex h-full flex-col bg-app">
+      <T3HealthBanner suppressed={wizardOpen || showSetup} />
+      <StaleUpdateBanner suppressed={wizardOpen} />
+      <div ref={shell} data-focus-mode={focused || undefined} className="app-shell flex min-h-0 flex-1 bg-app">
       {/* On a phone the list stays mounted under an open screen, for the back swipe to reveal. */}
-      <div className={narrow && (bot || page || showSetup) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} quiet={wizardOpen} /></div>
-      {!narrow && !sidebarCompact && <ColumnDivider column="sidebar" />}
+      <div className={focused ? "hidden" : narrow && (bot || page || showSetup) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} quiet={wizardOpen} /></div>
+      {!narrow && !focused && !sidebarCompact && <ColumnDivider column="sidebar" />}
       <main className={narrow ? bot || page || showSetup ? "flex min-w-0 flex-1 overflow-hidden" : "hidden" : "app-main flex min-w-0 flex-1 overflow-hidden rounded-tl-[14px] border-t border-l border-line"}>
         <Suspense fallback={<div className="grid flex-1 place-items-center bg-chat text-muted"><Spinner size={18} /></div>}>
           {showSetup ? (
@@ -301,14 +389,16 @@ function Shell() {
             <ErrorBoundary key={`room:${selectedRoom}`}><RoomView roomId={selectedRoom} onBack={narrow ? () => history.back() : undefined} /></ErrorBoundary>
           ) : bot ? (
             <ErrorBoundary key={bot.slug}>
+              <ArtifactHost narrow={narrow} threadId={activeThreadId}>
               {remoteLinked && activeThreadId
                 ? <RemoteThread bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />
-                : <Chat bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />}
+                : <LazyChat bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />}
               {!narrow && <ComputerDock bot={bot} threadId={activeThreadId} />}
               {detailsOpen && <div data-popover={narrow || undefined} className={narrow ? "absolute inset-0 z-40 flex justify-end bg-[var(--overlay)]" : "contents"} onClick={(event) => { if (narrow && event.target === event.currentTarget) setDetailsOpen(false); }}>
                 {!narrow && <ColumnDivider key="divider" column="details" />}
                 <LazyDetails key="details" bot={bot} threadId={remoteLinked ? botMainThreadKey(bot) : activeThreadId} />
               </div>}
+              </ArtifactHost>
             </ErrorBoundary>
           ) : settings ? (
             <Welcome onOpenWizard={() => { setWizardDismissed(false); setWizardOpen(true); }} />
@@ -346,11 +436,30 @@ function Shell() {
           <ImportWorkspaceDialog
             onClose={() => {
               setImporting(false);
-              void refreshBots();
+              void refreshBots().catch(() => {});
+            }}
+            onOpenBot={async (slug) => {
+              const opened = await openImportedBot(slug, refreshBots);
+              if (opened) {
+                rememberFirstRunDone();
+                setImporting(false);
+                setWizardOpen(false);
+                setWizardDismissed(true);
+              }
+              return opened;
+            }}
+            onOpenSettings={(pane) => {
+              rememberFirstRunDone();
+              setImporting(false);
+              setWizardOpen(false);
+              setWizardDismissed(true);
+              void refreshBots().catch(() => {});
+              openSettingsPane(pane);
             }}
           />
         </Suspense>
       )}
+      </div>
     </div>
   );
   return <WorkScope open={page === "work"}>{content}</WorkScope>;
@@ -379,7 +488,16 @@ function useNavigationHistory(narrow: boolean) {
       }
       restoring = true;
       const s = useApp.getState();
-      useApp.setState(restoreNavigation(route, { ...s.historicalBots, ...s.bots }));
+      // Docked beside the chat, Details is not a step of its own: Back leaves it as it is.
+      const restored = { ...restoreNavigation(route, { ...s.historicalBots, ...s.bots }, localEnvironment()), ...(narrowRef.current ? {} : { detailsOpen: s.detailsOpen }) };
+      // A Projects entry from before the board was switched off in Labs shows the chat instead. The entry
+      // is rewritten in place: pushing a new one would bring Back here again, and again.
+      const gone = route.view === "projects" && s.settingsConfirmed && !projectsEnabled(s);
+      useApp.setState(gone ? { ...restored, page: null, projectItemId: null } : restored);
+      // So is an exchange entry that names no other Bot any more (#555), say on Forward after it was dropped:
+      // left as it is, its ?exchange= would stay in the address and the next Back would seem to do nothing.
+      const rejected = route.view === "exchange" && !restored.exchangeBotSlug;
+      if (gone || rejected) replaceNavigation(navigationFor(useApp.getState(), narrowRef.current));
       restoring = false;
     };
     window.addEventListener("popstate", onPop);
@@ -397,11 +515,18 @@ function useNavigationHistory(narrow: boolean) {
           useApp.setState({ detailsOpen: false });
           restoring = false;
         }
-        pushNavigation(navigationFor(useApp.getState(), narrow));
+        (leavingThread() ? replaceNavigation : pushNavigation)(navigationFor(useApp.getState(), narrow));
         return;
       }
       if (s.exchangeBotSlug !== prev.exchangeBotSlug) {
-        if (!s.exchangeBotSlug && history.state?.view === "exchange") history.back();
+        // Closing goes back to what the exchange opened over. An exchange opened straight from a link has nothing
+        // of this app under it, so the chat takes its place; so does one that turned out to name no other Bot
+        // (#555), unless it was opened over its chat: going back there leaves no second copy of it.
+        if (!s.exchangeBotSlug && history.state?.view === "exchange") {
+          const under = viewBelow(history.state);
+          if (invalidatingExchange() ? under === "chat" : under) history.back();
+          else replaceNavigation(navigationFor(s, narrow));
+        }
         else pushNavigation(navigationFor(s, narrow));
         return;
       }
@@ -432,6 +557,7 @@ function useNarrow() {
 }
 
 function Dialogs() {
+  const t = useT();
   // A hosted app's link from chat opens its sheet only while Executor is on; off, it shows nothing.
   const executorOn = useExecutorOn();
   const dialog = useApp((s) => s.dialog);
@@ -452,6 +578,7 @@ function Dialogs() {
         {dialog === "adopt-project" && <AdoptProjectDialog />}
         {dialog === "settings" && <SettingsDialog />}
         {dialog === "setup" && <ProviderSetupDialog />}
+        {dialog === "shortcuts" && <KeyboardShortcutsDialog onFail={() => openDialog(null)} />}
         {dialog === "search" && <SearchDialog />}
         {dialog === "mobile" && <MobileDialog />}
         {typeof dialog === "object" && dialog?.kind === "share" && <ShareDialog shareId={dialog.id} />}
@@ -465,7 +592,28 @@ function Dialogs() {
       </Suspense>
       <WhatsNewHost />
       <ValueSignalsRecorder />
-      {toastMsg && <div className="pop-in fixed bottom-6 left-1/2 z-[70] w-max max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-2xl bg-pill px-4 py-2 text-[13px] text-pill-fg shadow-[var(--shadow-pop)]" role="status">{toastMsg}{toastLink && <> <a href={toastLink.href} target="_blank" rel="noopener noreferrer" onClick={toastLink.open && ((e) => { e.preventDefault(); toastLink.open!(); useApp.setState({ toast: null, toastLink: null }); })} className="font-medium underline underline-offset-2">{toastLink.label}</a></>}</div>}
+      <div role="status" aria-atomic="true">
+        {toastMsg && (
+          <div data-tone="info" className="notice notice-floating bottom-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-[70]">
+            <Info className="notice-icon" size={17} aria-hidden="true" />
+            <span className="min-w-0 flex-1">{toastMsg}</span>
+            {toastLink && (
+              <a href={toastLink.href} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2"
+                onClick={toastLink.open && ((e) => {
+                  e.preventDefault();
+                  toastLink.open!();
+                  useApp.setState({ toast: null, toastLink: null });
+                })}>
+                {toastLink.label}
+              </a>
+            )}
+            <button type="button" aria-label={t("common.dismiss")} className="rounded-full hover:bg-hover"
+              onClick={() => useApp.setState({ toast: null, toastLink: null })}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
     </>
   );
 }
@@ -524,52 +672,6 @@ function WhatsNewHost() {
       onOpenChange={setOpen}
     />
   );
-}
-
-function MainBotDialog({ intent, initialSlug }: { intent: MainBotIntent; initialSlug?: string }) {
-  const bots = useApp((s) => s.bots);
-  const main = Object.values(bots).find((bot) => bot.primary);
-  const candidates = Object.values(bots).filter((bot) => !bot.primary).sort((a, b) => a.name.localeCompare(b.name));
-  const narrow = useNarrow();
-  const [query, setQuery] = useState("");
-  const matches = candidates.filter((bot) => `${bot.name} ${bot.label}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const [choice, setChoice] = useState<string | null>(initialSlug ?? null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const close = () => { if (!busy) openDialog(null); };
-  const replace = async () => {
-    if (!choice || !bots[choice] || bots[choice].primary) return;
-    setBusy(true);
-    setError("");
-    try {
-      await setMainBot(choice);
-      if (intent.kind === "hide") await updateBot(intent.slug, { hidden: true, pinned: false });
-      openDialog(intent.kind === "delete" ? { kind: "delete-bot", slug: intent.slug } : null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Couldn't change the main Bot");
-      setBusy(false);
-    }
-  };
-  return <Modal title="Choose a primary Bot" onClose={close} className="w-[440px] max-w-full">
-    <div className="min-h-0 overflow-y-auto p-4">
-      <p className="mb-3 text-[13.5px] text-muted">{intent.kind === "replace" ? `Choose a Bot to replace ${main?.name ?? "your main Bot"}.` : `Choose another main Bot before ${intent.kind === "hide" ? "hiding" : "deleting"} ${bots[intent.slug]?.name ?? "this Bot"}.`} Your main Bot appears first with a star.</p>
-      <input autoFocus={!narrow} type="search" aria-label="Search Bots" placeholder="Search Bots" disabled={busy} value={query} onChange={(event) => setQuery(event.target.value)} className="mb-3 h-10 w-full rounded-xl border border-line bg-transparent px-3 text-[16px] outline-none focus:border-line-strong" />
-      {candidates.length ? <div role="radiogroup" aria-label="Main Bot" className="space-y-1">
-        {matches.map((bot) => <label key={bot.slug} className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 text-left focus-within:border-line-strong ${choice === bot.slug ? "border-line-strong bg-active" : "border-transparent hover:bg-hover"}`}>
-          <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={36} />
-          <span className="min-w-0 flex-1"><span className="block truncate text-[14px]">{bot.name}</span>{bot.hidden && <span className="text-[12px] text-muted">Hidden · will be shown in sidebar</span>}</span>
-          <input type="radio" name="primary-bot" value={bot.slug} checked={choice === bot.slug} disabled={busy} onChange={() => setChoice(bot.slug)} className="size-4 shrink-0 accent-[var(--fg)]" />
-        </label>)}
-        {!matches.length && <p role="status" className="py-3 text-[13.5px] text-muted">No Bots match your search.</p>}
-      </div> : <p className="text-[13.5px] text-muted">Create another Bot to choose a different main Bot.</p>}
-      {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
-    </div>
-    <div className="flex shrink-0 justify-end gap-2 border-t border-line p-3">
-      <Pill variant="soft" disabled={busy} onClick={close}>Cancel</Pill>
-      {!candidates.length && <Pill variant="soft" onClick={() => openDialog("new-bot")}>Create Bot</Pill>}
-      <Pill disabled={busy || !choice || !bots[choice] || bots[choice].primary} onClick={replace}>{busy && <Spinner />} Confirm</Pill>
-    </div>
-  </Modal>;
 }
 
 function Welcome({ onOpenWizard }: { onOpenWizard: () => void }) {

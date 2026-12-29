@@ -16,7 +16,7 @@ globalThis.MessageChannel = class extends MessageChannel {
   constructor() { super(); channels.push(this); }
 };
 const window = domWindow(new Window({ url: "http://drafts.test", width: 390, height: 844 }));
-for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "File", "requestAnimationFrame", "cancelAnimationFrame"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "File", "requestAnimationFrame", "cancelAnimationFrame", "IntersectionObserver", "ResizeObserver", "MutationObserver", "location"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,6 +34,7 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { ChatComposer as Composer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
+      export { Sidebar } from ${JSON.stringify(`${src}components/Sidebar.tsx`)};
       export { Modal } from ${JSON.stringify(`${src}components/ui.tsx`)};
       export { useApp, flushPendingOutbox } from ${JSON.stringify(`${src}store.ts`)};
       export { t3, T3Client, T3RpcError, environmentT3, threadKey } from ${JSON.stringify(`${src}lib/t3.ts`)};
@@ -96,6 +97,192 @@ const choose = async (...files) => runtime.act(async () => {
 const file = (name = "note.txt", type = "text/plain") => new window.File(["generic content"], name, { type });
 const finishUpload = async (index = 0) => runtime.act(async () => uploads[index].resolve(Response.json({})));
 const rejectSend = async (index = 0) => runtime.act(async () => sends[index].reject(new Error("Offline")));
+
+async function drag(target: EventTarget, type: string, types = ["Files"]) {
+  const files = type === "drop" ? [file("Screenshot.png", "image/png")] : [];
+  const event = Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), { dataTransfer: { types, files } });
+  await runtime.act(async () => { target.dispatchEvent(event); });
+  return event.defaultPrevented;
+}
+
+test("file drags cover the chat and attach once on the overlay or composer", async () => {
+  host.className = "chat-view";
+  await render();
+  assert.ok(await drag(host, "dragenter"));
+  const overlay = host.querySelector(".composer-file-drop");
+  assert.equal(overlay?.textContent, "Drop files to attach");
+  assert.ok(await drag(host, "dragover"));
+  await drag(overlay, "dragenter");
+  await drag(host, "dragleave");
+  assert.ok(overlay.isConnected, "moving onto the overlay stays inside the window");
+  assert.ok(await drag(overlay, "drop"));
+  assert.equal(overlay.isConnected, false);
+  assert.equal(attachments().length, 1);
+  await finishUpload();
+  assert.ok(await drag(textarea(), "drop"));
+  assert.equal(attachments().length, 2);
+  assert.equal(uploads.length, 2);
+});
+
+test("leaving, ending or blurring the window dismisses the drop target", async () => {
+  await render();
+  for (const type of ["dragleave", "dragend", "blur"]) {
+    await drag(window, "dragenter");
+    assert.ok(document.querySelector(".composer-file-drop"));
+    await drag(window, type);
+    assert.equal(document.querySelector(".composer-file-drop"), null);
+  }
+});
+
+test("text, Sidebar drags, handled drops and modal uploads stay out of the draft", async () => {
+  await render();
+  for (const types of [["text/plain"], ["application/x-threebot-bot"], ["Files", "application/x-threebot-bot"]]) {
+    for (const type of ["dragenter", "dragover", "drop"]) assert.equal(await drag(textarea(), type, types), false);
+  }
+  assert.equal(document.querySelector(".composer-file-drop"), null);
+  host.addEventListener("drop", event => event.preventDefault(), { once: true });
+  await drag(host, "drop");
+  const modal = document.createElement("div");
+  modal.setAttribute("data-bot-modal", "");
+  document.body.append(modal);
+  assert.equal(await drag(modal, "dragenter"), false);
+  assert.equal(await drag(modal, "dragover"), false);
+  assert.equal(await drag(modal, "drop"), false);
+  assert.equal(attachments().length, 0);
+  assert.equal(uploads.length, 0);
+});
+
+test("a side chat takes only drops in its own sheet", async () => {
+  const composer = (threadId) => runtime.createElement(runtime.Composer, { bot, threadId, working: false });
+  await runtime.act(async () => root.render(runtime.createElement("section", null,
+    composer(bot.mainThreadId),
+    runtime.createElement("aside", { className: "side-chat-sheet" }, composer("side")),
+  )));
+  const sheet = host.querySelector("aside");
+  await drag(sheet, "drop");
+  assert.equal(sheet.querySelectorAll(".chat-pending-attachment").length, 1);
+  assert.equal(attachments().length, 1);
+  await drag(host, "drop");
+  assert.equal(sheet.querySelectorAll(".chat-pending-attachment").length, 1);
+  assert.equal(attachments().length, 2);
+});
+
+test("an inactive composer ignores file drops", async () => {
+  await render();
+  textarea().disabled = true;
+  assert.equal(await drag(host, "drop"), false);
+  textarea().disabled = false;
+  await runtime.act(async () => runtime.useApp.setState({ threads: { [bot.mainThreadId]: { archivedAt: "2026-01-01" } } }));
+  assert.equal(await drag(host, "drop"), false);
+  assert.equal(uploads.length, 0);
+});
+
+test("dropping on a Sidebar Bot opens and focuses only that Bot's draft", async () => {
+  const { createElement: h, useApp, Sidebar, Composer } = runtime;
+  const other = { ...bot, slug: "other", name: "Other", mainThreadId: "other-main" };
+  useApp.setState({ selected: bot.slug, bots: { [bot.slug]: bot, other }, settings: { sections: [] } });
+  const upload = globalThis.fetch;
+  globalThis.fetch = (url, init) => String(url).startsWith("/t3/upload/") ? upload(url, init) : Promise.resolve(Response.json({ rooms: [] }));
+  function Chat() {
+    const selected = useApp(s => s.bots[s.selected]);
+    return h(Composer, { key: selected.slug, bot: selected, threadId: selected.mainThreadId, working: false });
+  }
+  await runtime.act(async () => root.render([h(Sidebar, { key: "sidebar" }), h(Chat, { key: "chat" })]));
+  const row = host.querySelector('[data-drop-bot="other"]');
+  assert.equal(await drag(row, "dragover", ["application/x-threebot-bot"]), false);
+  assert.ok(await drag(row.querySelector("button"), "dragover"));
+  assert.ok(row.hasAttribute("data-file-hover"));
+  assert.ok(await drag(row, "drop"));
+  assert.equal(row.hasAttribute("data-file-hover"), false);
+  assert.equal(useApp.getState().selected, "other");
+  assert.equal(runtime.chatDraft(bot, bot.mainThreadId).getSnapshot().attachments.length, 0);
+  assert.equal(attachments().length, 1);
+  assert.equal(uploads.length, 1);
+  assert.equal(document.activeElement, textarea());
+  assert.equal(textarea().readOnly, false);
+});
+
+test("linked-machine Sidebar Bots and Bot Exchange ignore file drops", async () => {
+  const { createElement: h, useApp, Sidebar, Composer } = runtime;
+  const linked = { ...bot, slug: "linked", name: "Linked", mainThreadId: "linked-main", activeEnvironmentId: "remote-mac" };
+  useApp.setState({
+    selected: bot.slug,
+    bots: { [bot.slug]: bot, linked },
+    machines: [{ environmentId: "remote-mac", label: "Mac", route: "linked", online: true }],
+    settings: { sections: [] },
+  });
+  const upload = globalThis.fetch;
+  globalThis.fetch = (url, init) => String(url).startsWith("/t3/upload/") ? upload(url, init) : Promise.resolve(Response.json({ rooms: [] }));
+  await runtime.act(async () => root.render([
+    h(Sidebar, { key: "sidebar" }),
+    h(Composer, { key: "chat", bot, threadId: bot.mainThreadId, working: false }),
+  ]));
+  const row = host.querySelector('[data-drop-bot="linked"]');
+  await drag(row, "dragover");
+  assert.equal(row.hasAttribute("data-file-hover"), false);
+  await drag(row, "drop");
+  assert.equal(useApp.getState().selected, bot.slug);
+  assert.equal(useApp.getState().sidebarDrop, undefined);
+  assert.equal(uploads.length, 0);
+
+  await runtime.act(async () => useApp.setState({ exchangeBotSlug: "linked" }));
+  assert.equal(await drag(host, "dragenter"), false);
+  assert.equal(await drag(host, "drop"), false);
+  assert.equal(document.querySelector(".composer-file-drop"), null);
+  assert.equal(uploads.length, 0);
+});
+
+test("Sidebar header, non-chat panes and in-page image drags never upload to the active chat", async () => {
+  const { createElement: h, useApp, Sidebar, Composer } = runtime;
+  const other = { ...bot, slug: "other", name: "Other", mainThreadId: "other-main" };
+  useApp.setState({ selected: bot.slug, bots: { [bot.slug]: bot, other }, settings: { sections: [] } });
+  const upload = globalThis.fetch;
+  globalThis.fetch = (url, init) => String(url).startsWith("/t3/upload/") ? upload(url, init) : Promise.resolve(Response.json({ rooms: [] }));
+
+  // Render without a .chat-view wrapper first so the Sidebar guard is tested on its own.
+  await runtime.act(async () => root.render([
+    h(Sidebar, { key: "sidebar" }),
+    h(Composer, { key: "chat", bot, threadId: bot.mainThreadId, working: false }),
+  ]));
+  const header = host.querySelector(".sidebar-header");
+  assert.ok(header);
+  assert.ok(await drag(header, "dragover"));
+  assert.equal(document.querySelector(".composer-file-drop"), null);
+  assert.ok(await drag(header, "drop"));
+  assert.equal(useApp.getState().selected, bot.slug);
+  assert.equal(uploads.length, 0);
+
+  // Now render with .chat-view + a sibling non-chat pane to verify pane scoping and in-page drags.
+  await runtime.act(async () => root.render([
+    h(Sidebar, { key: "sidebar" }),
+    h("section", { key: "chat", className: "chat-view" }, h(Composer, { bot, threadId: bot.mainThreadId, working: false })),
+    h("aside", { key: "details", className: "details-pane" }),
+  ]));
+
+  const details = host.querySelector(".details-pane");
+  assert.ok(await drag(details, "dragover"));
+  assert.equal(document.querySelector(".composer-file-drop"), null);
+  assert.ok(await drag(details, "drop"));
+  assert.equal(uploads.length, 0);
+
+  const img = document.createElement("img");
+  const chatView = host.querySelector(".chat-view");
+  chatView.append(img);
+  const markedTypes = ["Files"];
+  const startEvent = Object.assign(new window.Event("dragstart", { bubbles: true, cancelable: true }), {
+    dataTransfer: { types: markedTypes, setData: (type: string) => { if (!markedTypes.includes(type)) markedTypes.push(type); } },
+  });
+  await runtime.act(async () => { img.dispatchEvent(startEvent); });
+  assert.ok(markedTypes.includes("application/x-threebot-internal"));
+  assert.equal(await drag(chatView, "dragenter", markedTypes), false);
+  assert.equal(await drag(chatView, "drop", markedTypes), false);
+  assert.equal(document.querySelector(".composer-file-drop"), null);
+  assert.equal(uploads.length, 0);
+
+  // Even without a dragend (for example if the drag source unmounted mid-drag), external drags still work.
+  assert.ok(await drag(chatView, "drop"));
+  assert.equal(uploads.length, 1);
+});
 
 test("mobile click-only activation recovers the idle read-only composer after remount", async () => {
   await render();
@@ -270,6 +457,7 @@ test("remote file upload, reloaded thumbnail and delivery stay on the selected m
     remote.call = runtime.t3.call;
     remote.dispatch = runtime.t3.dispatch;
     runtime.t3.call = runtime.t3.dispatch = () => { throw new Error("used local transport"); };
+    runtime.useApp.setState({ machines: [{ environmentId: "nas/one", route: "direct" }] });
   }
   connectRemote();
   const key = runtime.threadKey({ environmentId: "nas/one", threadId: "remote:chat" });
@@ -297,6 +485,7 @@ test("failure recovery cannot replace a newer upload or an intentionally cleared
   await render(); await type("Old message"); await click(send()); await choose(file("new.txt")); await rejectSend();
   assert.equal(textarea().value, ""); assert.equal(attachments().length, 1);
   const recovery = host.querySelector('[aria-label="Unsent message"]'); assert.ok(recovery);
+  assert.equal(recovery.querySelector('[role="alert"]').textContent, "Delivery not confirmed");
   assert.equal(recovery.querySelector('[aria-label="Edit failed message"]').disabled, true);
   await finishUpload(); await click(remove(attachments()[0]));
   await click(recovery.querySelector('[aria-label="Edit failed message"]'));

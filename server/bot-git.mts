@@ -21,6 +21,7 @@ async function git(dir: string, args: string[], timeoutMs = 15_000): Promise<str
   const { stdout } = await execFileAsync("git", args, {
     cwd: dir,
     timeout: timeoutMs,
+    windowsHide: true,
     env: {
       ...process.env,
       GIT_TERMINAL_PROMPT: "0",

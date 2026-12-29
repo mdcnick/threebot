@@ -127,15 +127,38 @@ export function attachmentTransfers(
 export function usePendingAttachments(initial: Attachment[] = []) {
   const [items, setItems] = useState<PendingAttachment[]>(() => initial.map(attachment => ({ state: "ready", attachment })));
   const current = useRef(items);
+  const mounted = useRef(true);
   // Keep the durable selection stable across progress ticks so the room does
   // not serialize its entire draft for every percentage point.
   const [selection, setSelection] = useState(items);
   const [transfers] = useState(() => attachmentTransfers(() => current.current, (next, reason) => {
+    if (!mounted.current) return;
     current.current = next;
     setItems(next);
     if (reason !== "progress") setSelection(next);
   }));
-  useEffect(() => transfers.dispose, [transfers]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      transfers.dispose();
+    };
+  }, [transfers]);
+  const guarded = useMemo(() => ({
+    ...transfers,
+    addFiles: (files: FileList | File[]) => {
+      if (!mounted.current) return;
+      transfers.addFiles(files);
+    },
+    replace: (id: string, rawFile: File) => {
+      if (!mounted.current) return;
+      transfers.replace(id, rawFile);
+    },
+    remove: (id: string) => {
+      if (!mounted.current) return;
+      transfers.remove(id);
+    },
+  }), [transfers]);
   const ready = useMemo(() => selection.flatMap(item => item.state === "ready" ? [item.attachment] : []), [selection]);
-  return { items, selection, ready, busy: items.length !== ready.length, ...transfers };
+  return { items, selection, ready, busy: items.length !== ready.length, ...guarded };
 }

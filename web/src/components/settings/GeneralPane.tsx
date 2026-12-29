@@ -1,7 +1,7 @@
 import { useContext } from "react";
 import { setKeyboardShortcutsMode, useKeyboardShortcutsMode, type KeyboardShortcutsMode } from "../../lib/shortcuts";
 import { LOCALE_LIST, useLocale, useT } from "../../i18n";
-import { ReportBugLink } from "../FeedbackCard";
+import { GithubFeedbackSettings, ReportBugLink } from "../FeedbackSettings";
 import { Group, Row, Select } from "../SettingsParts";
 import { UsageStatsPane } from "../UsageStats";
 import { SettingsSave } from "./SettingsContext";
@@ -39,6 +39,12 @@ export function GeneralPane({ s }: { s: Settings }) {
         <Row title={t("settings.general.keyboardShortcuts")} desc={t("settings.general.keyboardShortcutsDesc")}>
           <Select label={t("settings.general.keyboardShortcuts")} value={shortcutsMode} onChange={setKeyboardShortcutsMode} options={shortcutOptions} />
         </Row>
+      </Group>
+      <Group title={t("feedback.settings.group")}>
+        <GithubFeedbackSettings
+          mode={s.githubFeedback ?? "ask"}
+          onChange={(githubFeedback) => void save({ githubFeedback })}
+        />
       </Group>
       <UsageStatsPane title={t("settings.general.privacyTitle")} />
       <p className="pl-3.5 text-[12.5px] text-muted">

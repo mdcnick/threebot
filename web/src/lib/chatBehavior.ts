@@ -1,3 +1,5 @@
+import type { TouchEvent, UIEvent } from "react";
+
 // Narrow windows and touch devices both need tap-only keyboard activation.
 export const MOBILE_CHAT_QUERY = "(max-width: 760px), (pointer: coarse)";
 
@@ -50,6 +52,78 @@ export function composerFocusBehavior(requiresTap: boolean) {
       state = "idle";
       if (requiresTap) target.readOnly = true;
     },
+  };
+}
+
+const transcriptControls = [
+  "button", "a", "input", "textarea", "select", "label", "details", "summary", "audio", "video",
+  "[contenteditable]", "[tabindex]:not([tabindex='-1'])", "[role=button]", "[role=link]", "[role=menuitem]",
+  "[data-card-type]", ".question-card", ".code-copy-button",
+].join(",");
+
+/** Observe the inner scroller without claiming the browser's scroll, selection or click. */
+export function transcriptDismissBehavior() {
+  let lastScrollAt = -Infinity;
+  let gesture: {
+    input: HTMLElement;
+    id: number;
+    x: number;
+    y: number;
+    bottom: number;
+    started: number;
+    moved: boolean;
+    canTap: boolean;
+  } | null = null;
+
+  function track(event: TouchEvent<HTMLDivElement>) {
+    const start = gesture;
+    if (!start) return;
+    const end = event.type === "touchend";
+    const point = end ? event.changedTouches[0] : event.touches[0];
+    if (end) gesture = null;
+    if (event.touches.length !== (end ? 0 : 1) || point?.identifier !== start.id ||
+      document.activeElement !== start.input || window.getSelection()?.isCollapsed === false) {
+      gesture = null;
+      return;
+    }
+
+    const dx = Math.abs(point.clientX - start.x);
+    const dy = point.clientY - start.y;
+    // Remember the whole path so scrolling back to the start cannot become a tap.
+    if (Math.hypot(dx, dy) > 8) start.moved = true;
+    const tap = end && start.canTap && !start.moved && event.timeStamp - start.started < 400;
+    const swipe = dy >= 32 && dy > dx && point.clientY >= start.bottom;
+    if (tap || swipe) {
+      gesture = null;
+      start.input.blur(); // The composer's onBlur restores tap-only editing.
+    }
+  }
+
+  return {
+    onScroll(event: UIEvent<HTMLDivElement>) {
+      lastScrollAt = event.timeStamp;
+      if (gesture) gesture.canTap = false;
+    },
+    onTouchStart(event: TouchEvent<HTMLDivElement>) {
+      gesture = null;
+      const input = document.activeElement;
+      const scroller = event.currentTarget;
+      if (event.touches?.length !== 1 || !(input instanceof HTMLElement) || !input.matches(".composer-controls textarea")) return;
+      // A side chat can leave another composer mounted. Ignore portals and other panes.
+      if (input.closest(".chat-view") !== scroller.closest(".chat-view") ||
+        !(event.target instanceof Element) || !scroller.contains(event.target) || event.target.closest(transcriptControls)) return;
+      if (!window.matchMedia(MOBILE_CHAT_QUERY).matches || window.getSelection()?.isCollapsed === false) return;
+
+      const { identifier, clientX, clientY } = event.touches[0];
+      const bottom = scroller.getBoundingClientRect().bottom;
+      if (clientY >= bottom) return;
+      // On iOS, tapping to halt a momentum fling fires touchstart/touchend right after scroll.
+      const canTap = event.timeStamp - lastScrollAt >= 150;
+      gesture = { input, id: identifier, x: clientX, y: clientY, bottom, started: event.timeStamp, moved: false, canTap };
+    },
+    onTouchMove: track,
+    onTouchEnd: track,
+    onTouchCancel() { gesture = null; },
   };
 }
 

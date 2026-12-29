@@ -38,7 +38,8 @@ const bundle = await buildOnce({
       export { resetT3Features, t3Extensions } from ${JSON.stringify(`${src}lib/t3Extensions.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};
       export { resetAssetCopies } from ${JSON.stringify(`${src}lib/assetCopies.ts`)};
-      export { resetCacheForTest } from ${JSON.stringify(`${src}lib/threadCache.ts`)};` : undefined,
+      export { resetCacheForTest } from ${JSON.stringify(`${src}lib/threadCache.ts`)};
+      export { chatDraft } from ${JSON.stringify(`${src}lib/chatDrafts.ts`)};` : undefined,
     transform(code, id) {
       if (!isModule(id, chat)) return;
       const guest = 'import("./GuestShareDialog")';
@@ -52,7 +53,7 @@ assert.ok(entry);
 const directory = await mkdtemp(join(tmpdir(), "bot-chat-actions-"));
 const filename = join(directory, "components.mjs");
 await writeFile(filename, entry.code);
-const { createElement: h, act, createRoot, ChatActions, resetT3Features, t3Extensions, EntryView, AttachmentList, Sidebar, useApp, t3, resetAssetCopies, resetCacheForTest } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, createRoot, ChatActions, resetT3Features, t3Extensions, EntryView, AttachmentList, Sidebar, useApp, t3, resetAssetCopies, resetCacheForTest, chatDraft } = await import(pathToFileURL(filename).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(directory, { recursive: true }); });
 
 const bot = { slug: "example", name: "Example", mainThreadId: "main", workspaceRoot: "/workspace/example", shape: "blob", color: "gray" };
@@ -521,7 +522,7 @@ test("an active code selection retains native context actions", async () => {
   assert.equal((await contextMenu(host.querySelector("pre code"))).defaultPrevented, false);
 });
 
-test("swiping a Bot reply to the right cites all of it; short or vertical moves don't", async () => {
+test("without a Reply handler, swiping a Bot reply to the right cites all of it; short or vertical moves don't", async () => {
   const cited = [];
   await render("bot", "Whole **reply** text.", [], "main", (text) => cited.push(text));
   const bubble = host.querySelector(".bubble"), wrapper = document.querySelector<HTMLElement>(".chat-message-actions");
@@ -547,6 +548,28 @@ test("swiping a Bot reply to the right cites all of it; short or vertical moves 
   const mine = host.querySelector(".bubble");
   await act(async () => { touch("pointerdown", mine, 20, 20); touch("pointermove", mine, 100, 22); touch("pointerup", mine, 100, 22); });
   assert.equal(cited.length, 1, "user messages don't swipe");
+});
+
+test("swiping a Bot reply to the right replies with all of it through the Reply chip, leaving the draft and its own text alone", async () => {
+  const cited = [], draft = chatDraft(bot, "swipe");
+  draft.setText("Half-typed answer");
+  await act(async () => { draft.setReply({ text: "An older quoted message", threadId: "swipe", itemId: "message-older" }); });
+  await act(async () => {
+    root.render(h(EntryView, { entry: { kind: "bot", id: "message-example", at: "2026-01-01T00:00:00Z", text: "Whole **reply** text.\n\nA second paragraph.", attachments: [] }, bot, threadId: "swipe", accent: "monochrome", onOpenFile() {}, onCite: (text) => cited.push(text), onReply: (text, itemId, partial) => draft.setReply({ text, threadId: "swipe", itemId, ...(partial ? { replyPart: true } : {}) }) }));
+    await flush();
+  });
+  const bubble = host.querySelector(".bubble");
+  await act(async () => { touch("pointerdown", bubble, 20, 20); touch("pointermove", bubble, 60, 22); touch("pointermove", bubble, 100, 24); touch("pointerup", bubble, 100, 24); });
+  const { text, replyTo } = draft.getSnapshot();
+  assert.equal(replyTo.text, "Whole reply text.\nA second paragraph.", "the rendered message becomes the chip's quote");
+  assert.equal(replyTo.itemId, "message-example", "the chip keeps the origin message");
+  assert.equal(replyTo.threadId, "swipe");
+  assert.equal(replyTo.replyPart, undefined, "the whole message is a quote, not a part");
+  assert.equal(cited.length, 0, "Reply is used instead of Cite when both are offered");
+  assert.equal(text, "Half-typed answer", "what was already typed in the composer stays");
+  assert.equal(`${text}${replyTo.text}`.includes("> "), false, "nothing is dumped into the composer as a raw quote");
+  await act(async () => { draft.setReply(null); draft.setText(""); });
+  assert.equal(draft.getSnapshot().replyTo, null, "one tap on the chip's close drops it");
 });
 
 test("on phones one bar above the composer previews the selection with Reply, Cite and a dismiss", async () => {
@@ -760,7 +783,7 @@ test("an unavailable guest dialog leaves the chat intact and retries only when r
   const shares = mock.method(t3Extensions, "guestShares", async () => ({ supported: true, links: [] }));
   await act(async () => {
     root.render(h("div", null, h("textarea", { defaultValue: "Unsent" }),
-      h(ChatActions, { bot, threadId: "main", archived: false, offline: false })));
+      h(ChatActions, { bot, threadId: "main", topics: [], archived: false, offline: false })));
   });
   const draft = host.querySelector("textarea");
   const openMenu = () => click(host.querySelector(".chat-actions"));

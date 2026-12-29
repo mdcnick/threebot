@@ -2,12 +2,28 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Window as HappyWindow } from "happy-dom";
-import { build, type InlineConfig } from "vite";
+import { build, type InlineConfig, type Plugin } from "vite";
 
 /** One finished Vite build: the tests never pass several outputs or `watch`. */
 export type BuildOutput = Extract<Awaited<ReturnType<typeof build>>, { output: unknown }>;
+
+/**
+ * The app loads Mermaid and PDF.js only for a chat with a diagram or a PDF, but a test bundle inlines
+ * dynamic imports, so every bundle with Chat in it spent most of its build on 10 MB of them. Leave them
+ * in node_modules, for the test that gets as far as importing one.
+ */
+const lazyLibraries: Plugin = {
+  name: "lazy-libraries",
+  enforce: "pre",
+  async resolveId(id, importer) {
+    if (!/^(mermaid|pdfjs-dist)(\/|$)/.test(id) || id.includes("?")) return;
+    const found = await this.resolve(id, importer, { skipSelf: true });
+    // Some tests list Mermaid under `ssr.external` themselves and resolve it by name.
+    return found && !found.external ? { id: pathToFileURL(found.id).href, external: true } : found;
+  },
+};
 
 /** Run a single, non-watching Vite build and return its bundle. */
 export async function buildOnce(config: InlineConfig): Promise<BuildOutput> {
@@ -15,9 +31,12 @@ export async function buildOnce(config: InlineConfig): Promise<BuildOutput> {
   if (config.build?.ssr && config.build.write === false) {
     const rollupOptions = config.build.rollupOptions ?? {};
     const existingOutput = rollupOptions.output;
+    const plugins = [...(config.plugins ?? []), lazyLibraries];
+    effective = { ...config, plugins };
     if (!Array.isArray(existingOutput) && existingOutput?.codeSplitting === undefined) {
       effective = {
         ...config,
+        plugins,
         build: {
           ...config.build,
           rollupOptions: { ...rollupOptions, output: { ...existingOutput, codeSplitting: false } },

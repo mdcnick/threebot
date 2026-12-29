@@ -1,6 +1,7 @@
 // Opt-in external memory retain: the settings shape, the per-Bot switch, and the exact payload
 // that leaves the machine. Shared by the gateway (which sends it) and the Memory tab (which shows
 // the preview before anything is enabled), so both describe the same call.
+import { embeddedIpv4 } from "./embedded-ipv4.mts";
 import { redactSecrets } from "./secret-text.mts";
 
 /** `none` is the default: no turn reads, no network calls, no change in behavior. */
@@ -78,10 +79,13 @@ export type RetainPayload = {
 };
 
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+// An invisible character inside `sk-…` or before it would hide it from the masking. Joiners and variation
+// selectors build emoji and some scripts, so a run of them goes only where it touches no such text.
+const HIDDEN_CHARS = /(?<=^|[\t\n\r -~])[\p{Default_Ignorable_Code_Point}\u2800\ufff9-\ufffb]+(?=[\t\n\r -~]|$)|[\u00ad\u200b\u2060-\u2064\ufeff]/gu;
 
-/** Control and bidirectional formatting characters are dropped, then recognizable secrets are masked. */
+/** Control, invisible and bidirectional formatting characters are dropped, then recognizable secrets are masked. */
 export function sanitizeRetainText(value: string): string {
-  return redactSecrets(value.replace(CONTROL_CHARS, "")).text;
+  return redactSecrets(value.replace(CONTROL_CHARS, "").replace(HIDDEN_CHARS, "")).text;
 }
 
 const clip = (value: string, max: number) => value.length > max ? `${value.slice(0, max - 1)}…` : value;
@@ -163,13 +167,13 @@ export function namespaceConflict(bots: readonly { slug: string; externalMemory?
 }
 
 /** Cloud metadata endpoints and the link-local range they live in are never a memory service. */
-const BLOCKED_HOST = /^(?:metadata\.google\.internal|metadata\.goog|100\.100\.100\.200|169\.254\.170\.2|fd00:ec2::254)$/;
-const LINK_LOCAL = /^(?:169\.254\.|::ffff:169\.254\.|fe80:|ff02::1$)/;
+const BLOCKED_HOST = /^(?:metadata\.google\.internal|metadata\.goog|100\.100\.100\.200|169\.254\.170\.2|fd00:ec2::254|fd20:ce::254)$/;
+const LINK_LOCAL = /^(?:169\.254\.|0(?:\.\d{1,3}){3}$|(?:22[4-9]|2[3-5]\d)(?:\.\d{1,3}){3}$|::$|fe[89a-f][0-9a-f]:|ff[0-9a-f]{2}:|::ffff:0:|64:ff9b:1:|2001:0?:)/;
+/** This machine and private networks: fine when named as such, never through a 6to4, NAT64 or compatible IPv6 address. */
+const PRIVATE_V4 = /^(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./;
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1)$/;
 /** A namespace in the server's own URL path, for servers that keep one bank per path (e.g. `/mcp/{namespace}/`). */
 export const NAMESPACE_TOKEN = "{namespace}";
-
-const hostOf = (url: URL) => url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
 
 /** Why an endpoint may not be used, or null when it may. `{namespace}` is filled in before checking. */
 export function endpointProblem(value: string): string | null {
@@ -177,8 +181,10 @@ export function endpointProblem(value: string): string | null {
   try { url = new URL(value.split(NAMESPACE_TOKEN).join("ns")); } catch { return "endpoint must be an http:// or https:// URL"; }
   if (!/^https?:$/.test(url.protocol)) return "endpoint must be an http:// or https:// URL";
   if (url.username || url.password) return "Put credentials in the Vault, not in the URL";
-  const host = hostOf(url);
-  if (BLOCKED_HOST.test(host) || LINK_LOCAL.test(host)) return "That address is a link-local or metadata endpoint, which external memory never calls.";
+  const name = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const embedded = embeddedIpv4(name);
+  const host = embedded?.address ?? name;
+  if (BLOCKED_HOST.test(host) || LINK_LOCAL.test(host) || (embedded && !embedded.mapped && PRIVATE_V4.test(host))) return "That address is a link-local or metadata endpoint, which external memory never calls.";
   // Plain http only on this machine: anywhere else the text would travel in the clear.
   if (url.protocol === "http:" && !LOOPBACK.test(url.hostname.toLowerCase())) return "Use https:// for any endpoint that is not on this machine.";
   return null;

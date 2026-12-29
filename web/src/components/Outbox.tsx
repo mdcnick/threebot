@@ -18,17 +18,17 @@ export function Outbox({ threadId, offline }: { threadId: string; offline: boole
         const StatusIcon = problem ? TriangleAlert : Clock3;
         const label = sending ? t("chat.composer.sending") : problem ? t("chat.composer.deliveryNotConfirmed") : t("chat.outbox.queued");
         return (
-          <div key={id} role="group" aria-label={label} className="flex items-center gap-2 py-1.5">
-            <StatusIcon aria-hidden="true" size={15} className={problem ? "shrink-0 text-danger" : "shrink-0 text-muted"} />
+          <div key={id} role="group" aria-label={label} data-tone={problem ? "danger" : "info"} className="notice my-1">
+            <StatusIcon aria-hidden="true" size={15} className="notice-icon" />
             <div className="min-w-0 flex-1">
-              <p className={problem ? "text-danger" : "text-muted"}>{label}</p>
+              <p className="font-medium">{label}</p>
               <p className="truncate">{[parseReply(text).text, ...attachments.map(a => a.name)].filter(Boolean).join(" · ")}</p>
             </div>
             {problem && !offline && index === 0 && (
               <button type="button" className="min-h-9 font-medium hover:underline" onClick={() => void flushPendingOutbox(threadId)}>{t("common.retry")}</button>
             )}
             {!sending && (
-              <button type="button" className="min-h-9 text-muted hover:underline" onClick={() => {
+              <button type="button" className="min-h-9 hover:underline" onClick={() => {
                 if (!discardOutboxMessage(id)) toast(t("chat.outbox.discardError"));
                 else if (index === 0 && !offline) void flushPendingOutbox(threadId);
               }}>{t("common.discard")}</button>

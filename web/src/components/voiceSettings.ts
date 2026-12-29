@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { toast } from "../store";
-import { browserRecognition, defaultVoiceLang, readVoiceSettings, VOICE_SETTINGS_EVENT, type VoiceSettings } from "../lib/voiceChat";
+import { browserRecognition, defaultVoiceLang, readVoiceSettings, VOICE_SETTINGS_EVENT, type VoiceSettings } from "../lib/voicePrefs";
 
 // What the composer and Settings need from voice chat, apart from the dock, which loads on its first call.
 /** The saved voice settings, kept current when they change in another view or tab. */

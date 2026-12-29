@@ -91,3 +91,50 @@ select optgroup {
 @media (prefers-reduced-motion: reduce) {
   .archive-dialog, .archive-dialog * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* Keep the label in primary ink even when the palette's status tint is light. */
+.notice {
+  --notice-tone: var(--danger);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 10px 14px;
+  background: var(--bg-elevated);
+  color: var(--fg);
+  border: 1px solid color-mix(in srgb, var(--notice-tone) 32%, var(--border));
+  border-radius: 16px;
+  font-size: 13px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+.notice-strip { --notice-tone: var(--attention); }
+:is(.notice, .notice-strip)[data-tone="attention"] { --notice-tone: var(--attention); }
+:is(.notice, .notice-strip)[data-tone="info"] { --notice-tone: var(--accent); }
+.notice-dot { background: var(--notice-tone); }
+.notice-icon {
+  flex: none;
+  color: color-mix(in srgb, var(--notice-tone) 65%, var(--fg));
+}
+.notice-floating {
+  position: fixed;
+  left: 50%;
+  translate: -50% 0;
+  width: max-content;
+  max-width: min(680px, 100vw - 32px);
+  max-height: 45dvh;
+  overflow-y: auto;
+  box-shadow: var(--shadow-pop);
+}
+.notice :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  min-width: 36px;
+  font-weight: 500;
+}
+.notice :is(button, a):focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+@media (pointer: coarse) {
+  .notice :is(button, a) { min-height: 44px; min-width: 44px; }
+}

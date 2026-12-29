@@ -23,9 +23,22 @@ export function tidyState(task: ScheduledTask | undefined): TidyState {
   return "custom";
 }
 
-export function tidyScheduleText(state: TidyState): string {
-  if (state === "weekly") return "Mondays at 03:30";
-  if (state === "nightly") return "Every night at 03:30";
+const TIME_OF_DAY = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+
+/** Valid HH:MM time from a tidy routine's schedule (normalizing H:MM), or null when missing/non-fixed. */
+export function tidyScheduleTime(schedule: unknown): string | null {
+  if (!schedule || typeof schedule !== "object") return null;
+  const s = schedule as { type?: unknown; timeOfDay?: unknown };
+  if (s.type !== undefined && s.type !== "fixed_time") return null;
+  if (typeof s.timeOfDay !== "string") return null;
+  const match = TIME_OF_DAY.exec(s.timeOfDay.trim());
+  return match ? `${match[1]!.padStart(2, "0")}:${match[2]}` : null;
+}
+
+export function tidyScheduleText(state: TidyState, task?: ScheduledTask): string {
+  const time = tidyScheduleTime(task?.schedule);
+  if (state === "weekly") return time ? `Mondays at ${time}` : "Mondays";
+  if (state === "nightly") return time ? `Every night at ${time}` : "Every night";
   if (state === "custom") return "On its own schedule";
   return "Only when you ask";
 }

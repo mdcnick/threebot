@@ -21,6 +21,7 @@ export type CachedView = {
   subagents: Subagent[];
   historyCursor: string | null;
   hasMoreHistory: boolean;
+  offWindowItemIds?: string[];
 };
 
 /** What the app needs to open without the gateway: the Bot list, the settings that shape the UI, and where Bots live. */
@@ -90,17 +91,41 @@ function memoryBackend(): Backend {
 
 function indexedBackend(): Backend {
   let opening: Promise<IDBDatabase> | null = null;
-  const open = () => (opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE); };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error("Another tab holds an older cache"));
-  }));
+  /** Forgets this connection, so the next read or write opens a new one. */
+  const drop = (attempt: Promise<IDBDatabase>) => { if (opening === attempt) opening = null; };
+  const open = () => {
+    if (opening) return opening;
+    const attempt = new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE); };
+      request.onsuccess = () => {
+        // iOS closes the connection of an app it keeps in the background.
+        request.result.onclose = () => drop(attempt);
+        // Another tab wants a newer version of the store: let go, or its upgrade waits for this one.
+        request.result.onversionchange = () => { request.result.close(); drop(attempt); };
+        resolve(request.result);
+      };
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error("Another tab holds an older cache"));
+    });
+    opening = attempt;
+    // One failed open must not turn the cache off for as long as the app stays open.
+    attempt.catch(() => drop(attempt));
+    return attempt;
+  };
+  const begin = async (mode: IDBTransactionMode) => {
+    const attempt = open();
+    try { return (await attempt).transaction(STORE, mode); }
+    catch (error) {
+      // A connection the browser closed without an event says so only here: open another, once.
+      if ((error as DOMException | null)?.name !== "InvalidStateError") throw error;
+      drop(attempt);
+      return (await open()).transaction(STORE, mode);
+    }
+  };
   return {
     async transact(mode, work) {
-      const db = await open();
-      const transaction = db.transaction(STORE, mode);
+      const transaction = await begin(mode);
       const objects = transaction.objectStore(STORE);
       const done = new Promise<void>((resolve, reject) => {
         transaction.oncomplete = () => resolve();
@@ -153,15 +178,30 @@ function serial<T>(work: () => Promise<T>): Promise<T> {
  */
 const GENERATION = "generation";
 let generation: Promise<string> | null = null;
+/** When this page first asked for the generation; 0 before that. */
+let firstAsked = 0;
+/** A generation starts with the time it was made. */
+const madeAt = (value: string) => parseInt(value.split("-", 1)[0] ?? "", 36);
 const newGeneration = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 function tabGeneration(): Promise<string> {
-  return (generation ??= storage().transact("readwrite", async (store) => {
+  if (generation) return generation;
+  const retry = firstAsked > 0;
+  if (!retry) firstAsked = Date.now();
+  const since = firstAsked;
+  const attempt = storage().transact("readwrite", async (store) => {
     const stored = await store.get(GENERATION);
+    // Asked again after a failed open: a generation made meanwhile may be a sign-out's, and what this page
+    // holds may belong to the account that left.
+    if (typeof stored === "string" && retry && !(madeAt(stored) < since)) throw new Error("The cache changed hands");
     if (typeof stored === "string") return stored;
     const fresh = newGeneration();
     await store.put(GENERATION, fresh);
     return fresh;
-  }));
+  });
+  generation = attempt;
+  // Not knowing the sign-in once is no reason to never ask again.
+  attempt.catch(() => { if (generation === attempt) generation = null; });
+  return attempt;
 }
 
 /** Signing out stops the cache: a pending timer or a late render must not write back what was just forgotten. */
@@ -182,6 +222,7 @@ function storage(): Backend {
 export function resetCacheForTest() {
   backend = null;
   generation = null;
+  firstAsked = 0;
   stopped = false;
   writes = Promise.resolve();
 }
@@ -200,6 +241,7 @@ export async function clearCache(): Promise<void> {
   })).catch(() => {});
   backend = null;
   generation = null;
+  firstAsked = 0;
 }
 
 const bytesOf = (value: unknown) => {
@@ -394,14 +436,47 @@ export async function readView(key: string): Promise<CachedView | null> {
   return readRecord(`view:${key}`, isView(key));
 }
 
+// For an oversized conversation, try the same quarter cuts from the newest end.
+// Measure each batch once so a large reply is not serialized at every cut.
+function shorterHistory(view: CachedView, limit: number, fullSize: number) {
+  const count = view.items.length;
+  // A malformed row may be among the discarded ones. Take the original
+  // cut without probing newer replies until serialization succeeds.
+  if (fullSize === Number.MAX_SAFE_INTEGER) return view.items.slice(Math.ceil(count / 4));
+  const cuts: number[] = [];
+  let start = 0;
+  do {
+    start += Math.ceil((count - start) / 4);
+    cuts.push(start);
+  } while (count - start > 20);
+  if (cuts.length === 1) return view.items.slice(start);
+
+  let size = bytesOf({ ...view, items: view.items.slice(start) });
+  for (let i = cuts.length - 2; i >= 0 && size <= limit; i--) {
+    const earlier = cuts[i]!;
+    // The batch replaces the empty array contents and adds one separator.
+    const extra = bytesOf({ items: view.items.slice(earlier, start) });
+    if (extra === Number.MAX_SAFE_INTEGER) return view.items.slice(cuts[0]);
+    size += extra - '{"items":[]}'.length + 1;
+    if (size <= limit) start = earlier;
+  }
+  // An unmeasurable tail gives no size. Retry one cut on the original path.
+  return view.items.slice(size === Number.MAX_SAFE_INTEGER ? cuts[0] : start);
+}
+
 /** `owner`: the room a member conversation belongs to, so deleting the room takes this copy too. */
 export async function writeView(view: CachedView, limit = VIEW_BYTES, owner?: string): Promise<void> {
   // Keep the newest rows when one conversation outgrows its budget: a cold start wants the tail, not the head.
   const trimmed: CachedView = { ...view, requests: view.requests.slice(0, 40), subagents: view.subagents.slice(0, 200) };
-  while (bytesOf(trimmed) > limit && trimmed.items.length > 20) trimmed.items = trimmed.items.slice(Math.ceil(trimmed.items.length / 4));
-  if (bytesOf(trimmed) > limit) trimmed.runs = trimmed.runs.slice(-40);
-  // A few rows too big to fit are not kept at all: an over-budget record would never be evicted fairly.
-  if (bytesOf(trimmed) > limit) return;
+  for (let size = bytesOf(trimmed); size > limit; size = bytesOf(trimmed)) {
+    if (trimmed.items.length > 20) {
+      trimmed.items = shorterHistory(trimmed, limit, size);
+      continue;
+    }
+    // With only the newest rows left, try the last 40 runs once before giving up.
+    if (trimmed.runs.length <= 40) return;
+    trimmed.runs = trimmed.runs.slice(-40);
+  }
   await writeQuietly(`view:${view.key}`, trimmed, undefined, owner);
 }
 
@@ -459,6 +534,14 @@ export const forgetRoom = (id: string) => forgetRecords([`room:${id}`], { delete
 /** Bytes this device kept for a file it has already shown, keyed by whatever identifies the asset. */
 export async function readAsset<T>(key: string, usable: (value: unknown) => value is T): Promise<T | null> {
   return readRecord(`asset:${key}`, usable);
+}
+
+/** Which of these assets this device keeps, by its index alone: no bytes are read. */
+export async function keptAssets(keys: string[]): Promise<Set<string>> {
+  const mine = stopped || !keys.length ? null : await tabGeneration().catch(() => null);
+  if (!mine) return new Set();
+  const index = await storage().transact("readonly", async (store) => await store.get(GENERATION) === mine ? readIndex(store) : null).catch(() => null);
+  return new Set(index && !stopped ? keys.filter((key) => fresh(index[`asset:${key}`]?.savedAt)) : []);
 }
 
 export async function writeAsset(key: string, value: unknown, owner?: string): Promise<boolean> {

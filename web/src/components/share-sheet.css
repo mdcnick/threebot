@@ -165,6 +165,9 @@
   .share-sheet .share-footer {
     padding-bottom: max(16px, env(safe-area-inset-bottom));
   }
+  html[data-keyboard] .share-sheet .share-footer {
+    padding-bottom: 12px;
+  }
   .share-sheet .share-send {
     height: 48px;
     min-height: 48px;

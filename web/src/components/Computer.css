@@ -1,5 +1,21 @@
-/* The Bot's computer docked beside chat. The screen stays a dark media surface in every theme;
-   its edge and the collapsed rail use theme tokens so built-in, Grok Bot and custom themes match. */
+/* Mix against the opaque panel so controls stay legible over arbitrary streamed pages. */
+:is(.computer-view, .computer-screen, .computer-dock, .computer-dock-rail, .computer-thumbnail, .computer-return) {
+  --computer-target: 36px;
+  --computer-line: var(--border-strong);
+  --computer-field-line: color-mix(in srgb, var(--fg) 24%, var(--bg-chat));
+  --computer-secondary: color-mix(in srgb, var(--fg) 76%, var(--bg-chat));
+  --computer-accent: color-mix(in srgb, var(--accent) 55%, var(--fg));
+}
+@media (pointer: coarse) {
+  :is(.computer-view, .computer-screen, .computer-dock, .computer-dock-rail, .computer-thumbnail, .computer-return) {
+    --computer-target: 44px;
+  }
+}
+/* Use the active theme's chat canvas across both light and dark modes. */
+.computer-view, .computer-screen, .computer-dock, .computer-dock-rail {
+  background: var(--bg-chat);
+  color: var(--fg);
+}
 .computer-dock {
   position: relative;
   display: flex;
@@ -7,28 +23,150 @@
   flex-shrink: 0;
   flex-direction: column;
   overflow: hidden;
-  border-left: 1px solid var(--border);
-  background: #000;
-  color: #fff;
+  border-left: 1px solid var(--computer-line);
 }
 .computer-dock-rail {
   display: flex;
-  width: 44px;
+  width: 46px;
   flex-shrink: 0;
   flex-direction: column;
   align-items: center;
   gap: 4px;
   padding-top: 10px;
-  border-left: 1px solid var(--border);
-  background: var(--bg-chat);
-  color: var(--fg-muted);
+  border-left: 1px solid var(--computer-line);
 }
 .computer-dock-divider { position: relative; z-index: 20; width: 0; flex-shrink: 0; outline: none; }
-.computer-dock-divider:focus-visible > span { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.computer-dock-divider:focus-visible > span { background: var(--computer-accent); }
 
-/* Who has control is visible at a glance: an accent edge around the screen while it's you. */
-.computer-view[data-controlling] .computer-screen { box-shadow: inset 0 0 0 2px var(--accent); }
 
+.computer-view { min-width: 0; overflow-y: auto; }
+.computer-content { min-height: 9rem; }
+.computer-view .computer-screen { min-height: 7rem; overflow-y: auto; }
+.computer-screen .computer-viewport { min-height: 6rem; }
+.computer-thumbnail > button { border-color: var(--computer-line); }
+.computer-secondary, .computer-field::placeholder { color: var(--computer-secondary); opacity: 1; }
+
+:is(.computer-view, .computer-dock-rail, .computer-thumbnail) button,
+.computer-return, .computer-primary, .computer-field {
+  min-height: var(--computer-target);
+  min-width: var(--computer-target);
+}
+.computer-dock-rail button, .computer-nav-button,
+.computer-view button.grid, .computer-return {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  color: var(--fg);
+  border-radius: 50%;
+}
+.computer-field, .computer-key {
+  border: 1px solid var(--computer-field-line);
+  border-radius: 10px;
+  background: var(--bg-card);
+  color: var(--fg);
+}
+.computer-key, .computer-primary, .computer-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.computer-key { padding: 6px 12px; }
+.computer-primary {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 6px 14px;
+  background: var(--computer-accent);
+  color: var(--bg-chat);
+}
+.computer-footer .computer-primary { max-width: 52%; flex-shrink: 0; }
+.computer-footer { border-top: 1px solid var(--computer-line); }
+.computer-status { justify-content: start; overflow-wrap: anywhere; }
+.computer-status svg, .computer-primary svg { flex-shrink: 0; }
+
+/* Highlight takeover without changing box dimensions or shifting pointer coordinates. */
+.computer-view[data-controlling] .computer-viewport {
+  outline: 2px solid var(--computer-accent);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--computer-accent) 30%, transparent);
+}
+.computer-view[data-controlling] .computer-status { color: var(--computer-accent); }
+.computer-view[data-needs-you] .computer-footer {
+  background: color-mix(in srgb, var(--attention) 10%, var(--bg-chat));
+}
+.computer-view[data-needs-you] .computer-status svg { color: color-mix(in srgb, var(--attention) 50%, var(--fg)); }
+:where(.computer-view:not([data-controlling], [data-needs-you])) .computer-footer .computer-primary {
+  background: var(--bg-card);
+  border-color: var(--computer-field-line);
+  color: var(--fg);
+}
+
+.computer-reconnecting {
+  position: absolute;
+  inset: 12px 0 auto;
+  margin-inline: auto;
+  width: fit-content;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: var(--bg-chat);
+  font-size: 13px;
+}
+.computer-notice {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: auto;
+  padding: 16px;
+  background: var(--bg-chat);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.computer-notice > div { margin: auto; max-width: 32ch; }
+.computer-notice [aria-hidden] > svg { margin-inline: auto; }
+.computer-notice strong { display: block; margin-top: 10px; font-size: 15px; }
+.computer-notice p { margin-top: 4px; color: var(--computer-secondary); font-size: 13px; }
+.computer-notice .computer-primary { margin-top: 16px; }
+.computer-message {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  max-height: 8rem;
+  overflow: auto;
+}
+.computer-view button[aria-pressed="true"] { background: var(--computer-accent); color: var(--bg-chat); }
+.computer-view button:disabled { opacity: 1; color: var(--computer-secondary); background: var(--bg-card); cursor: not-allowed; }
+:is(.computer-view, .computer-thumbnail, .computer-dock-rail) :focus-visible, .computer-return:focus-visible {
+  outline: 2px solid var(--computer-accent);
+  outline-offset: 2px;
+}
+.computer-view img:focus-visible { outline-offset: -3px; outline-color: var(--fg); box-shadow: inset 0 0 0 5px var(--bg-chat); }
+@media (hover: hover) {
+  .computer-view button:enabled:hover, .computer-view a:hover, .computer-dock-rail button:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+  .computer-view .computer-primary:enabled:hover,
+  .computer-view button[aria-pressed="true"]:enabled:hover {
+    background: var(--computer-accent);
+    color: var(--bg-chat);
+    filter: brightness(1.08);
+  }
+  :where(.computer-view:not([data-controlling], [data-needs-you])) .computer-footer .computer-primary:enabled:hover {
+    background: var(--bg-active);
+    color: var(--fg);
+    filter: none;
+  }
+}
 .computer-loading-bar {
   position: absolute;
   inset-inline: 0;
@@ -43,7 +181,7 @@
   position: absolute;
   inset-block: 0;
   width: 30%;
-  background: var(--accent);
+  background: var(--computer-accent);
   animation: computer-loading 1.2s ease-in-out infinite;
 }
 @keyframes computer-loading {
@@ -51,5 +189,17 @@
   to { transform: translateX(340%); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .computer-loading-bar::after { width: 100%; animation: none; opacity: 0.6; }
+  .computer-loading-bar::after { width: 100%; animation: none; }
+  :is(.computer-view, .computer-dock, .computer-thumbnail) .animate-spin { animation: none; }
+  :is(.computer-view, .computer-dock-rail) button, .computer-return { transition: none; }
+}
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .computer-fullscreen {
+    top: var(--app-top, 0px);
+    bottom: auto;
+    height: var(--app-height, 100dvh);
+  }
+  html[data-keyboard] .computer-fullscreen {
+    padding-bottom: 0 !important;
+  }
 }

@@ -8,6 +8,9 @@ const PUBLIC_ASSETS = ["favicon-32.png", "icon-192.png", "icon-512.png", "icon-m
 const hash = (source: string | Uint8Array) => createHash("sha256").update(source).digest("hex");
 const WORKER = fileURLToPath(new URL("../src/sw.ts", import.meta.url));
 const MARKER = "BOT_BUILD_PRECACHE";
+// Views split out so the Bot list paints first, but that an installed app must always have: offline, or
+// right after an update, before anything opened them.
+const CORE_VIEWS = /[\\/]src[\\/]components[\\/]Chat\.tsx$/;
 
 /** Embed exact build bytes in the worker: the core shell it installs, and the lazy chunks it may cache on demand. */
 export function pwaPrecache(): Plugin {
@@ -25,10 +28,16 @@ export function pwaPrecache(): Plugin {
       const base = config.base.endsWith("/") ? config.base : config.base + "/";
       const files = new Map<string, string | Uint8Array>();
       let pageMarker: string | undefined;
+      // The gateway rewrites this meta per request (Settings → Appearance → iPhone Home Screen):
+      // the shell marker alone would let an installed PWA reuse an old index.html across style changes.
+      let statusBarMarker: string | undefined;
       for (const item of Object.values(bundle)) {
         if (item.type === "asset" && item.fileName === "index.html") {
+          const html = Buffer.from(item.source).toString();
+          const statusBar = /<meta\s+name="apple-mobile-web-app-status-bar-style"\s+content="([^"]*)"/i.exec(html);
+          if (statusBar) statusBarMarker = `name="apple-mobile-web-app-status-bar-style" content="${statusBar[1]}"`;
           pageMarker = `<meta name="threebot-shell" content="${hash(item.source)}">`;
-          item.source = Buffer.from(item.source).toString().replace("</head>", `${pageMarker}\n</head>`);
+          item.source = html.replace("</head>", `${pageMarker}\n</head>`);
         }
         if (item.fileName === "index.html" || item.fileName.startsWith("assets/")) {
           if (!item.fileName.endsWith(".map")) files.set(item.fileName, item.type === "chunk" ? item.code : item.source);
@@ -62,8 +71,8 @@ export function pwaPrecache(): Plugin {
       files.set("manifest.webmanifest", manifestSource);
       this.emitFile({ type: "asset", fileName: "manifest.webmanifest", source: manifestSource });
       // The core shell installs before activation: the page, what it loads, everything those import
-      // statically, and the woff2 fonts their CSS names. Dynamic imports (math with its stylesheet and
-      // fonts, diagrams, PDF, highlighting) stay optional: the worker caches them on first use.
+      // statically, CORE_VIEWS, and the woff2 fonts their CSS names. Other dynamic imports (math with its
+      // stylesheet and fonts, diagrams, PDF, highlighting) stay optional: the worker caches them on first use.
       const initialAssets = Array.from(
         Buffer.from(files.get("index.html") ?? "").toString().matchAll(/(?:src|href)="([^"]*\/assets\/[^"?]+)"/g),
         (match) => match[1],
@@ -74,6 +83,9 @@ export function pwaPrecache(): Plugin {
       };
       const coreFiles = new Set<string>(["index.html", "manifest.webmanifest", ...PUBLIC_ASSETS]);
       const queue = initialAssets.map(relative);
+      for (const item of Object.values(bundle)) {
+        if (item.type === "chunk" && item.moduleIds.some((id) => CORE_VIEWS.test(id))) queue.push(item.fileName);
+      }
       while (queue.length > 0) {
         const fileName = queue.pop()!;
         if (coreFiles.has(fileName)) continue;
@@ -93,7 +105,7 @@ export function pwaPrecache(): Plugin {
         sha256: hash(source),
         ...(coreFiles.has(name) ? {} : { optional: true }),
         // Edge proxies can inject HTML. Identify the page itself as well as its entry scripts.
-        ...(name === "index.html" ? { markers: [shellMarker, ...initialAssets] } : {}),
+        ...(name === "index.html" ? { markers: [shellMarker, ...(statusBarMarker ? [statusBarMarker] : []), ...initialAssets] } : {}),
       })).sort((a, b) => a.url.localeCompare(b.url));
       // The worker is a classic script with no imports, so stripping its types is the whole build.
       const { code: template } = await transformWithOxc(await readFile(WORKER, "utf8"), WORKER, { lang: "ts" });

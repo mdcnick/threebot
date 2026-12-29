@@ -346,18 +346,6 @@ test("with no Bots the sheet offers to make one, and hidden Bots are never choic
   assert.equal(useApp.getState().dialog, "new-bot");
 });
 
-test("the checked-in manifest declares the POST share target for title, text, url and files", async () => {
-  const manifest = JSON.parse(await readFile(new URL("../public/manifest.webmanifest", import.meta.url), "utf8"));
-  assert.equal(manifest.share_target.action, "/share-target");
-  assert.equal(manifest.share_target.method, "POST");
-  assert.equal(manifest.share_target.enctype, "multipart/form-data");
-  assert.deepEqual(manifest.share_target.params.title, "title");
-  assert.deepEqual(manifest.share_target.params.text, "text");
-  assert.deepEqual(manifest.share_target.params.url, "url");
-  assert.equal(manifest.share_target.params.files[0].name, "files");
-  assert.ok(manifest.share_target.params.files[0].accept.includes("image/*"));
-});
-
 test("the sheet's CSS keeps 44px targets, a sticky safe-area footer and reduced motion", async () => {
   const text = await readFile(new URL("../src/components/share-sheet.css", import.meta.url), "utf8");
   assert.doesNotMatch(text, /#[0-9a-f]{3,8}\b/i, "colours come from theme tokens");

@@ -198,3 +198,57 @@ test('an older room request that fails does not swap the live room for the saved
   assert.equal(useApp.getState().roomStale, false, 'the live room stays live');
   assert.equal(useApp.getState().roomError, null);
 });
+
+test('opening a kept room gives its summary the threads of current and former members', async () => {
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  const former = { ...member, slug: 'beta', name: 'Beta', threadId: 'thread-beta', removed: true };
+  const { formerMembers: _dropped, ...older } = { ...room, id: 'r4' };
+  await writeRoom({ ...room, id: 'r3', formerMembers: [former] } as never);
+  await writeRoom(older as never);
+  useApp.setState({ selectedRoom: null, roomView: null, roomGone: false, rooms: { r3: { ...summary, id: 'r3' }, r4: { ...summary, id: 'r4' } } as never });
+  selectRoom('r3');
+  for (let i = 0; i < 3; i++) await settle();
+  assert.deepEqual(useApp.getState().rooms.r3.threadIds, ['thread-alpha', 'thread-beta'], 'a removed member keeps its thread in the room');
+  useApp.setState({ selectedRoom: null, roomView: null, roomGone: false });
+  selectRoom('r4');
+  for (let i = 0; i < 3; i++) await settle();
+  assert.deepEqual(useApp.getState().rooms.r4.threadIds, ['thread-alpha'], 'a copy kept by an older build, without former members, still works');
+});
+
+test('an older Bot or room list never replaces a newer one', async () => {
+  const held: { url: string; answer: PromiseWithResolvers<Response> }[] = [];
+  globalThis.fetch = (input: unknown) => { const answer = Promise.withResolvers<Response>(); held.push({ url: String(input), answer }); return answer.promise; };
+  const ask = (path: string) => held.filter((request) => new URL(request.url, 'http://x').pathname === path);
+  const settled = async () => { for (let i = 0; i < 8; i++) await settle(); };
+
+  const olderRooms = loadRooms(), newerRooms = loadRooms();
+  await settled();
+  const rooms = ask('/api/rooms');
+  assert.equal(rooms.length, 2);
+  rooms[1].answer.resolve(Response.json({ rooms: [{ ...summary, id: 'r8', name: 'New name' }] }));
+  await newerRooms;
+  rooms[0].answer.resolve(Response.json({ rooms: [{ ...summary, id: 'r8', name: 'Old name' }] }));
+  await olderRooms;
+  assert.equal(useApp.getState().rooms.r8.name, 'New name');
+
+  // The newest request failing must not throw away an older answer that is still the best there is.
+  const kept = loadRooms(), failed = loadRooms();
+  await settled();
+  const again = ask('/api/rooms').slice(2);
+  again[1].answer.reject(new TypeError('Failed to fetch'));
+  await failed;
+  again[0].answer.resolve(Response.json({ rooms: [{ ...summary, id: 'r8', name: 'Newer still' }] }));
+  await kept;
+  assert.equal(useApp.getState().rooms.r8.name, 'Newer still');
+
+  const olderBots = app.refreshBots(), newerBots = app.refreshBots();
+  await settled();
+  for (const request of ask('/api/bot-identities')) request.answer.resolve(Response.json({ bots: [] }));
+  const bots = ask('/api/bots');
+  assert.equal(bots.length, 2, held.map((request) => request.url).join(' '));
+  bots[1].answer.resolve(Response.json({ bots: [{ ...bot, name: 'New name' }] }));
+  await newerBots;
+  bots[0].answer.resolve(Response.json({ bots: [{ ...bot, name: 'Old name' }] }));
+  await olderBots;
+  assert.equal(useApp.getState().bots.alpha.name, 'New name');
+});

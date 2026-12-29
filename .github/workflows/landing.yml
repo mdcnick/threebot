@@ -6,33 +6,39 @@ on:
     branches: [main]
     paths: ["web/public/welcome/**", "web/src/landing/**", "install.sh", "install.ps1", ".github/workflows/landing.yml"]
   workflow_dispatch:
-  # swk-tools/threebot-catalog sends catalog_updated when entries merge, and a daily run catches anything missed,
+  # swk-tools/threebot-catalog sends catalog_updated when entries merge, and the scheduled run catches anything missed,
   # so new connectors and templates go live on threebot.dev/catalog/ without a change here.
   repository_dispatch:
     types: [catalog_updated]
+  # Every 4 hours, so the public stats at threebot.dev/stats/data.json stay fresh.
   schedule:
-    - cron: "17 6 * * *"
+    - cron: "17 */4 * * *"
   # Redeploy after each release so the page's fallback release version is the new one.
   workflow_run:
     workflows: [Release]
     types: [completed]
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 concurrency:
   group: pages
   cancel-in-progress: true
 jobs:
   deploy:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
           cache: npm
@@ -55,10 +61,15 @@ jobs:
           cp -R web/public/welcome/vs _site/vs
           # Moving from Hermes Agent: /hermes/ (and /welcome/hermes/).
           cp -R web/public/welcome/hermes _site/hermes
+          # Public opt-in usage stats: /stats/ (and /welcome/stats/), with a bundled data.json the next step refreshes.
+          cp -R web/public/welcome/stats _site/stats
           cp web/public/welcome/robots.txt _site/robots.txt
           cp web/public/welcome/sitemap.xml _site/sitemap.xml
           # IndexNow ownership proof (a deliberately public value, not a secret), at threebot.dev/indexnow.txt.
           cp web/public/welcome/indexnow.txt _site/indexnow.txt
+          # Search Console and Bing Webmaster Tools ownership proofs (public by design), at the site root.
+          cp web/public/welcome/googledb55644e5764a378.html _site/googledb55644e5764a378.html
+          cp web/public/welcome/BingSiteAuth.xml _site/BingSiteAuth.xml
           cp web/public/welcome/img/favicon-32.png _site/favicon.ico
           # The one-line installers: curl -fsSL https://threebot.dev/install.sh | sh, irm https://threebot.dev/install.ps1 | iex
           cp install.sh _site/install.sh
@@ -110,6 +121,28 @@ jobs:
               cp "$icon" "_site/welcome/catalog/icons/$id.svg"
             fi
           done
+      # /stats/ and the landing page's chart read ./data.json from this site. This swaps the bundled copy for the
+      # collector's public aggregate (GET /v1/public: sums per AI lab and platform percentages, no install IDs or
+      # counts) when it answers with a valid one, so browsers only ever fetch threebot.dev. Any failure keeps the bundled copy.
+      - name: Write in the live public stats
+        run: |
+          live="$RUNNER_TEMP/public-stats.json"
+          if curl -fsSL --retry 2 --max-time 15 "https://stats.swk.tools/v1/public" -o "$live" \
+            && node -e '
+              const text = require("fs").readFileSync(process.argv[1], "utf8");
+              const d = JSON.parse(text);
+              const day = (r) => r && typeof r.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.day)
+                && new Date(r.day + "T00:00:00Z").toISOString().slice(0, 10) === r.day;
+              const ok = d && d.schema === 1 && Array.isArray(d.days) && d.days.length > 0 && d.days.every(day)
+                && Array.isArray(d.platformDays) && d.platformDays.every(day) && !/install_?id/i.test(text);
+              if (!ok) process.exit(1);
+              console.log("Live public stats: " + d.days.length + " days, " + d.firstDay + " to " + d.latestDay);
+            ' "$live"; then
+            cp "$live" _site/stats/data.json
+            cp "$live" _site/welcome/stats/data.json
+          else
+            echo "Live public stats unavailable or invalid; keeping the bundled snapshot."
+          fi
       # The page reads the latest release live; this writes it in too, for when GitHub can't be reached.
       - name: Write in the latest release
         env:
@@ -122,7 +155,7 @@ jobs:
             if gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.assets[].name' 2>/dev/null | grep -qx "Threebot-Setup-$version.exe"; then
               sed -i "s|releases/download/v[0-9.]*/Threebot-Setup-[0-9.]*\.exe|releases/download/v$version/Threebot-Setup-$version.exe|g" _site/index.html _site/welcome/index.html
             fi
-            sed -i "s|\"softwareVersion\": \"[^\"]*\"|\"softwareVersion\": \"$version\"|" _site/index.html _site/welcome/index.html _site/docs/index.html _site/welcome/docs/index.html _site/roadmap/index.html _site/welcome/roadmap/index.html _site/catalog/index.html _site/welcome/catalog/index.html _site/vs/*/index.html _site/welcome/vs/*/index.html _site/hermes/index.html _site/welcome/hermes/index.html
+            sed -i "s|\"softwareVersion\": \"[^\"]*\"|\"softwareVersion\": \"$version\"|" _site/index.html _site/welcome/index.html _site/docs/index.html _site/welcome/docs/index.html _site/roadmap/index.html _site/welcome/roadmap/index.html _site/catalog/index.html _site/welcome/catalog/index.html _site/vs/*/index.html _site/welcome/vs/*/index.html _site/hermes/index.html _site/welcome/hermes/index.html _site/stats/index.html _site/welcome/stats/index.html
             # The comparison tables label the Threebot column with the release they describe.
             sed -i "s|<small class=\"ver\">v[0-9.]*</small>|<small class=\"ver\">v$version</small>|g" _site/index.html _site/welcome/index.html _site/vs/*/index.html _site/welcome/vs/*/index.html
             grep -c "Threebot $version</b>" _site/index.html
@@ -138,9 +171,9 @@ jobs:
           else
             echo "No star count found; keeping the fallback in the page."
           fi
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: _site
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

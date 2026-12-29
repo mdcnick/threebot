@@ -5,34 +5,82 @@
 //   existing project, whose project stays as the user named it.
 import { randomUUID } from "node:crypto";
 import { isT3Timeout, T3Client } from "./t3rpc.mts";
+import { createThrottledLog, isTransientT3Error, t3CauseHas, THREAD_GONE_AFTER_MS } from "./t3-transient.mts";
 import { syncBotProject } from "./bot-avatar.mts";
-import { pickReadyModel, type T3ProviderSummary } from "./t3-setup.mts";
-import type { Bot, BotPatch } from "./main-bot.mts";
+import { hasProviderReport, parseModelSelection, resolveTargetModel, targetModelError, type ModelSelection } from "./target-model.mts";
+import type { T3ProviderSummary } from "./t3-setup.mts";
+import type { Bot, BotExpectedPlacement, BotPatch, BotSaveOptions } from "./main-bot.mts";
 
 /** A project as T3's /api/projects lists it; only the fields used here. */
 type T3Project = { id: string; workspaceRoot?: string; defaultModelSelection?: unknown; [key: string]: unknown };
 /** The global settings the provisioner reads. */
 type ProvisionerSettings = { defaultModel?: unknown; autoReview?: boolean };
 
-const DEFAULT_MODEL = { instanceId: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "medium" }] };
-
-/** Pick a ready model from T3 when neither the Bot nor Threebot's settings name one yet. */
-async function resolveFallbackModel(c: T3Client): Promise<unknown> {
+/** Read T3's provider report once per tick; an old T3 that omits providers leaves the list unreported. */
+async function readLocalProviders(c: T3Client): Promise<readonly T3ProviderSummary[] | undefined> {
   try {
     const cfg = await c.call("server.getConfig", {}) as { providers?: T3ProviderSummary[] } | null;
-    return pickReadyModel(cfg?.providers) ?? DEFAULT_MODEL;
+    return hasProviderReport(cfg) ? cfg?.providers : undefined;
   } catch (error) {
     if (isT3Timeout(error)) throw error;
-    return DEFAULT_MODEL;
+    return undefined;
   }
+}
+
+const MODEL_ERROR_CODES = new Set(["MODEL_SELECTION_REQUIRED", "MODEL_UNAVAILABLE_ON_TARGET", "NO_READY_MODEL_ON_TARGET", "INVALID_MODEL_SELECTION"]);
+function modelErrorCode(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && MODEL_ERROR_CODES.has(code) ? code : null;
+}
+
+/** Validate the Bot's explicit model, or pick from the project default, settings default and ready local providers. */
+function resolveBotModel({
+  bot,
+  projectDefault,
+  settingsDefault,
+  providers,
+  localId,
+}: {
+  bot: Bot;
+  projectDefault?: unknown;
+  settingsDefault?: unknown;
+  providers?: readonly T3ProviderSummary[];
+  localId?: string | null;
+}): ModelSelection {
+  const explicit = parseModelSelection(bot.model);
+  if (explicit) {
+    return resolveTargetModel({
+      requested: explicit,
+      providers,
+      allowReadyFallback: false,
+      targetEnvironmentId: localId ?? undefined,
+      targetLabel: "this machine",
+    });
+  }
+  return resolveTargetModel({
+    existingProjectDefault: projectDefault,
+    fallbackModel: settingsDefault,
+    providers,
+    allowReadyFallback: true,
+    targetEnvironmentId: localId ?? undefined,
+    targetLabel: "this machine",
+  });
 }
 
 export type SeedDeps = {
   writeInstructions?: (bot: Bot, text: string) => Promise<unknown>;
-  saveBot: (slug: string, patch: BotPatch) => Promise<unknown>;
+  saveBot: (slug: string, patch: BotPatch, options?: BotSaveOptions) => Promise<unknown>;
   log?: (message: string) => void;
   error?: (message: string) => void;
 };
+
+function expectedPlacementOf(bot: Bot, projectId?: string | null): BotExpectedPlacement {
+  return {
+    environmentId: typeof bot.activeEnvironmentId === "string" && bot.activeEnvironmentId ? bot.activeEnvironmentId : "local",
+    epoch: typeof bot.placementEpoch === "number" ? bot.placementEpoch : 0,
+    ...(projectId !== undefined ? { projectId } : {}),
+  };
+}
 
 /**
  * A main-thread launch reserved in bot.json before it is sent, so a retry reuses its IDs.
@@ -54,25 +102,15 @@ const briefOperation = (value: unknown): BriefOperation | null => {
 // T3 keeps a refusal against its command ID and replays it for every retry. Only that replay, or an ID reused on another
 // thread, proves the saved ID can never work; any other T3 error can follow a commit, so the ID is kept (T3 replays the result).
 // Both checks read the error class names (`name` or `_tag`) T3 keeps in the wire cause, never its message text.
-const causeHas = (error: unknown, names: string[]) => {
-  const seen = new Set<unknown>();
-  const has = (value: unknown): boolean => {
-    if (!value || typeof value !== "object" || seen.has(value)) return false;
-    seen.add(value);
-    const { name, _tag } = value as { name?: unknown; _tag?: unknown };
-    return names.includes(name as string) || names.includes(_tag as string) || Object.values(value).some(has);
-  };
-  return has((error as { cause?: unknown })?.cause);
-};
-const refused = (error: unknown) => causeHas(error, ["OrchestratorCommandPreviouslyRejectedError", "OrchestratorCommandIdConflictError"]);
+const refused = (error: unknown) => t3CauseHas(error, ["OrchestratorCommandPreviouslyRejectedError", "OrchestratorCommandIdConflictError"]);
 // T3 answers this for a thread that was never created and for one that was deleted (it hides deleted threads).
-const threadNotFound = (error: unknown) => causeHas(error, ["ProjectionStoreThreadNotFoundError"]);
+const threadNotFound = (error: unknown) => t3CauseHas(error, ["ProjectionStoreThreadNotFoundError"]);
 
 /**
  * How long T3 must keep saying a reserved thread is not there before its launch is given up. A launch
  * still running in T3 (say, after a dropped socket) shows its thread within seconds; a deleted one never does.
  */
-export const MAIN_GONE_AFTER_MS = 60_000;
+export const MAIN_GONE_AFTER_MS = THREAD_GONE_AFTER_MS;
 
 /**
  * How long the provisioner waits for any one T3 call. Generous, so a slow but healthy launch is not cut off;
@@ -112,39 +150,87 @@ async function checkMainThread(c: T3Client, bot: Bot, operation: MainOperation, 
     if (!threadNotFound(error)) return;
     const now = clock();
     if (!Number.isFinite(operation.goneSince)) {
-      await saveBot(bot.slug, { provisioningMain: { ...operation, goneSince: now } });
+      await saveBot(bot.slug, { provisioningMain: { ...operation, goneSince: now } }, { expectedPlacement: expectedPlacementOf(bot, bot.projectId) });
     } else if (now - operation.goneSince! >= MAIN_GONE_AFTER_MS) {
-      await saveBot(bot.slug, { provisioningMain: null });
+      await saveBot(bot.slug, { provisioningMain: null }, { expectedPlacement: expectedPlacementOf(bot, bot.projectId) });
       console.error(`[provisioner] ${bot.slug}: its main thread ${operation.threadId} is gone from T3 (deleted, or never launched); launching a new one`);
     }
     return;
   }
   if (operation.goneSince !== undefined) {
     const { goneSince: _, ...live } = operation;
-    await saveBot(bot.slug, { provisioningMain: live });
+    await saveBot(bot.slug, { provisioningMain: live }, { expectedPlacement: expectedPlacementOf(bot, bot.projectId) });
   }
 }
 
-export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown, saveBot: SeedDeps["saveBot"], clock: () => number = Date.now) {
+export type SyncAdoptedThread = (bot: Bot, worktreePath: string | null | undefined) => Promise<unknown>;
+
+function extractWorktreePath(value: unknown): string | null | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as { worktreePath?: unknown; thread?: { worktreePath?: unknown } | null };
+  const candidate = record.thread && typeof record.thread === "object" && record.thread.worktreePath !== undefined
+    ? record.thread.worktreePath
+    : record.worktreePath;
+  if (typeof candidate === "string") return candidate.trim() || null;
+  if (candidate === null) return null;
+  return undefined;
+}
+
+async function resolveThreadWorktree(c: T3Client, threadId: string, launchResult?: unknown): Promise<string | null | undefined> {
+  const fromLaunch = extractWorktreePath(launchResult);
+  if (fromLaunch !== undefined) return fromLaunch;
+  try {
+    const projection = await c.call("orchestration.getThreadProjection", { threadId });
+    const extracted = extractWorktreePath(projection);
+    if (extracted !== undefined) return extracted;
+    // A valid thread projection that omits `worktreePath` means the thread runs in the project root.
+    if (projection && typeof projection === "object" && (projection as { thread?: unknown }).thread && typeof (projection as { thread?: unknown }).thread === "object") {
+      return null;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function launchMain(
+  c: T3Client,
+  bot: Bot,
+  settings: ProvisionerSettings,
+  model: unknown,
+  saveBot: SeedDeps["saveBot"],
+  clock: () => number = Date.now,
+  syncAdoptedThread?: SyncAdoptedThread,
+) {
+  const modelSelection = model;
+  if (!modelSelection) {
+    throw targetModelError({
+      code: "NO_READY_MODEL_ON_TARGET",
+      message: "No model is available for this Bot on this machine. Pick a model or sign in to a provider in T3 Code.",
+      targetLabel: "this machine",
+    });
+  }
   const reserved = mainOperation(bot.provisioningMain);
   const pending = reserved?.projectId === bot.projectId ? reserved : null;
   const operation = pending ?? { projectId: bot.projectId!, threadId: randomUUID(), commandId: randomUUID() };
-  if (!pending) await saveBot(bot.slug, { provisioningMain: operation });
+  const expected = expectedPlacementOf(bot, bot.projectId);
+  if (!pending) await saveBot(bot.slug, { provisioningMain: operation }, { expectedPlacement: expected });
   const { threadId, commandId } = operation;
+  let launchResult: unknown;
   try {
-    await c.call("orchestration.launchThread", {
+    launchResult = await c.call("orchestration.launchThread", {
       commandId,
       threadId,
       projectId: bot.projectId,
       title: bot.name,
-      modelSelection: model ?? settings.defaultModel ?? DEFAULT_MODEL,
+      modelSelection,
       runtimeMode: settings.autoReview === false ? "full-access" : "auto",
       interactionMode: "default",
       workspaceStrategy: { type: "root" },
     });
   } catch (error) {
     // Nothing was launched under these IDs; the next tick reserves new ones.
-    if (refused(error)) await saveBot(bot.slug, { provisioningMain: null });
+    if (refused(error)) await saveBot(bot.slug, { provisioningMain: null }, { expectedPlacement: expected });
     // A timeout keeps the IDs, so the next tick replays the launch T3 may have run; asking about the thread
     // on a socket that just stopped answering would only wait out another timeout.
     else if (!isT3Timeout(error)) await checkMainThread(c, bot, operation, saveBot, clock).catch((checkError) => { if (isT3Timeout(checkError)) throw checkError; });
@@ -153,16 +239,39 @@ export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSet
   // Reserve the brief in the same write that records the thread, so it is never left unowed.
   const text = briefText(bot);
   const brief = text ? briefFor(bot, threadId, text) : null;
-  await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null, ...(brief ? { provisioningBrief: brief } : {}) });
+  const launchedBot: Bot = { ...bot, mainThreadId: threadId, ...(brief ? { provisioningBrief: brief } : {}) };
+  if (bot.adopted && syncAdoptedThread) {
+    const worktreePath = await resolveThreadWorktree(c, threadId, launchResult);
+    if (worktreePath === undefined) {
+      // Keep provisioningMain reserved (do not publish mainThreadId yet) so the next tick replays
+      // the idempotent launch and mirrors instructions before any user or brief turn can start.
+      throw new Error(`Could not resolve thread workspace directory for ${bot.slug} before publishing main thread.`);
+    }
+    await syncAdoptedThread(launchedBot, worktreePath);
+  }
+  await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null, ...(brief ? { provisioningBrief: brief } : {}) }, { expectedPlacement: expected });
   console.log(`[provisioner] started main thread for ${bot.slug}`);
-  if (brief) await deliverBrief(c, { ...bot, mainThreadId: threadId, provisioningBrief: brief }, saveBot);
+  if (brief) await deliverBrief(c, launchedBot, saveBot);
 }
 
-export async function deliverBrief(c: T3Client, bot: Bot, saveBot: SeedDeps["saveBot"]) {
+export async function deliverBrief(
+  c: T3Client,
+  bot: Bot,
+  saveBot: SeedDeps["saveBot"],
+  syncAdoptedThread?: SyncAdoptedThread,
+) {
   const text = briefText(bot);
   if (!text || !isString(bot.mainThreadId)) return;
+  const expected = expectedPlacementOf(bot, bot.projectId);
   const operation = briefFor(bot, bot.mainThreadId, text);
-  if (operation !== bot.provisioningBrief) await saveBot(bot.slug, { provisioningBrief: operation });
+  if (operation !== bot.provisioningBrief) await saveBot(bot.slug, { provisioningBrief: operation }, { expectedPlacement: expected });
+  if (bot.adopted && syncAdoptedThread) {
+    const worktreePath = await resolveThreadWorktree(c, bot.mainThreadId);
+    if (worktreePath === undefined) {
+      throw new Error(`Could not resolve thread workspace directory for ${bot.slug} before brief delivery.`);
+    }
+    await syncAdoptedThread(bot, worktreePath);
+  }
   try {
     await c.dispatch({
       commandId: operation.commandId,
@@ -177,10 +286,10 @@ export async function deliverBrief(c: T3Client, bot: Bot, saveBot: SeedDeps["sav
     });
   } catch (error) {
     // Still owed: the next tick sends it under a new ID.
-    if (refused(error)) await saveBot(bot.slug, { provisioningBrief: { ...operation, commandId: randomUUID() } });
+    if (refused(error)) await saveBot(bot.slug, { provisioningBrief: { ...operation, commandId: randomUUID() } }, { expectedPlacement: expected });
     throw error;
   }
-  await saveBot(bot.slug, { brief: null, pendingBrief: null, provisioningBrief: null });
+  await saveBot(bot.slug, { brief: null, pendingBrief: null, provisioningBrief: null }, { expectedPlacement: expected });
 }
 
 /**
@@ -196,32 +305,51 @@ export async function seedInstructions(bot: Bot, { writeInstructions, saveBot, l
   } catch (cause) {
     error(`[provisioner] ${bot.slug}: could not write its instructions: ${(cause as Error).message ?? cause}`);
     if ((cause as { status?: number }).status === 400) {
-      await saveBot(bot.slug, { instructions: null }).catch((clearError) => error(`[provisioner] ${bot.slug}: could not drop its invalid instruction seed: ${(clearError as Error).message ?? clearError}`));
+      await saveBot(bot.slug, { instructions: null }, { expectedPlacement: expectedPlacementOf(bot) }).catch((clearError) => error(`[provisioner] ${bot.slug}: could not drop its invalid instruction seed: ${(clearError as Error).message ?? clearError}`));
       error(`[provisioner] ${bot.slug}: dropped an invalid instruction seed`);
       return "dropped";
     }
     return "retry";
   }
-  await saveBot(bot.slug, { instructions: null }).catch((cause) => error(`[provisioner] ${bot.slug}: could not clear its instruction seed: ${(cause as Error).message ?? cause}`));
+  await saveBot(bot.slug, { instructions: null }, { expectedPlacement: expectedPlacementOf(bot) }).catch((cause) => error(`[provisioner] ${bot.slug}: could not clear its instruction seed: ${(cause as Error).message ?? cause}`));
   log(`[provisioner] wrote instructions for ${bot.slug}`);
   return "written";
 }
 
-export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, beforeRequest, localEnvironmentId, intervalMs = 5000, callTimeoutMs = T3_CALL_TIMEOUT_MS }: {
-  t3Url: string; token: string; beforeRequest?: () => Promise<unknown>; listBots: () => Promise<Bot[]>; saveBot: (slug: string, patch: BotPatch) => Promise<unknown>;
+export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, syncAdoptedThread, beforeRequest, localEnvironmentId, intervalMs = 5000, callTimeoutMs = T3_CALL_TIMEOUT_MS, maxBackoffMs = 30_000, log = (line: string) => console.error(line), now = () => Date.now(), createClient }: {
+  t3Url: string; token: string; beforeRequest?: () => Promise<unknown>; listBots: () => Promise<Bot[]>; saveBot: (slug: string, patch: BotPatch, options?: BotSaveOptions) => Promise<unknown>;
   getSettings: () => Promise<ProvisionerSettings>; intervalMs?: number; callTimeoutMs?: number;
+  /** While T3 is unreachable, ticks are skipped for up to this long (doubling from `intervalMs`). */
+  maxBackoffMs?: number;
+  /** Where unreachable-T3 errors go, at most once a minute (default console.error). */
+  log?: (line: string) => void;
+  now?: () => number;
+  /** For tests: the T3 client to use instead of a real one. */
+  createClient?: () => T3Client;
   /** Writes a Bot's standing instructions into its AGENTS.md; absent in tests that don't need files. */
   writeInstructions?: (bot: Bot, text: string) => Promise<unknown>;
+  /** Mirrors an adopted Bot's managed instructions into its newly launched thread's child dir or worktree before turn 1. */
+  syncAdoptedThread?: SyncAdoptedThread;
   /** Local T3's environmentId so Bots active on another machine are never clobbered by this host's provisioner. */
   localEnvironmentId?: () => Promise<string | null | undefined>;
 }) {
   let client: T3Client | null = null;
   let inFlight: Promise<void> | null = null;
+  /** T3 restarts: the first unreachable tick is logged, repeats at most once a minute, and ticks back off. */
+  const quiet = createThrottledLog(log, { now });
+  let unreachable = 0;
+  let resumeAt = 0;
 
   async function connect() {
     if (client) return client;
-    const c = new T3Client({ baseUrl: t3Url, token, clientLabel: "bot-gateway", beforeRequest, timeoutMs: callTimeoutMs });
-    await c.connect();
+    const c = createClient ? createClient() : new T3Client({ baseUrl: t3Url, token, clientLabel: "bot-gateway", beforeRequest, timeoutMs: callTimeoutMs });
+    try {
+      await c.connect();
+    } catch (error) {
+      // A half-opened socket must not linger until its own timeout.
+      try { c.close(); } catch {}
+      throw error;
+    }
     c.ws.addEventListener("close", () => {
       if (client === c) client = null;
     });
@@ -234,13 +362,21 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
       const bots = await listBots();
       const c = await connect();
       const { projects } = await c.http("/api/projects");
+      // T3 answers: whatever happens later in this tick, it is reachable again.
+      if (unreachable) quiet.recover("t3", `[provisioner] T3 reachable again after ${unreachable} failed tick${unreachable === 1 ? "" : "s"}`);
+      unreachable = 0;
+      resumeAt = 0;
       const byId = new Map<string, T3Project>(projects.map((p: T3Project) => [p.id, p]));
       const settings = await getSettings();
       const localId = localEnvironmentId ? await localEnvironmentId().catch(() => null) : null;
-      let fallbackModel: unknown = undefined;
-      const fallbackModelFor = async () => {
-        if (fallbackModel === undefined) fallbackModel = await resolveFallbackModel(c);
-        return fallbackModel;
+      let localProviders: readonly T3ProviderSummary[] | undefined;
+      let providersLoaded = false;
+      const localProvidersFor = async () => {
+        if (!providersLoaded) {
+          providersLoaded = true;
+          localProviders = await readLocalProviders(c);
+        }
+        return localProviders;
       };
       for (const bot of bots) {
         // A Bot whose active machine is another host (synced from a peer or moved via ThreadHandoff)
@@ -252,34 +388,69 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
           // Seed the standing role before either path can launch a session.
           if (typeof bot.instructions === "string" && bot.instructions.trim() && await seedInstructions(bot, { writeInstructions, saveBot }) === "retry") continue;
           if (!bot.projectId || !byId.has(bot.projectId)) {
-            await provision(c, bot, settings, byId, fallbackModelFor);
+            await provision(c, bot, settings, byId, localProvidersFor, localId);
           } else {
             const p = byId.get(bot.projectId)!;
             // A project the Bot was made from keeps its own title and icon.
             if (!bot.adopted) await syncBotProject(c, bot, p);
             if (!bot.mainThreadId) {
-              const chosenModel = p.defaultModelSelection ?? settings.defaultModel ?? await fallbackModelFor();
-              await launchMain(c, bot, settings, chosenModel, saveBot);
-            } else if (owesBrief(bot)) await deliverBrief(c, bot, saveBot);
+              const chosenModel = resolveBotModel({
+                bot,
+                projectDefault: p.defaultModelSelection,
+                settingsDefault: settings.defaultModel,
+                providers: await localProvidersFor(),
+                localId,
+              });
+              await launchMain(c, bot, settings, chosenModel, saveBot, now, syncAdoptedThread);
+            } else if (owesBrief(bot)) await deliverBrief(c, bot, saveBot, syncAdoptedThread);
           }
         } catch (error) {
-          // A T3 that stopped answering would make every later Bot wait out its own timeout: end the tick and reconnect.
-          if (isT3Timeout(error)) throw error;
-          console.error(`[provisioner] ${bot.slug}:`, (error as Error).message ?? error);
+          // A T3 that stopped answering (or went away mid-tick, a restart) would make every later Bot wait out its
+          // own timeout or fail the same way: end the tick and reconnect.
+          if (isT3Timeout(error) || isTransientT3Error(error)) throw error;
+          const code = modelErrorCode(error);
+          if (code) quiet.warn(`${bot.slug}:${code}`, `[provisioner] ${bot.slug}: ${(error as Error).message ?? error}`);
+          else console.error(`[provisioner] ${bot.slug}:`, (error as Error).message ?? error);
         }
       }
     } catch (err) {
-      console.error("[provisioner]", (err as Error).message ?? err);
+      if (isTransientT3Error(err)) {
+        unreachable += 1;
+        resumeAt = now() + Math.min(maxBackoffMs, intervalMs * 2 ** (unreachable - 1));
+        quiet.warn("t3", `[provisioner] T3 unreachable: ${(err as Error).message ?? err}`);
+      } else {
+        console.error("[provisioner]", (err as Error).message ?? err);
+      }
       try { client?.close(); } catch {}
       client = null;
     }
   }
 
-  async function provision(c: T3Client, bot: Bot, settings: ProvisionerSettings, byId: Map<string, T3Project>, fallbackModelFor: () => Promise<unknown>) {
+  async function provision(
+    c: T3Client,
+    bot: Bot,
+    settings: ProvisionerSettings,
+    byId: Map<string, T3Project>,
+    localProvidersFor: () => Promise<readonly T3ProviderSummary[] | undefined>,
+    localId: string | null | undefined,
+  ) {
     const existing = [...byId.values()].find((p) => p.workspaceRoot === bot.workspaceRoot);
-    const model = bot.model ?? settings.defaultModel ?? await fallbackModelFor();
+    let model: ModelSelection | undefined;
+    const resolveModel = async () => {
+      if (!model) {
+        model = resolveBotModel({
+          bot,
+          projectDefault: existing?.defaultModelSelection,
+          settingsDefault: settings.defaultModel,
+          providers: await localProvidersFor(),
+          localId,
+        });
+      }
+      return model;
+    };
     let projectId = existing?.id;
     if (!projectId) {
+      const chosen = await resolveModel();
       projectId = randomUUID();
       await c.call("projects.mutate", {
         type: "project.create",
@@ -288,21 +459,22 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
         title: bot.name,
         workspaceRoot: bot.workspaceRoot,
         createWorkspaceRootIfMissing: true,
-        defaultModelSelection: model,
+        defaultModelSelection: chosen,
       });
       console.log(`[provisioner] created project for ${bot.slug}`);
     }
-    await saveBot(bot.slug, { projectId });
+    await saveBot(bot.slug, { projectId }, { expectedPlacement: expectedPlacementOf(bot) });
     if (!bot.adopted) await syncBotProject(c, bot, { ...existing, id: projectId });
     if (!bot.mainThreadId || (bot.projectId && !byId.has(bot.projectId))) {
-      await launchMain(c, { ...bot, projectId }, settings, model, saveBot);
+      await launchMain(c, { ...bot, projectId }, settings, await resolveModel(), saveBot, now, syncAdoptedThread);
     } else if (owesBrief(bot)) {
-      await deliverBrief(c, { ...bot, projectId }, saveBot);
+      await deliverBrief(c, { ...bot, projectId }, saveBot, syncAdoptedThread);
     }
   }
 
-  function runTick() {
+  function runTick(force = false) {
     if (inFlight) return inFlight;
+    if (!force && now() < resumeAt) return Promise.resolve();
     const p = tick().finally(() => {
       if (inFlight === p) inFlight = null;
     });
@@ -311,9 +483,11 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
   }
   const runNow = async () => {
     if (inFlight) await inFlight;
-    await runTick();
+    await runTick(true);
   };
   const timer = setInterval(() => { void runTick(); }, intervalMs);
   void runTick();
-  return { stop: () => { clearInterval(timer); client?.close(); client = null; }, runNow };
+  /** One timer tick, as the interval runs it: skipped while backing off from an unreachable T3. */
+  const poll = () => runTick();
+  return { stop: () => { clearInterval(timer); client?.close(); client = null; }, runNow, poll };
 }

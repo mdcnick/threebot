@@ -25,6 +25,7 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { ChatAttachmentList } from ${JSON.stringify(src + "components/ChatAttachments.tsx")};
+      export { useApp } from ${JSON.stringify(src + "store.ts")};
       export { t3, T3Client, environmentT3 } from ${JSON.stringify(src + "lib/t3.ts")};` : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:attachment-presentation", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
@@ -32,7 +33,7 @@ const entry = entryChunk(bundle);
 assert.ok(entry);
 const directory = await mkdtemp(join(tmpdir(), "bot-attachment-presentation-"));
 const filename = join(directory, "components.mjs"); await writeFile(filename, entry.code);
-const { createElement: h, act, createRoot, ChatAttachmentList, t3, T3Client, environmentT3 } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, createRoot, ChatAttachmentList, useApp, t3, T3Client, environmentT3 } = await import(pathToFileURL(filename).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(directory, { recursive: true }); });
 let root, host, calls, downloads, fetches;
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -60,6 +61,20 @@ test("CSV tile shows the full file name, compact size and a signed table preview
   assert.deepEqual(calls, [{ _tag: "attachment", attachmentId: "csv", disposition: "inline" }]);
   assert.deepEqual(fetches, ["/t3/assets/current-1"]);
   assert.equal(document.querySelector('[role="dialog"] a').getAttribute("href"), "/t3/assets/current-1");
+});
+
+test("attachment downloads have independent, touch-sized targets without requiring hover", async () => {
+  await render([{ id: "file", name: "notes.txt" }, { id: "image", name: "chart.png", type: "image" }]);
+  for (const name of ["notes.txt", "chart.png"]) {
+    const download = button("Download " + name);
+    assert.ok(download.classList.contains("size-9"), "36px desktop target");
+    assert.ok(download.classList.contains("pointer-coarse:size-11"), "44px touch target");
+    assert.ok(download.classList.contains("hover:inset-ring"));
+    assert.ok(download.classList.contains("focus-visible:outline-2"));
+    assert.ok(download.classList.contains("focus-visible:outline-fg"));
+    assert.ok(!download.closest(".opacity-0, .pointer-events-none"));
+    assert.ok(download.parentElement === button("Open " + name).parentElement);
+  }
 });
 
 test("the card glyph follows the file type: PDF, spreadsheet, document, slides and everything else", async () => {
@@ -137,6 +152,7 @@ test("linked-machine photos use their own signer for the tile, full screen and d
   mock.method(T3Client.prototype, "connect", () => {});
   const remote = environmentT3("nas");
   remote.call = t3.call;
+  useApp.setState({ machines: [{ environmentId: "nas", route: "direct" }] });
   t3.call = () => { throw new Error("local transport must not be used"); };
   await act(async () => {
     root.render(h(ChatAttachmentList, { threadId: "environment:nas:chat", attachments: [{ id: "shared-id", name: "night.png", type: "image" }] }));

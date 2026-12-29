@@ -109,3 +109,21 @@ It compares the repository's last push and its most recently updated issue or pu
 - Turn this into a weekly changelog draft with the **Release Notes Herald** template in the [catalog](https://threebot.dev/catalog/?tab=templates&item=release-notes-herald).
 - Read the digest on your phone: [Use T3 Code from your phone](phone-access.md).
 - Everything routines can do: [Routines](routines.md).
+
+## FAQ
+
+### Can the digest Bot change anything in my repository?
+
+The prompt only reads and tells the Bot never to comment, merge, push or edit. That is an instruction, not a sandbox: the Bot has whatever access its GitHub sign-in has. For a hard limit, sign `gh` in with a fine-grained token that can only read that repository.
+
+### What happens on days when nothing changed?
+
+The Bot replies with one short line ending in `(pass)`. Threebot records the run as **Passed quietly** and sends no push notification. An optional gate script can skip quiet runs before a model starts, so they spend no tokens.
+
+### Do I need a GitHub token or an AI API key?
+
+No. The Bot reads GitHub with your own sign-in, through the GitHub app in **Settings → Apps** or the `gh` CLI, and runs on the Claude, Codex or Gemini subscription you already use with T3 Code. See [Use your existing subscriptions](existing-subscriptions.md).
+
+### Can one digest cover several repositories or run on another schedule?
+
+Yes. List several repositories in place of `OWNER/REPO`, or create one routine per repository. Change the time or days by asking the Bot, or edit the schedule in **Bot Details → Routines**.

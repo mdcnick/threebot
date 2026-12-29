@@ -3,9 +3,10 @@ import { Pencil, RefreshCw } from "lucide-react";
 import { Pill, Spinner } from "./ui";
 import { RichMarkdown } from "./RichMarkdown";
 import { InstructionsEditor } from "./InstructionsEditor";
+import { InstructionsSizeWarning } from "./InstructionsSizeWarning";
 import { openDialog, toast, useApp } from "../store";
 import { registerBackGuard } from "../lib/backGuard";
-import { INSTRUCTIONS_EXAMPLE, instructionsApi, type InstructionFile } from "../lib/instructions";
+import { draftSize, INSTRUCTIONS_EXAMPLE, instructionsApi, type InstructionFile } from "../lib/instructions";
 import type { Bot } from "../lib/types";
 
 // While no one is editing, the tab picks up the Bot's own edits on this beat.
@@ -140,7 +141,7 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
   };
 
   const useTheirs = () => {
-    if (!conflict) return;
+    if (saving || !conflict) return;
     setDraft(conflict.text);
     setBase(conflict.revision);
     setConflict(null);
@@ -150,18 +151,27 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
   if (!file && !error) return <div className="grid h-32 place-items-center text-muted"><Spinner /></div>;
   if (!file) return <div role="alert" className="rounded-xl border border-line p-3 text-[13px] text-danger">Couldn't load instructions: {error} <button className="ml-2 underline" onClick={() => void load()}>Retry</button></div>;
 
-  const bytes = new TextEncoder().encode(draft).length;
-  const totalBytes = Math.max(0, file.totalBytes - file.bytes + bytes);
+  // The same arithmetic the gateway uses when it saves, separator and section heading included.
+  const { totalBytes, overBy, rulesOverBy } = draftSize(file, draft);
   const { maxTotalBytes, projectDocWarning } = file;
+  const cutAt = formatBytes(file.cutAt ?? 24 * 1024);
   const tooManyChars = draft.length > file.maxChars;
   const tooManyBytes = maxTotalBytes !== null && totalBytes > maxTotalBytes;
-  const tooLong = tooManyChars || tooManyBytes;
-  const overWarn = maxTotalBytes !== null && totalBytes > file.warnAt;
+  const tooLong = tooManyChars || tooManyBytes || rulesOverBy > 0;
+  const overWarn = totalBytes > file.warnAt;
   const unchanged = draft === file.text && !conflict;
   const lengthError = tooManyChars
     ? `Too long. Shorten it to ${file.maxChars.toLocaleString()} characters or fewer.`
-    : tooManyBytes
-      ? `The file would be ${formatBytes(totalBytes)}; the limit is ${formatBytes(maxTotalBytes)}.`
+    : rulesOverBy > 0
+      ? `Too long: this would push Threebot’s safety rules past the first ${cutAt} of ${file.totalFile ?? "the file"}, which is all some AI providers read. Shorten it by ${rulesOverBy.toLocaleString()} bytes.`
+      : tooManyBytes
+        ? `The file would be ${formatBytes(totalBytes)}; the limit is ${formatBytes(maxTotalBytes)}.`
+        : "";
+  // An older, longer text may still be saved shorter; it goes after the rules, where a cut reaches it.
+  const sizeNote = overBy > 0
+    ? `Instructions this long go after Threebot’s safety rules, so providers that read only the first ${cutAt} (Antigravity) miss part of them. Shorten them by ${overBy.toLocaleString()} bytes to put them first again.`
+    : overWarn
+      ? `At ${formatBytes(totalBytes)}, some AI providers may cut the end of this file (Antigravity reads 24 KB, Codex 32 KB). Your instructions and the safety rules stay in the part they read; what goes is the end: Threebot’s guide to its tools, then ${bot.name}’s memory. Consider tightening it, or trim memory.`
       : "";
   const hasInstructions = file.text.trim().length > 0;
 
@@ -183,6 +193,7 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
           {projectDocWarning && <p role="alert" className="mb-3 rounded-xl border border-line p-3 text-[13px] text-attention">
             Codex may not read all your rules. {projectDocWarning.file} is {projectDocWarning.bytes.toLocaleString()} bytes, above Codex’s default limit of {projectDocWarning.limitBytes.toLocaleString()} bytes. Shorten your instructions or check your Codex settings.
           </p>}
+          <InstructionsSizeWarning botName={bot.name} file={file.totalFile ?? "AGENTS.md"} bytes={file.totalBytes} warnAt={file.warnAt} cutAt={file.cutAt} clipped={file.clipped} fix={`Trim ${bot.name}’s memory in the Memory tab, or shorten these instructions.`} />
 
           {hasInstructions ? (
             <div className="instructions-preview memory-view md rounded-xl border border-line bg-card px-3.5 py-3 text-[13.5px] leading-[21px] break-words"><RichMarkdown>{file.text}</RichMarkdown></div>
@@ -211,6 +222,7 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
         totalBytes={totalBytes}
         tooLong={tooLong}
         overWarn={overWarn}
+        sizeNote={sizeNote}
         lengthError={lengthError}
         unchanged={unchanged}
         saving={saving}

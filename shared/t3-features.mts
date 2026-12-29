@@ -68,7 +68,6 @@ export const T3_FEATURES: Readonly<Record<T3FeatureId, T3FeatureSpec>> = {
 };
 
 export const T3_FEATURE_IDS = Object.keys(T3_FEATURES) as T3FeatureId[];
-export const isT3FeatureId = (value: unknown): value is T3FeatureId => typeof value === "string" && Object.hasOwn(T3_FEATURES, value);
 
 /** What Threebot knows about one feature: T3 answered it, refused it as unknown, or hasn't been asked yet. */
 export type T3FeatureState = "supported" | "unsupported" | "unknown";

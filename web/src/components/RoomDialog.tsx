@@ -158,7 +158,7 @@ function RoomForm({ initial, onClose }: { initial: RoomView | null; onClose: () 
               const checked = members.includes(bot.slug);
               return (
                 <label key={bot.slug} className={clsx("flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13px]", checked ? "bg-active" : "hover:bg-hover")}>
-                  <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={24} />
+                  <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={24} />
                   <span className="min-w-0 flex-1 truncate">{bot.name}{bot.label && <span className="ml-1 text-[12px] text-muted">{bot.label}</span>}</span>
                   <input type="checkbox" checked={checked} disabled={busy || (!checked && members.length >= 8)} onChange={() => toggleMember(bot.slug)} className="size-4 shrink-0 accent-[var(--fg)]" />
                 </label>

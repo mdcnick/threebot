@@ -1,0 +1,416 @@
+<!doctype html>
+<!-- generated-by: scripts/sync-docs.mts -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>AI Routines 24/7 on a Mac mini, Home Server or TrueNAS</title>
+<meta name="description" content="Keep self-hosted AI Bots and their scheduled routines running around the clock on a Mac mini, a Linux home server or a TrueNAS box, with push alerts on your phone." />
+<meta name="theme-color" content="#0b0a12" />
+<meta name="color-scheme" content="dark" />
+<link rel="canonical" href="https://threebot.dev/docs/home-server-routines/" />
+<link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
+<link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
+<meta property="og:title" content="AI Routines 24/7 on a Mac mini, Home Server or TrueNAS" />
+<meta property="og:description" content="Keep self-hosted AI Bots and their scheduled routines running around the clock on a Mac mini, a Linux home server or a TrueNAS box, with push alerts on your phone." />
+<meta property="og:type" content="article" />
+<meta property="og:url" content="https://threebot.dev/docs/home-server-routines/" />
+<meta property="og:image" content="https://threebot.dev/welcome/img/og.png?v=2" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" href="/welcome/img/favicon-32.png" type="image/png" sizes="32x32" />
+<link rel="apple-touch-icon" href="/welcome/img/apple-touch-icon.png" />
+<link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://threebot.dev/docs/home-server-routines/#article",
+      "headline": "Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS",
+      "description": "Keep self-hosted AI Bots and their scheduled routines running around the clock on a Mac mini, a Linux home server or a TrueNAS box, with push alerts on your phone.",
+      "url": "https://threebot.dev/docs/home-server-routines/",
+      "mainEntityOfPage": "https://threebot.dev/docs/home-server-routines/",
+      "inLanguage": "en",
+      "articleSection": "Self-Hosting & Security",
+      "isAccessibleForFree": true,
+      "image": "https://threebot.dev/welcome/img/og.png?v=2",
+      "author": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Threebot",
+        "url": "https://threebot.dev/"
+      },
+      "about": {
+        "@id": "https://threebot.dev/#app"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Threebot",
+          "item": "https://threebot.dev/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://threebot.dev/docs/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS",
+          "item": "https://threebot.dev/docs/home-server-routines/"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://threebot.dev/docs/home-server-routines/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Can Threebot run AI routines 24/7 on a Mac mini?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Install it on the Mac mini, turn off sleep in System Settings → Energy, and enable automatic login so the launchd service starts after a reboot. Routines then run on schedule even when your laptop is closed."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I keep routines running 24/7 on a Windows PC?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, while the PC stays on and signed in. Threebot starts from a shortcut in your Startup folder when you sign in to Windows, so set sleep to Never in Power settings and sign in again after a restart. For a box that runs unattended, a Mac mini or a Linux server is simpler."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I run Threebot on TrueNAS?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, inside a Linux VM or container on the NAS rather than on the TrueNAS host itself. Install it in the guest like any Linux server, and set the guest to start when TrueNAS boots."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Do scheduled routines cost tokens when nothing has changed?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Not with a Zero-Token Gate Script. The script runs before each timed run, and when it exits non-zero the run is skipped without starting a model, so it spends zero tokens."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Why should a routine run in its own conversation?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "A routine with freshSession gets its own T3 thread, so each run starts from the Bot's instructions and a short progress note instead of a long chat history. Runs stay small and quick, overnight work never clutters your main chat, and quiet (pass) runs never notify you."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I get notified on my phone when a routine finds something?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Turn on remote access, install the Threebot phone app with push notifications, and switch on the routine's Finished, Failed or Waiting alerts. Runs that end with (pass) stay silent."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does the always-on machine need a GPU?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. With Claude, Codex, Gemini or other hosted providers, the models run at the provider and the home machine only runs T3 Code and the Threebot gateway. You need a GPU or a fast CPU only for local models."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+<style>
+@font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
+:root {
+  --bg: #0b0a12; --side: #0e0c17; --chat: #131122; --raise: #1a1729; --elev: #211d33;
+  --fg: #f2f0fb; --muted: #f2f0fbb8; --faint: #f2f0fb6e; --line: #f2f0fb14; --line-strong: #f2f0fb26;
+  --pill: #f2f0fb; --pill-fg: #121020; --pill-soft: #f2f0fb1f; --card: #f2f0fb0a;
+  --violet: #A97EFE; --done: #00C972; --wrap: 1120px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 76px; background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 400 16.5px/1.65 "Rubik", -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; text-decoration: none; }
+h1, h2, h3, h4, p, ul, ol, pre, table { margin: 0; }
+img { display: block; max-width: 100%; height: auto; }
+.wrap { width: min(var(--wrap), 100% - 32px); margin-inline: auto; }
+
+/* Nav */
+.nav { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); border-bottom: 1px solid var(--line); }
+.nav .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+.brand { display: inline-flex; align-items: center; gap: 9px; margin-right: auto; font-size: 18px; font-weight: 500; letter-spacing: -.01em; }
+.brand img { width: 26px; height: 26px; }
+.nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
+.nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
+.nav .links { display: flex; align-items: center; gap: 24px; }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
+.btn.soft { background: var(--pill-soft); color: var(--fg); }
+.btn.sm { height: 34px; padding-inline: 14px; }
+
+/* Layout */
+.layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 56px; padding: 48px 0 80px; align-items: start; }
+.toc { position: sticky; top: 84px; display: grid; gap: 6px; padding-right: 12px; max-height: calc(100vh - 104px); overflow-y: auto; }
+.toc-title { margin-bottom: 6px; font-size: 12px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.toc a { font-size: 14px; color: var(--muted); padding: 4px 0; transition: color .15s; }
+.toc a.sub { padding-left: 12px; font-size: 13px; color: var(--faint); }
+.toc a:hover, .toc a[aria-current="page"] { color: var(--fg); }
+.toc-sep { height: 1px; background: var(--line); margin: 10px 0; }
+
+/* Article */
+article { min-width: 0; max-width: 780px; }
+.eyebrow { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+h1 { font-size: clamp(34px, 4.4vw, 48px); line-height: 1.08; font-weight: 500; letter-spacing: -.03em; }
+.lede { margin-top: 16px; font-size: 19px; line-height: 1.55; color: var(--muted); }
+.meta-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+
+section { margin-top: 52px; padding-top: 32px; border-top: 1px solid var(--line); }
+.guide-body { margin-top: 36px; padding-top: 28px; border-top: 1px solid var(--line); }
+h2 { font-size: clamp(24px, 2.8vw, 30px); line-height: 1.18; font-weight: 500; letter-spacing: -.022em; margin-top: 36px; margin-bottom: 14px; }
+section h2:first-child, .guide-body h2:first-child { margin-top: 0; }
+h3 { font-size: 18px; line-height: 1.35; font-weight: 500; margin-top: 24px; margin-bottom: 8px; }
+h4 { font-size: 16px; line-height: 1.35; font-weight: 500; margin-top: 18px; margin-bottom: 6px; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 32px 0; }
+article p { color: var(--muted); }
+article p + p, article ul + p, article ol + p, article pre + p, article .table-wrap + p, article .callout + p { margin-top: 14px; }
+article strong, article b { color: var(--fg); font-weight: 500; }
+article a:not(.btn):not(.guide-card) { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+article a:not(.btn):not(.guide-card):hover { text-decoration-color: var(--violet); }
+article ul, article ol { margin-top: 14px; padding-left: 20px; display: grid; gap: 10px; color: var(--muted); }
+article li::marker { color: var(--violet); }
+.sub-item { margin-top: 6px; padding-left: 12px; color: var(--muted); }
+
+/* Code & callout */
+code { font: 400 13.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 2px 6px; border-radius: 6px; background: var(--raise); color: var(--fg); }
+pre { margin-top: 14px; padding: 16px 18px; border-radius: 14px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); overflow-x: auto; }
+pre code { padding: 0; background: none; font-size: 13.5px; line-height: 1.55; color: var(--fg); }
+.callout { margin-top: 18px; padding: 16px 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+.callout p { font-size: 15px; }
+
+/* Tables */
+.table-wrap { margin-top: 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14.5px; text-align: left; }
+th, td { padding: 12px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font-weight: 500; color: var(--fg); background: var(--card); white-space: nowrap; }
+td { color: var(--muted); }
+td:first-child { color: var(--fg); font-weight: 500; }
+
+/* Guide cards */
+.guide-group { margin-top: 24px; }
+.guide-group-title { font-size: 12px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); margin-bottom: 10px; }
+.guide-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.guide-card { display: grid; gap: 6px; padding: 18px 20px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .15s, background .15s; }
+.guide-card:hover { background: var(--raise); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.guide-card-title { font-size: 16px; font-weight: 500; color: var(--fg); }
+.guide-card-summary { font-size: 14px; line-height: 1.5; color: var(--muted); }
+.guide-card-slug { font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--violet); }
+
+/* FAQ cards */
+.faq-list { display: grid; gap: 18px; margin-top: 18px; }
+.faq-item { padding: 20px 22px; border-radius: 18px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+.faq-item h3 { margin-top: 0; margin-bottom: 8px; font-size: 17px; }
+.faq-item p { font-size: 15.5px; }
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; padding: 28px 0 44px; border-top: 1px solid var(--line); font-size: 13px; color: var(--faint); }
+footer a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 880px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 28px; padding-top: 32px; }
+  .toc { position: static; max-height: none; padding: 16px 18px; border-radius: 16px; background: var(--chat); box-shadow: inset 0 0 0 1px var(--line); }
+}
+@media (max-width: 760px) {
+  html { scroll-padding-top: 112px; }
+  .nav .wrap { flex-wrap: wrap; height: auto; column-gap: 12px; row-gap: 0; }
+  .nav .brand { height: 56px; }
+  .nav .links { order: 9; flex: 1 0 100%; gap: 4px; margin: 0 -4px; padding: 0 0 9px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .nav .links::-webkit-scrollbar { display: none; }
+  .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
+}
+</style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/welcome/img/mark.webp" width="26" height="26" alt="" />Threebot</a>
+    <div class="links">
+      <a href="/#how">How it works</a>
+      <a href="/catalog/">Catalog</a>
+      <a href="/stats/">Stats</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/vs/grok-bot/" class="opt">vs Grok Bot</a>
+      <a href="/vs/openclaw/" class="opt">vs OpenClaw</a>
+      <a href="/hermes/" class="opt">For Hermes</a>
+      <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
+    </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
+    <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
+  </div>
+</nav>
+
+<main class="wrap layout">
+  <aside class="toc" aria-label="On this page">
+    <div class="toc-title">On this page</div>
+    <a href="#short-answer">Short answer</a>
+    <a href="#pick-the-always-on-machine">Pick the always-on machine</a>
+    <a href="#mac-mini">Mac mini</a>
+    <a href="#linux-home-server-or-mini-pc">Linux home server or mini PC</a>
+    <a href="#truenas-scale">TrueNAS SCALE</a>
+    <a href="#schedule-the-routines">Schedule the routines</a>
+    <a href="#spend-zero-tokens-when-nothing-changed">Spend zero tokens when nothing changed</a>
+    <a href="#keep-runs-alive-when-a-plan-runs-out">Keep runs alive when a plan runs out</a>
+    <a href="#get-routine-alerts-on-your-phone">Get routine alerts on your phone</a>
+    <a href="#check-that-it-s-healthy">Check that it&#39;s healthy</a>
+    <a href="#faq">FAQ</a>
+    <a class="sub" href="#can-threebot-run-ai-routines-24-7-on-a-mac-mini">Can Threebot run AI routines 24/7 on a Mac mini?</a>
+    <a class="sub" href="#can-i-keep-routines-running-24-7-on-a-windows-pc">Can I keep routines running 24/7 on a Windows PC?</a>
+    <a class="sub" href="#can-i-run-threebot-on-truenas">Can I run Threebot on TrueNAS?</a>
+    <a class="sub" href="#do-scheduled-routines-cost-tokens-when-nothing-has-changed">Do scheduled routines cost tokens when nothing has changed?</a>
+    <a class="sub" href="#why-should-a-routine-run-in-its-own-conversation">Why should a routine run in its own conversation?</a>
+    <a class="sub" href="#how-do-i-get-notified-on-my-phone-when-a-routine-finds-something">How do I get notified on my phone when a routine finds something?</a>
+    <a class="sub" href="#does-the-always-on-machine-need-a-gpu">Does the always-on machine need a GPU?</a>
+    <div class="toc-sep"></div>
+    <div class="toc-title">All guides</div>
+    <a href="/docs/">Documentation Hub</a>
+    <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
+    <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
+    <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
+    <a href="/docs/mobile-android/">Mobile Setup — Android</a>
+    <a href="/docs/remote-connections/">Remote connections: phone access, linked machines and node sync</a>
+    <a href="/docs/routines/">Routines</a>
+    <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest with a self-hosted Bot</a>
+    <a href="/docs/themes/">Themes &amp; Customizability</a>
+    <a href="/docs/bot-avatars/">Bot avatars: shapes, colours and drawn avatars</a>
+    <a href="/docs/catalog-templates/">MCP Store, Bot Templates &amp; T3 Labs MCP Gateway</a>
+    <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
+    <a href="/docs/harnesses/">Harnesses</a>
+    <a href="/docs/connected-apps/">Connected apps: Executor and Google OAuth setup</a>
+    <a href="/docs/home-server-routines/" aria-current="page">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</a>
+    <a href="/docs/self-hosting/">Self-hosting</a>
+    <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>
+    <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing Guide</a>
+    <a href="/docs/vault/">Vault: how Bots sign in and use API tokens</a>
+    <a href="/docs/troubleshooting/">Troubleshooting</a>
+    <a href="/docs/architecture/">Architecture</a>
+    <a href="/docs/packaging-decision/">Packaging decision: standalone companion app</a>
+    <a href="/docs/external-memory/">External memory: opt-in retain</a>
+  </aside>
+
+  <article id="top">
+    <div class="eyebrow">Self-Hosting &amp; Security · Threebot Docs</div>
+    <h1>Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</h1>
+    <p class="lede">Keep self-hosted AI Bots and their scheduled routines running around the clock on a Mac mini, a Linux home server or a TrueNAS box, with push alerts on your phone.</p>
+    <div class="meta-links">
+      <a class="btn" href="/#install">Install Threebot</a>
+      <a class="btn soft" href="/docs/">All docs</a>
+      <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/home-server-routines.md" rel="noopener">View Markdown</a>
+      <a class="btn soft" href="/llms.txt">llms.txt</a>
+    </div>
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
+
+    <div class="guide-body">
+<p>Routines are T3 Code scheduled tasks, so they run only while T3 Code and the Threebot gateway are running on an awake machine. A laptop that sleeps misses its 3 a.m. run; a small always-on computer at home doesn&#39;t.</p>
+<h2 id="short-answer">Short answer</h2>
+<ol><li><a href="https://threebot.dev/#install" rel="noopener">Install Threebot</a> on the always-on machine. <code>threebot up</code> installs a background service (launchd on macOS, systemd on Linux) and sets up T3 Code.</li><li>Stop the machine from sleeping, and make sure the service comes back after a reboot or power cut (per-platform steps below).</li><li>Ask a Bot for a routine that runs <strong>in its own conversation</strong> (<code>freshSession</code>), add a <strong>Zero-Token Gate Script</strong> so quiet runs spend nothing, and give it a <strong>Fallback Model Chain</strong>.</li><li>Turn on remote access, install the phone app and switch on the routine&#39;s alerts, so it pings your phone only when there&#39;s news.</li></ol>
+<h2 id="pick-the-always-on-machine">Pick the always-on machine</h2>
+<div class="table-wrap"><table><thead><tr><th>Machine</th><th>Good for</th><th>Service Threebot installs</th></tr></thead><tbody><tr><td>Mac mini (or any Mac that stays plugged in)</td><td>Quiet, low power, macOS-only tools</td><td>launchd agent <code>tools.threebot.gateway</code></td></tr><tr><td>Linux mini PC or home server</td><td>Cheapest 24/7 box, headless</td><td>systemd user unit <code>threebot.service</code> (with linger)</td></tr><tr><td>TrueNAS SCALE</td><td>You already run a NAS</td><td>A Linux VM or container on the NAS, set up like the Linux box</td></tr><tr><td>Linux VPS</td><td>No hardware at home</td><td>systemd, or <code>--no-service</code> under your own supervisor</td></tr></tbody></table></div>
+<p>Plan on 2 GiB of RAM or more for the gateway and T3 Code, plus whatever your Bots&#39; own tools need. <code>threebot doctor</code> checks memory, disk, Node, the service, linger, T3 Code and remote access, and prints a fix for anything wrong.</p>
+<h2 id="mac-mini">Mac mini</h2>
+<ol><li>Install with <code>curl -fsSL https://threebot.dev/install.sh | sh</code>. It runs <code>threebot up</code>, which installs the launchd agent <code>tools.threebot.gateway</code> and starts T3 Code.</li><li>Keep it awake: in <strong>System Settings → Energy</strong>, turn on <strong>Prevent automatic sleeping when the display is off</strong> and <strong>Start up automatically after a power failure</strong> (on a Mac laptop, keep it plugged in). From a terminal, <code>sudo pmset -a sleep 0</code> does the same for sleep.</li><li>Make sure it comes back after a reboot. The service is a launchd agent for your user, so it starts when that user logs in. On a headless Mac mini, turn on automatic login for that user (<strong>System Settings → Users &amp; Groups</strong>; macOS doesn&#39;t offer it while FileVault is on), or log in once after each restart, for example over Screen Sharing.</li><li>Check it: <code>threebot service status</code>, and <code>tail -n 100 ~/.threebot/logs/gateway.log</code> for the logs.</li></ol>
+<h2 id="linux-home-server-or-mini-pc">Linux home server or mini PC</h2>
+<ol><li>Install with <code>curl -fsSL https://threebot.dev/install.sh | sh</code> (Node.js 22.18 or newer; the <a href="/docs/self-hosting/#linux-vps-quick-start-ubuntu-debian-docker-caddy">Self-hosting guide</a> has the NodeSource commands).</li><li><code>threebot up</code> installs the systemd user unit <code>threebot.service</code> and turns on <strong>linger</strong>, so Threebot and T3 Code keep running after you log out and start again at boot. If the system refuses, it prints <code>sudo loginctl enable-linger &lt;user&gt;</code> for you to run. <code>threebot doctor</code> shows <code>Linger: yes/no</code>.</li><li>Logged in as root? <code>threebot up</code> installs a system unit instead (<code>/etc/systemd/system/threebot.service</code>). A dedicated non-root user is still the safer choice.</li><li>The unit restarts on its own after a crash or a boot-time race, and <code>t3 service protect</code> (T3 Code 0.1.6 or newer) keeps a runaway Bot build from taking T3 Code down. On 2–4 GiB of RAM, add swap; <code>threebot doctor</code> prints the commands.</li><li>No systemd (a minimal container or WSL)? Run <code>threebot up --no-service</code>, then keep <code>threebot serve</code> and <code>t3 serve --no-browser</code> running under your own supervisor, such as <code>tmux</code>, <code>supervisord</code> or Docker.</li></ol>
+<h2 id="truenas-scale">TrueNAS SCALE</h2>
+<p>TrueNAS manages its own operating system, so don&#39;t install Threebot on the NAS host itself. Give it a small Linux guest instead:</p>
+<ol><li>Create a <strong>Linux VM</strong> (or, on TrueNAS versions that offer them, a Linux container instance) with Debian or Ubuntu, 2 GiB of RAM or more, and storage on your pool. Menus differ between TrueNAS versions.</li><li>Inside the guest, follow the Linux steps above. <code>threebot up</code> installs the systemd service and turns on linger, so it starts with the guest.</li><li>Set the VM to start automatically when TrueNAS boots.</li><li>Prefer containers? The repository&#39;s <a href="https://github.com/swk-tools/threebot/tree/main/deploy/docker" rel="noopener"><code>deploy/docker/</code></a> runs Threebot and T3 Code in one container with all state in one volume, a healthcheck and the port on loopback only. It needs <code>THREEBOT_PASSWORD</code> set and is built from the repository, so run it on a Docker host you control.</li><li>Using Tailscale through TrueNAS&#39;s own Tailscale app? Set <code>TAILSCALE_SOCKET=/path/to/tailscaled.sock</code> in <code>~/.threebot/.env</code> and restart, as in <a href="/docs/troubleshooting/">Troubleshooting</a>.</li></ol>
+<h2 id="schedule-the-routines">Schedule the routines</h2>
+<p>Ask any Bot in plain language, for example:</p>
+<pre><code class="language-text">Every weekday at 7:30, check my inbox and calendar and send me a short plan for the day.
+Run it in its own conversation. If there&#39;s nothing new, end with (pass).</code></pre>
+<ul><li><strong>Run it in its own conversation (<code>freshSession</code>).</strong> The routine gets its own T3 thread, so overnight runs never clutter your main chat; the main chat shows one report line (<strong>Completed</strong>, <strong>Passed quietly</strong>, <strong>Failed</strong>, <strong>Needs attention</strong>) with an <strong>Open</strong> button.</li><li><strong>Set your timezone.</strong> Schedules use <strong>Settings → Timezone</strong>, which defaults to the server&#39;s own timezone. On a server or NAS set to UTC, pick yours there so 7:30 means 7:30 where you are.</li><li><strong>Quiet days stay quiet.</strong> A run that ends with <code>(pass)</code> is recorded as <strong>Passed quietly</strong>, with no push and no in-app alert.</li><li><strong>Keep its place between runs.</strong> Fresh sessions don&#39;t remember the last run, so a routine saves a short progress note with <code>routine_progress_save</code> and reads it back with <code>routine_progress_read</code>.</li><li><strong>Edit in place</strong> under <strong>Bot Details → Routines</strong>: title, prompt, schedule, model, fallback chain and gate script, plus <strong>Run now</strong> to test.</li></ul>
+<p>A complete, copyable example: <a href="/docs/github-daily-digest/">Schedule a daily GitHub repo digest</a>.</p>
+<h2 id="spend-zero-tokens-when-nothing-changed">Spend zero tokens when nothing changed</h2>
+<p>A <strong>Zero-Token Gate Script</strong> is a shell command T3 Code runs before each timed run, in the routine&#39;s worktree (or the project folder), with a 60-second limit. Exit <code>0</code> to wake the Bot; exit with anything else to skip the run without starting a model.</p>
+<pre><code class="language-sh"># Wake the Bot only when this checkout has uncommitted changes.
+test -n &quot;$(git status --porcelain)&quot;</code></pre>
+<p>A gate that remembers a cursor keeps it in a file in the Bot&#39;s folder, such as <code>.bot/gate-release-etag</code>; <a href="/docs/routines/#zero-token-gate-scripts">Routines → Zero-Token Gate Scripts</a> has a full example. Timeouts and launch errors skip the run too (it fails closed), and <strong>Run now</strong> and webhook routines bypass the gate. Gate scripts need a T3 Code version with gate support.</p>
+<h2 id="keep-runs-alive-when-a-plan-runs-out">Keep runs alive when a plan runs out</h2>
+<p>Unattended runs shouldn&#39;t fail because one provider hits a limit at night. In <strong>Bot Details → Routines → Advanced</strong>, give the routine a <strong>Fallback Model Chain</strong> of up to 6 models across up to 3 provider families, for example Claude → Codex → a local Ollama model. On a capacity failure the run moves to the next model; <strong>Last failover</strong> shows what happened. Using the plans you already pay for: <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions</a>.</p>
+<h2 id="get-routine-alerts-on-your-phone">Get routine alerts on your phone</h2>
+<ol><li><strong>Turn on remote access.</strong> In <strong>Settings → Remote access</strong>, Tailscale gives the home machine a private, fixed <code>https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net</code> address; a Cloudflare link or your own domain with Cloudflare Access work too. Never open the port to the internet without one of them.</li><li><strong>Install the phone app.</strong> Choose <strong>Get Threebot for mobile</strong> in the account menu, scan the QR code, add Threebot to your Home Screen, then turn on <strong>Settings → Notifications → Push notifications</strong> and select <strong>Send test</strong>. Full walkthrough: <a href="/docs/phone-access/">Use T3 Code from your phone</a>.</li><li><strong>Turn on the routine&#39;s alerts.</strong> Routines in their own conversation start with their <strong>Finished</strong>, <strong>Failed</strong> and <strong>Waiting</strong> alerts off, so new routines never flood you. Switch on the ones you want per routine in <strong>Bot Details → Routines</strong>. A run that passes quietly never notifies.</li></ol>
+<p>Push notifications open the exact routine run, and approvals or questions from a run show up as cards you can answer from the phone.</p>
+<h2 id="check-that-it-s-healthy">Check that it&#39;s healthy</h2>
+<ul><li><code>threebot status</code> shows the version, service and remote access; <code>threebot doctor</code> finds and explains problems.</li><li><strong>Bot Details → Routines</strong> keeps up to 200 recent runs per routine, each linked to its thread. After three failures in a row, a recovery card offers <strong>Try another model</strong>, <strong>View history</strong>, <strong>Open conversation</strong> and <strong>Run now</strong>.</li><li>Logs are in <code>~/.threebot/logs/</code> (<code>gateway.log</code>, <code>update.log</code>, <code>t3-serve.log</code>).</li><li>Updates: <strong>Settings → Updates</strong> or <code>threebot update</code>. macOS and Linux installs roll back automatically if a new version doesn&#39;t start.</li></ul>
+<h2 id="faq">FAQ</h2>
+<h3 id="can-threebot-run-ai-routines-24-7-on-a-mac-mini">Can Threebot run AI routines 24/7 on a Mac mini?</h3>
+<p>Yes. Install it on the Mac mini, turn off sleep in System Settings → Energy, and enable automatic login so the launchd service starts after a reboot. Routines then run on schedule even when your laptop is closed.</p>
+<h3 id="can-i-keep-routines-running-24-7-on-a-windows-pc">Can I keep routines running 24/7 on a Windows PC?</h3>
+<p>Yes, while the PC stays on and signed in. Threebot starts from a shortcut in your Startup folder when you sign in to Windows, so set sleep to <strong>Never</strong> in Power settings and sign in again after a restart. For a box that runs unattended, a Mac mini or a Linux server is simpler.</p>
+<h3 id="can-i-run-threebot-on-truenas">Can I run Threebot on TrueNAS?</h3>
+<p>Yes, inside a Linux VM or container on the NAS rather than on the TrueNAS host itself. Install it in the guest like any Linux server, and set the guest to start when TrueNAS boots.</p>
+<h3 id="do-scheduled-routines-cost-tokens-when-nothing-has-changed">Do scheduled routines cost tokens when nothing has changed?</h3>
+<p>Not with a Zero-Token Gate Script. The script runs before each timed run, and when it exits non-zero the run is skipped without starting a model, so it spends zero tokens.</p>
+<h3 id="why-should-a-routine-run-in-its-own-conversation">Why should a routine run in its own conversation?</h3>
+<p>A routine with <code>freshSession</code> gets its own T3 thread, so each run starts from the Bot&#39;s instructions and a short progress note instead of a long chat history. Runs stay small and quick, overnight work never clutters your main chat, and quiet <code>(pass)</code> runs never notify you.</p>
+<h3 id="how-do-i-get-notified-on-my-phone-when-a-routine-finds-something">How do I get notified on my phone when a routine finds something?</h3>
+<p>Turn on remote access, install the Threebot phone app with push notifications, and switch on the routine&#39;s Finished, Failed or Waiting alerts. Runs that end with (pass) stay silent.</p>
+<h3 id="does-the-always-on-machine-need-a-gpu">Does the always-on machine need a GPU?</h3>
+<p>No. With Claude, Codex, Gemini or other hosted providers, the models run at the provider and the home machine only runs T3 Code and the Threebot gateway. You need a GPU or a fast CPU only for local models.</p>
+    </div>
+  </article>
+</main>
+
+<footer class="wrap">
+  <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
+  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
+</footer>
+<script src="/welcome/img/install-box.js" defer></script>
+<script src="/welcome/img/count.js" defer></script>
+</body>
+</html>

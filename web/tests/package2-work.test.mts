@@ -52,7 +52,7 @@ const bundle = await buildOnce({
       resolveId: (id) =>
         id.endsWith("virtual:package2-tests") ? "\0package2-tests" : undefined,
       transform: (code, id) => {
-        if (isModule(id, src + "components/ThreadFamily.tsx"))
+        if (isModule(id, src + "components/SubagentRow.tsx"))
           return code.replace(
             "  const update = useApp",
             "  globalThis.package2ChildRenders = (globalThis.package2ChildRenders ?? 0) + 1;\n  const update = useApp",
@@ -651,6 +651,78 @@ test("child task stop uses authoritative subagent ID and preserves remote target
   });
   assert.equal(button("Stop task"), undefined);
   assert.match(host.textContent, /Task finished/);
+});
+
+test("parked idle subagent displays as Waiting without becoming cancellable or holding background work open", async () => {
+  const bot = {
+    slug: "lab",
+    name: "Lab",
+    mainThreadId: "work",
+    workspaceRoot: "/generic/lab",
+    color: "teal",
+    shape: "blob",
+  };
+  const baseItem = {
+    id: "row-parked",
+    subagentId: "swarm-1",
+    runId: "run-1",
+    status: "idle",
+    parked: true,
+    title: "Swarm worker",
+    updatedAt: "2026-01-01T00:00:00Z",
+    childThreadId: null,
+  };
+  useApp.setState({ bots: { lab: bot }, threadData: {} });
+  await render(SubagentRow, { bot, parentThreadId: "work", item: baseItem });
+  assert.equal(host.querySelector("[data-subagent-status]")?.getAttribute("data-subagent-status"), "waiting");
+  assert.match(host.textContent, /Waiting/);
+  assert.equal(host.querySelector(".text-attention"), null, "parked idle subagent must use muted styling, not user-attention amber");
+  assert.notEqual(host.querySelector("[data-avatar-state]")?.getAttribute("data-avatar-state"), "waiting", "parked idle subagent must not trigger waiting user-attention avatar pose");
+  assert.equal(host.querySelector("[data-avatar-state]")?.getAttribute("data-avatar-state"), "idle");
+  assert.equal(button("Stop task"), undefined, "parked idle subagent must not appear cancellable");
+
+  // Unparked idle subagent displays as Idle and is not cancellable.
+  await render(SubagentRow, { bot, parentThreadId: "work", item: { ...baseItem, id: "row-idle", subagentId: "swarm-2", parked: undefined } });
+  assert.equal(host.querySelector("[data-subagent-status]")?.getAttribute("data-subagent-status"), "idle");
+  assert.match(host.textContent, /Idle/);
+  assert.equal(host.querySelector(".text-attention"), null);
+  assert.equal(button("Stop task"), undefined);
+
+  // Live subagent update clearing parked flag reverts display to Idle.
+  await act(async () => {
+    useApp.setState({
+      bots: { lab: bot },
+      threadData: {
+        work: {
+          subagents: {
+            "swarm-1": { id: "swarm-1", title: "Swarm worker", status: "idle", updatedAt: "2026-01-02T00:00:00Z", childThreadId: null, result: null, startedAt: null, completedAt: null },
+          },
+        },
+      },
+    });
+  });
+  await render(SubagentRow, { bot, parentThreadId: "work", item: baseItem });
+  assert.equal(host.querySelector("[data-subagent-status]")?.getAttribute("data-subagent-status"), "idle");
+  assert.match(host.textContent, /Idle/);
+  assert.equal(button("Stop task"), undefined);
+
+  // Genuinely waiting subagent displays Waiting with attention styling AND remains cancellable.
+  await act(async () => {
+    useApp.setState({ bots: { lab: bot }, threadData: {} });
+  });
+  await render(SubagentRow, { bot, parentThreadId: "work", item: { ...baseItem, id: "row-waiting", subagentId: "swarm-3", status: "waiting", parked: undefined } });
+  assert.equal(host.querySelector("[data-subagent-status]")?.getAttribute("data-subagent-status"), "waiting");
+  assert.ok(host.querySelector(".text-attention"), "genuinely waiting subagent gets attention styling");
+  assert.equal(host.querySelector("[data-avatar-state]")?.getAttribute("data-avatar-state"), "waiting");
+  assert.ok(button("Stop task"), "genuinely waiting subagent remains cancellable");
+
+  // Projection decoding preserves parked while keeping background=false for parked idle children.
+  const work = decodeWorkProjection({
+    ...p,
+    subagents: [{ id: "swarm-1", status: "idle", parked: true }],
+  });
+  assert.equal(work.background, false);
+  assert.deepEqual(work.children, [{ id: "swarm-1", status: "idle", parked: true }]);
 });
 
 test("projection-only child tasks appear once and keep their real ID", () => {

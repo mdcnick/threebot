@@ -53,7 +53,26 @@ export type FeedbackProposalRow = {
   error: string | null;
   createdAt: string;
   updatedAt: string;
+  /** The Threebot version the user runs that first contained the fix for `issueNumber`. */
+  shippedInVersion?: string | null;
+  shippedNotifiedAt?: string | null;
+  shippedAck?: FeedbackShippedAck | null;
+  /** The fix commit (abbreviated) behind `shippedInVersion`, from the manifest. */
+  shippedSha?: string | null;
+  /** Open issues that looked like the same report when it was proposed (JSON-decoded). */
+  duplicates?: FeedbackDuplicate[] | null;
 };
+
+export type FeedbackShippedAck = "fixed" | "still_broken" | "dismissed";
+export type FeedbackDuplicate = { number: number; title: string; url: string };
+
+const FEEDBACK_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ["shipped_in_version", "TEXT"],
+  ["shipped_notified_at", "TEXT"],
+  ["shipped_ack", "TEXT"],
+  ["shipped_sha", "TEXT"],
+  ["duplicates", "TEXT"],
+];
 
 export function createDatabase(dbPath: string) {
   mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -165,6 +184,21 @@ export function createDatabase(dbPath: string) {
     CREATE INDEX IF NOT EXISTS idx_feedback_proposals_thread_updated ON feedback_proposals (thread_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_feedback_proposals_status_updated ON feedback_proposals (status, updated_at DESC);
   `);
+  migrateFeedbackColumns();
+
+  // Additive, idempotent: columns newer releases added to feedback_proposals. Older releases ignore them.
+  function migrateFeedbackColumns() {
+    const have = new Set((db.prepare("PRAGMA table_info(feedback_proposals)").all() as Array<{ name: string }>).map((col) => col.name));
+    for (const [name, type] of FEEDBACK_ADDED_COLUMNS) {
+      if (have.has(name)) continue;
+      try {
+        db.exec(`ALTER TABLE feedback_proposals ADD COLUMN ${name} ${type}`);
+      } catch (error) {
+        // Another process may have added it between the check and the ALTER.
+        if (!/duplicate column/i.test(String((error as Error)?.message))) throw error;
+      }
+    }
+  }
 
   function transaction<T>(fn: () => T): T {
     db.exec("BEGIN IMMEDIATE");
@@ -323,6 +357,17 @@ export function createDatabase(dbPath: string) {
     kind: "bug" | "feature" | "feedback"; title: string; body: string; repo: string;
     status: "pending" | "sent" | "dismissed"; issue_url: string | null; issue_number: number | null;
     error: string | null; created_at: string; updated_at: string;
+    shipped_in_version?: string | null; shipped_notified_at?: string | null; shipped_ack?: string | null; shipped_sha?: string | null; duplicates?: string | null;
+  };
+  const SHIPPED_ACKS = new Set<FeedbackShippedAck>(["fixed", "still_broken", "dismissed"]);
+  const parseDuplicates = (raw: string | null | undefined): FeedbackDuplicate[] | null => {
+    if (!raw) return null;
+    try {
+      const list = JSON.parse(raw) as unknown;
+      return Array.isArray(list) ? list.filter((d): d is FeedbackDuplicate => Boolean(d) && typeof d.number === "number" && typeof d.title === "string" && typeof d.url === "string").slice(0, 5) : null;
+    } catch {
+      return null;
+    }
   };
   const mapFeedbackRow = (row: RawFeedbackRow): FeedbackProposalRow => ({
     id: row.id,
@@ -339,12 +384,17 @@ export function createDatabase(dbPath: string) {
     error: row.error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    shippedInVersion: row.shipped_in_version ?? null,
+    shippedNotifiedAt: row.shipped_notified_at ?? null,
+    shippedSha: row.shipped_sha ?? null,
+    shippedAck: row.shipped_ack && SHIPPED_ACKS.has(row.shipped_ack as FeedbackShippedAck) ? row.shipped_ack as FeedbackShippedAck : null,
+    duplicates: parseDuplicates(row.duplicates),
   });
 
   function saveFeedbackProposal(row: FeedbackProposalRow): FeedbackProposalRow {
     db.prepare(`
-      INSERT INTO feedback_proposals (id, thread_id, bot_slug, bot_name, kind, title, body, repo, status, issue_url, issue_number, error, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO feedback_proposals (id, thread_id, bot_slug, bot_name, kind, title, body, repo, status, issue_url, issue_number, error, created_at, updated_at, duplicates)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         body = excluded.body,
@@ -356,6 +406,7 @@ export function createDatabase(dbPath: string) {
     `).run(
       row.id, row.threadId, row.botSlug, row.botName, row.kind, row.title, row.body, row.repo,
       row.status, row.issueUrl, row.issueNumber, row.error, row.createdAt, row.updatedAt,
+      row.duplicates?.length ? JSON.stringify(row.duplicates.slice(0, 5)) : null,
     );
     return row;
   }
@@ -380,6 +431,48 @@ export function createDatabase(dbPath: string) {
     params.push(capped);
     const rows = db.prepare(`SELECT * FROM feedback_proposals ${where} ORDER BY updated_at DESC LIMIT ?`).all(...params) as RawFeedbackRow[];
     return rows.map(mapFeedbackRow);
+  }
+
+  /** Every proposal filed as a GitHub issue (a hidden "Filed" receipt included): the candidates for "shipped". */
+  function listFiledFeedback(limit = 500): FeedbackProposalRow[] {
+    const capped = Math.max(1, Math.min(2000, Number(limit) || 500));
+    const rows = db.prepare("SELECT * FROM feedback_proposals WHERE issue_number IS NOT NULL ORDER BY updated_at DESC LIMIT ?").all(capped) as RawFeedbackRow[];
+    return rows.map(mapFeedbackRow);
+  }
+
+  /** Shipped reports the user hasn't answered yet, newest first; one thread's, or all of them. */
+  function listShippedFeedback({ threadId, limit = 50 }: { threadId?: string; limit?: number } = {}): FeedbackProposalRow[] {
+    const capped = Math.max(1, Math.min(200, Number(limit) || 50));
+    const params: Array<string | number> = [];
+    let where = "issue_number IS NOT NULL AND shipped_in_version IS NOT NULL AND shipped_ack IS NULL";
+    if (threadId) {
+      where += " AND thread_id = ?";
+      params.push(threadId);
+    }
+    params.push(capped);
+    const rows = db.prepare(`SELECT * FROM feedback_proposals WHERE ${where} ORDER BY shipped_notified_at DESC, updated_at DESC LIMIT ?`).all(...params) as RawFeedbackRow[];
+    return rows.map(mapFeedbackRow);
+  }
+
+  /**
+   * Record that the user's build contains the fix. Fires once: a report that already has a version keeps
+   * it, unless the user said it was still broken and a new fix commit landed since (then it asks again).
+   * The same commit reappearing under another version (a Nightly fix promoted to Stable, a pruned Nightly
+   * tag) is not a new fix.
+   */
+  function markFeedbackShipped(id: string, version: string, sha: string | null = null, at: string = new Date().toISOString()): boolean {
+    const result = db.prepare(`
+      UPDATE feedback_proposals
+      SET shipped_in_version = ?, shipped_sha = ?, shipped_notified_at = ?, shipped_ack = NULL
+      WHERE id = ? AND (shipped_in_version IS NULL OR (shipped_ack = 'still_broken' AND ? IS NOT NULL AND shipped_sha IS NOT ?))
+    `).run(version, sha, at, id, sha, sha);
+    return Number(result.changes) > 0;
+  }
+
+  function ackFeedbackShipped(id: string, ack: FeedbackShippedAck, at: string = new Date().toISOString()): FeedbackProposalRow | null {
+    if (!SHIPPED_ACKS.has(ack)) throw Object.assign(new Error("Unknown answer."), { status: 400 });
+    db.prepare("UPDATE feedback_proposals SET shipped_ack = ?, updated_at = ? WHERE id = ? AND shipped_in_version IS NOT NULL").run(ack, at, id);
+    return getFeedbackProposal(id);
   }
 
   function dismissAllPendingFeedback(updatedAt: string = new Date().toISOString()) {
@@ -460,6 +553,10 @@ export function createDatabase(dbPath: string) {
     saveFeedbackProposal,
     getFeedbackProposal,
     listFeedbackProposals,
+    listFiledFeedback,
+    listShippedFeedback,
+    markFeedbackShipped,
+    ackFeedbackShipped,
     dismissAllPendingFeedback,
     migrateFromJson,
     close: () => db.close(),

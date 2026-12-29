@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 import { MessageChannel } from "node:worker_threads";
@@ -29,10 +29,15 @@ const bundle = await buildOnce({
       export { ChatAttachmentList } from ${JSON.stringify(src + "components/ChatAttachments.tsx")};
       export { useFileSize, useWorkspaceAssetUrl } from ${JSON.stringify(src + "components/FileCard.tsx")};
       export { t3 } from ${JSON.stringify(src + "lib/t3.ts")};` : undefined }],
-  ssr: { noExternal: true }, build: { ssr: "virtual:image-viewer", write: false },
+  ssr: { noExternal: true }, build: { ssr: "virtual:image-viewer", write: false, rollupOptions: { output: { entryFileNames: "components.mjs", chunkFileNames: "[name]-[hash].mjs" } } },
 });
 const directory = await mkdtemp(join(tmpdir(), "bot-image-viewer-"));
-const filename = join(directory, "components.mjs"); await writeFile(filename, entryChunk(bundle).code);
+for (const output of bundle.output) {
+  const outPath = join(directory, output.fileName);
+  await mkdir(dirname(outPath), { recursive: true });
+  await writeFile(outPath, output.type === "chunk" ? output.code : output.source);
+}
+const filename = join(directory, "components.mjs");
 const { createElement: h, act, StrictMode, createRoot, ImageViewer, MessageImages, WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer, ChatAttachmentList, useFileSize, useWorkspaceAssetUrl, t3 } = await import(pathToFileURL(filename).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(directory, { recursive: true }); });
 

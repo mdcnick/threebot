@@ -4,6 +4,7 @@ import type { MermaidConfig } from "mermaid";
 import { MermaidCard, type MermaidSource } from "./MermaidCard";
 import type { HtmlRenderThemeTokens } from "../lib/htmlRenderProtocol";
 import { useHtmlRenderTheme } from "../lib/useHtmlRenderTheme";
+import { sanitizeMermaidSvg } from "../lib/mermaidSanitize";
 import { buildMermaidConfig } from "../lib/mermaidTheme";
 import { usePinchZoom } from "../lib/pinchZoom";
 import { MermaidExportBar } from "./MermaidExportBar";
@@ -23,10 +24,11 @@ export function renderMermaid(source: string, theme: Theme | HtmlRenderThemeToke
     const config: MermaidConfig = typeof theme === "string"
       ? {
           startOnLoad: false, securityLevel: "strict", htmlLabels: false,
+          flowchart: { htmlLabels: false }, class: { htmlLabels: false },
           suppressErrorRendering: true, maxTextSize: 20000, maxEdges: 300,
           theme: theme === "dark" ? "dark" : "neutral", themeVariables: { dropShadow: "none" }, look: "classic", layout: "dagre", logLevel: "fatal",
           fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif",
-          secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges", "suppressErrorRendering", "htmlLabels", "flowchart", "themeCSS", "themeVariables", "theme", "fontFamily", "dompurifyConfig", "look", "layout"],
+          secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges", "suppressErrorRendering", "htmlLabels", "flowchart", "class", "themeCSS", "themeVariables", "theme", "fontFamily", "dompurifyConfig", "look", "layout"],
         }
       : buildMermaidConfig(theme);
     mermaid.initialize(config);
@@ -39,24 +41,7 @@ export function renderMermaid(source: string, theme: Theme | HtmlRenderThemeToke
     try {
       const { svg } = await mermaid.render(id, source, staging);
       signal?.throwIfAborted();
-      const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
-      if (parsed.querySelector("parsererror") || parsed.documentElement.localName !== "svg") throw new Error("Invalid diagram output.");
-      // Keep generated SVG styles and fragment markers, but remove external CSS loads.
-      const unsafeCss = (css: string) => /\\|@(?:import|font-face|namespace|document|charset)\b|expression\s*\(|(?:behavior|-moz-binding)\s*:/i.test(css)
-        || /url\s*\(/i.test(css.replace(/url\(\s*["']?#[\w:.-]+["']?\s*\)/gi, ""));
-      for (const element of parsed.querySelectorAll("*")) {
-        if (element.localName === "style" && unsafeCss(element.textContent ?? "")) element.remove();
-        for (const attribute of [...element.attributes]) {
-          if ((attribute.name === "style" || /url\s*\(/i.test(attribute.value)) && unsafeCss(attribute.value)) element.removeAttributeNode(attribute);
-        }
-      }
-      const clean = purifier.sanitize(parsed.documentElement.outerHTML, {
-        USE_PROFILES: { svg: true, svgFilters: true }, RETURN_TRUSTED_TYPE: false,
-        FORBID_TAGS: ["a", "foreignObject", "script", "iframe", "object", "embed", "image", "use", "feImage", "animate", "animateMotion", "animateTransform", "set"],
-        FORBID_ATTR: ["href", "xlink:href", "target", "tabindex"],
-      });
-      if (!clean.includes("<svg")) throw new Error("Diagram output was unavailable.");
-      return clean;
+      return sanitizeMermaidSvg(svg, purifier);
     } finally { staging.remove(); }
   });
   queue = result.catch(() => {});

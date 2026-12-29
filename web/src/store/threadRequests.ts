@@ -1,6 +1,7 @@
 import { environmentPrefix, environmentT3, threadClient, threadTarget } from "../lib/t3";
 import { t3AppLink } from "../lib/botThreads";
 import { handoffOptions, linkAnswerPayload, linkFailureMessage, type HandoffOption, type LinkAnswer, type PeerLink } from "../lib/t3Cards";
+import { machineSigns } from "./authSlice";
 import { get } from "./context";
 import { parsePeerLinks } from "./threadHelpers";
 
@@ -81,11 +82,15 @@ export function t3ThreadHref(threadId: string): string | null {
   return environmentId ? t3AppLink(environmentId, target.threadId, typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches) : null;
 }
 
+/** Signs a file's address on its own machine. One that can't sign is never asked, and an address that comes after it stopped is dropped; a view asks again once it can. */
 export async function assetUrl(resource: Record<string, unknown>, environmentId?: string) {
   const target = typeof resource.threadId === "string" ? threadTarget(resource.threadId) : null;
   if (environmentId && target?.environmentId && environmentId !== target.environmentId) throw new Error("The file belongs to a different machine");
   const scope = environmentId ?? target?.environmentId;
+  const checkSigns = () => { if (!machineSigns(scope)) throw new Error("This machine isn't paired directly, so it can't sign files"); };
+  checkSigns();
   const { relativeUrl } = await environmentT3(scope).call("assets.createUrl", { resource: target ? { ...resource, threadId: target.threadId } : resource });
+  checkSigns();
   return `${environmentPrefix(scope)}${relativeUrl}`;
 }
 

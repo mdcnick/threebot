@@ -10,10 +10,13 @@
 // `.botapp/adopted.json` lists the adopted folders, so discovery finds Bots outside BOTS_ROOT. Each entry
 // remembers what adoption added, so "Turn back into a plain project" can take exactly that away again.
 import { execFile } from "node:child_process";
-import { existsSync, promises as fs } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { constants, existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { MANAGED_END, MANAGED_START } from "./bot-template.mts";
+import { locateManaged, MANAGED_END, MANAGED_START } from "./bot-template.mts";
+import { assertInside } from "./fs-safe.mts";
 import { withFileLock } from "./file-lock.mts";
+import { isPathInside, writeInside } from "./fs-safe.mts";
 
 /** Which machine the folder is on. Only this machine for now; the field is there for adopting elsewhere later. */
 export const LOCAL_ENVIRONMENT = "local";
@@ -31,6 +34,21 @@ export type AdoptedFile = {
   originals?: Record<string, unknown>;
 };
 
+/** One instruction file mirrored into an adopted Bot's active thread child dir or git worktree. */
+export type AdoptedMirrorFile = {
+  path: typeof CLAUDE_FILE | typeof CODEX_FILE;
+  mode: "created" | "merged" | "skipped";
+};
+
+/** Mirrored instructions written into a subdirectory or linked git worktree for an adopted Bot's main thread. */
+export type AdoptedMirror = {
+  /** Canonical directory path where instructions were mirrored. */
+  dir: string;
+  /** The repo's exclude file and this folder's path inside the repo; null when not in a git repo. */
+  git: { exclude: string; prefix: string } | null;
+  files: AdoptedMirrorFile[];
+};
+
 export type AdoptedBot = {
   slug: string;
   /** The project folder, as T3 knows it. */
@@ -45,6 +63,8 @@ export type AdoptedBot = {
   createdDirs: string[];
   /** Whether adoption added this folder to Codex's trusted projects. */
   codexTrust: boolean;
+  /** Active thread child dirs or git worktrees where instructions were mirrored, so undo cleans them up too. */
+  mirrors?: AdoptedMirror[];
 };
 
 const failure = (message: string, status = 409) => Object.assign(new Error(message), { status });
@@ -53,6 +73,30 @@ const failure = (message: string, status = 409) => Object.assign(new Error(messa
 
 export function adoptedRegistryFile(botsRoot: string) {
   return path.join(botsRoot, ".botapp", ADOPTED_REGISTRY);
+}
+
+function normalizeMirrors(value: unknown): AdoptedMirror[] {
+  if (!Array.isArray(value)) return [];
+  const out: AdoptedMirror[] = [];
+  for (const item of value) {
+    const raw = item as Partial<AdoptedMirror> | null;
+    if (!raw || typeof raw !== "object" || typeof raw.dir !== "string" || !path.isAbsolute(raw.dir) || raw.dir.includes("\0")) continue;
+    const rawGit = raw.git as { exclude?: unknown; prefix?: unknown } | null | undefined;
+    const git = rawGit && typeof rawGit === "object" && typeof rawGit.exclude === "string" && path.isAbsolute(rawGit.exclude) && typeof rawGit.prefix === "string"
+      ? { exclude: rawGit.exclude, prefix: rawGit.prefix }
+      : null;
+    const files: AdoptedMirrorFile[] = [];
+    if (Array.isArray(raw.files)) {
+      for (const file of raw.files) {
+        const f = file as Partial<AdoptedMirrorFile> | null;
+        if (!f || (f.path !== CLAUDE_FILE && f.path !== CODEX_FILE)) continue;
+        if (f.mode !== "created" && f.mode !== "merged" && f.mode !== "skipped") continue;
+        files.push({ path: f.path, mode: f.mode });
+      }
+    }
+    out.push({ dir: raw.dir, git, files });
+  }
+  return out;
 }
 
 /** The adopted Bots on record. An unreadable file is an error, never an empty list: that would hide Bots. */
@@ -65,24 +109,56 @@ export async function readAdopted(botsRoot: string): Promise<AdoptedBot[]> {
   return list.filter((entry): entry is AdoptedBot => {
     const e = entry as Partial<AdoptedBot> | null;
     return Boolean(e && typeof e.slug === "string" && typeof e.path === "string" && path.isAbsolute(e.path));
-  }).map((entry) => ({ ...entry, environmentId: entry.environmentId || LOCAL_ENVIRONMENT, files: entry.files ?? [], createdDirs: entry.createdDirs ?? [], codexTrust: Boolean(entry.codexTrust), git: entry.git ?? null }));
+  }).map((entry) => {
+    const mirrors = normalizeMirrors(entry.mirrors);
+    const { mirrors: _ignored, ...rest } = entry;
+    return {
+      ...rest,
+      environmentId: entry.environmentId || LOCAL_ENVIRONMENT,
+      files: entry.files ?? [],
+      createdDirs: entry.createdDirs ?? [],
+      codexTrust: Boolean(entry.codexTrust),
+      git: entry.git ?? null,
+      ...(mirrors.length ? { mirrors } : {}),
+    };
+  });
 }
 
 async function writeAdopted(botsRoot: string, bots: AdoptedBot[]) {
   const file = adoptedRegistryFile(botsRoot);
   await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(`${file}.tmp`, JSON.stringify({ version: 1, bots }, null, 2) + "\n");
-  await fs.rename(`${file}.tmp`, file);
+  const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await fs.writeFile(temp, JSON.stringify({ version: 1, bots }, null, 2) + "\n");
+    await fs.rename(temp, file);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export async function registerAdopted(botsRoot: string, entry: AdoptedBot) {
-  const bots = await readAdopted(botsRoot);
-  if (bots.some((bot) => bot.slug === entry.slug || samePath(bot.path, entry.path))) throw failure("That project is already a Bot.");
-  await writeAdopted(botsRoot, [...bots, entry]);
+  await withFileLock(adoptedRegistryFile(botsRoot), async () => {
+    const bots = await readAdopted(botsRoot);
+    const realEntry = await fs.realpath(entry.path).catch(() => entry.path);
+    for (const bot of bots) {
+      if (bot.slug === entry.slug) throw failure("That project is already a Bot.");
+      const realBot = await fs.realpath(bot.path).catch(() => bot.path);
+      if (samePath(bot.path, entry.path) || samePath(realBot, realEntry)) {
+        throw failure("That project is already a Bot.");
+      }
+      if ((bot.mirrors ?? []).some((mirror) => samePath(mirror.dir, entry.path) || samePath(mirror.dir, realEntry))) {
+        throw failure("That folder is currently in use as a mirrored workspace for another Bot.");
+      }
+    }
+    await writeAdopted(botsRoot, [...bots, entry]);
+  });
 }
 
 export async function unregisterAdopted(botsRoot: string, slug: string) {
-  await writeAdopted(botsRoot, (await readAdopted(botsRoot)).filter((bot) => bot.slug !== slug));
+  await withFileLock(adoptedRegistryFile(botsRoot), async () => {
+    await writeAdopted(botsRoot, (await readAdopted(botsRoot)).filter((bot) => bot.slug !== slug));
+  });
 }
 
 export function samePath(a: string, b: string) {
@@ -100,7 +176,7 @@ export function within(parent: string, child: string) {
 export type Git = (cwd: string, args: string[]) => Promise<string>;
 /** Runs the machine's git. Errors carry git's exit code, or ENOENT when git isn't installed. */
 export const runGit: Git = (cwd, args) => new Promise((resolve, reject) => {
-  execFile("git", ["-C", cwd, ...args], { timeout: 15_000, maxBuffer: 8 << 20, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }, (error, stdout) => error ? reject(error) : resolve(stdout));
+  execFile("git", ["-C", cwd, ...args], { timeout: 15_000, maxBuffer: 8 << 20, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }, (error, stdout) => error ? reject(error) : resolve(stdout));
 });
 
 /** The repo around `dir`: its exclude file and `dir`'s path inside it. Null when `dir` isn't in a git repo. */
@@ -109,8 +185,8 @@ export async function gitRepo(dir: string, git: Git = runGit): Promise<AdoptedBo
   try { out = await git(dir, ["rev-parse", "--show-toplevel", "--git-path", "info/exclude"]); }
   catch (error) {
     const e = error as Error & { code?: unknown };
-    // 128: not a repo. Anything else (git missing, a broken repo) must not pass for "no repo".
-    if (e.code === 128) return null;
+    // Only treat a failure as "no repo" when there is genuinely no `.git` marker up the tree.
+    // A missing git binary, dubious-ownership error, or broken `.git` repo must fail closed.
     if (!(await hasGitMarker(dir))) return null;
     throw failure(e.code === "ENOENT" ? "This project is a git repo, but git isn't installed on this machine." : `Couldn't read this project's git repo: ${e.message}`);
   }
@@ -138,6 +214,163 @@ export async function trackedPaths(dir: string, paths: string[], git: Git = runG
 
 const EXCLUDE_START = (slug: string) => `# threebot:${slug}:start (added when this folder became a Bot; removed when it stops being one)`;
 const EXCLUDE_END = (slug: string) => `# threebot:${slug}:end`;
+/** Separate exclude block key for mirrored thread dirs so skill sync and mirror sync never clobber each other. */
+export const mirrorExcludeKey = (slug: string) => `${slug}:mirrors`;
+
+/** The worktree root and shared git common dir for `dir`, or null when `dir` is not in a git repo. Throws on transient git failures inside a repo. */
+async function gitWorktreeInfo(dir: string, git: Git = runGit): Promise<{ toplevel: string; commonDir: string } | null> {
+  let out: string;
+  try {
+    out = await git(dir, ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-common-dir"]);
+  } catch (error) {
+    if (!(await hasGitMarker(dir))) return null;
+    throw error;
+  }
+  const [inside, top, common] = out.split("\n").map((line) => line.trim());
+  if (inside !== "true" || !top || !common) return null;
+  const [toplevel, commonDir] = await Promise.all([
+    fs.realpath(path.resolve(dir, top)),
+    fs.realpath(path.resolve(dir, common)),
+  ]);
+  return { toplevel, commonDir };
+}
+
+/** Verified mirror destination bound to its directory identity to guard against TOCTOU swaps. */
+export type VerifiedMirrorDir = {
+  dir: string;
+  realAdoption: string;
+  kind: "subdir" | "worktree";
+  dev: number;
+  ino: number;
+};
+
+/**
+ * Verifies that `candidateDir` is an existing directory safe to mirror an adopted Bot's instructions into:
+ * either a legitimate subdirectory of `adoptionPath` (outside `.bot/` and `.git/`), or a separate git
+ * worktree sharing the same git repository (`--git-common-dir` matching `adoptionPath`, scoped to the
+ * adopted package's relative path in a monorepo). Returns verified path + directory identity, or null.
+ */
+export async function inspectAllowedMirrorDir(
+  adoptionPath: string,
+  candidateDir: string,
+  git: Git = runGit,
+): Promise<VerifiedMirrorDir | null> {
+  if (typeof candidateDir !== "string" || !candidateDir.trim() || candidateDir.includes("\0") || !path.isAbsolute(candidateDir)) {
+    return null;
+  }
+  if (typeof adoptionPath !== "string" || !adoptionPath.trim() || adoptionPath.includes("\0") || !path.isAbsolute(adoptionPath)) {
+    return null;
+  }
+  let realAdoption: string;
+  let realCandidate: string;
+  let dirStat: Awaited<ReturnType<typeof fs.lstat>>;
+  try {
+    const [adoptionStat, candidateStat] = await Promise.all([fs.stat(adoptionPath), fs.stat(candidateDir)]);
+    if (!adoptionStat.isDirectory() || !candidateStat.isDirectory()) return null;
+    [realAdoption, realCandidate] = await Promise.all([fs.realpath(adoptionPath), fs.realpath(candidateDir)]);
+    dirStat = await fs.lstat(realCandidate);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  if (samePath(realAdoption, realCandidate)) return null;
+  // 1. Subdirectory of the adopted project itself (e.g., Scratch per-thread folder), excluding internal metadata dirs.
+  if (isPathInside(realAdoption, realCandidate, { allowRoot: false })) {
+    if (isPathInside(path.join(realAdoption, ADOPTED_DATA), realCandidate, { allowRoot: true })) return null;
+    if (isPathInside(path.join(realAdoption, ".git"), realCandidate, { allowRoot: true })) return null;
+    return { dir: realCandidate, realAdoption, kind: "subdir", dev: dirStat.dev, ino: dirStat.ino };
+  }
+  // 2. Separate git worktree of the exact same git repository (matching --git-common-dir, distinct worktree root).
+  // For a monorepo subproject (`adoptionRel !== ""`), scope mirrors to that same subproject path inside the worktree.
+  const [adoptionGit, candidateGit] = await Promise.all([
+    gitWorktreeInfo(realAdoption, git),
+    gitWorktreeInfo(realCandidate, git),
+  ]);
+  if (
+    adoptionGit && candidateGit
+    && samePath(adoptionGit.commonDir, candidateGit.commonDir)
+    && !samePath(adoptionGit.toplevel, candidateGit.toplevel)
+  ) {
+    const adoptionRel = path.relative(adoptionGit.toplevel, realAdoption);
+    if (adoptionRel) {
+      const expectedScope = path.join(candidateGit.toplevel, adoptionRel);
+      if (!isPathInside(expectedScope, realCandidate, { allowRoot: true })) return null;
+    }
+    return { dir: realCandidate, realAdoption, kind: "worktree", dev: dirStat.dev, ino: dirStat.ino };
+  }
+  return null;
+}
+
+/**
+ * Verifies that `candidateDir` is an existing directory safe to mirror an adopted Bot's instructions into,
+ * returning its canonical realpath or null if it is the root itself, missing, disallowed, or unreadable.
+ */
+export async function resolveAllowedMirrorDir(
+  adoptionPath: string,
+  candidateDir: string,
+  git: Git = runGit,
+): Promise<string | null> {
+  try {
+    return (await inspectAllowedMirrorDir(adoptionPath, candidateDir, git))?.dir ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Re-verifies that a mirror directory's realpath and (dev, ino) identity have not been swapped. */
+export async function assertMirrorDirUnchanged(verified: VerifiedMirrorDir) {
+  const stat = await fs.lstat(verified.dir);
+  if (stat.isSymbolicLink() || !stat.isDirectory() || stat.dev !== verified.dev || stat.ino !== verified.ino) {
+    throw failure(`Mirror directory ${verified.dir} changed before write/cleanup.`, 409);
+  }
+}
+
+/** Atomically writes a mirrored instruction file, anchoring subdirectories to `realAdoption` to block symlink swaps. */
+export async function writeMirrorFileSafe(
+  verified: VerifiedMirrorDir,
+  name: typeof CLAUDE_FILE | typeof CODEX_FILE,
+  content: string,
+) {
+  await assertMirrorDirUnchanged(verified);
+  if (verified.kind === "subdir") {
+    const rel = path.relative(verified.realAdoption, path.join(verified.dir, name));
+    await writeInside(verified.realAdoption, rel, content, { createDirs: false });
+  } else {
+    await writeInside(verified.dir, name, content, { createDirs: false });
+  }
+}
+
+/** Updates `.git/info/exclude` blocks for mirrored thread dirs and clears stale blocks from removed exclude files. */
+export async function syncMirrorExcludes(
+  slug: string,
+  mirrors: readonly AdoptedMirror[],
+  previousExcludeFiles: Iterable<string> = [],
+) {
+  const key = mirrorExcludeKey(slug);
+  const grouped = new Map<string, Set<string>>();
+  for (const mirror of mirrors) {
+    if (!mirror.git) continue;
+    for (const file of mirror.files) {
+      if (file.mode === "skipped") continue;
+      let set = grouped.get(mirror.git.exclude);
+      if (!set) {
+        set = new Set<string>();
+        grouped.set(mirror.git.exclude, set);
+      }
+      set.add(excludePattern(mirror.git.prefix, file.path));
+    }
+  }
+  for (const [excludeFile, patterns] of grouped) {
+    await writeExcludeBlock(excludeFile, key, [...patterns].sort());
+  }
+  const stale = new Set<string>();
+  for (const excludeFile of previousExcludeFiles) {
+    if (excludeFile && !grouped.has(excludeFile)) stale.add(excludeFile);
+  }
+  for (const excludeFile of stale) {
+    await removeExcludeBlock(excludeFile, key);
+  }
+}
 
 /** One exclude pattern for a path inside the repo, anchored and with git's special characters escaped. */
 export function excludePattern(prefix: string, relative: string) {
@@ -192,6 +425,11 @@ export const CONFIG_FILES = { mcp: ".mcp.json", claude: ".claude/settings.local.
  * tracked, so the bridge finds them even when the repo tracks `.mcp.json` and adoption skipped it.
  */
 export const BRIDGE_CONFIG = `${ADOPTED_DATA}/mcp.json`;
+/**
+ * Server names synced into T3 Code's per-project MCP settings for this Bot (contains no secrets).
+ * The Antigravity stdio bridge reads it inside T3 sessions to skip servers T3 already injects.
+ */
+export const T3_MANAGED_MCP_FILE = `${ADOPTED_DATA}/mcp-t3.json`;
 
 /**
  * Decides, before anything is written, what adoption may do to each file. Instruction files the
@@ -241,13 +479,17 @@ export function withProjectAgents(block: string, agents: string) {
 
 /** Takes the managed block back out of a file it was merged into, leaving the user's text as it was. */
 export function stripManaged(text: string) {
-  const s = text.indexOf(MANAGED_START);
-  const e = text.indexOf(MANAGED_END);
-  if (s === -1 || e === -1) return text;
-  let after = e + MANAGED_END.length;
+  // Only the block Threebot wrote: a marker quoted in the project's own notes (in a code fence, or mid-line) stays.
+  const at = locateManaged(text, undefined, { allowFencedTail: false });
+  if (!at) return text;
+  let after = at.end;
   // mergeManaged put the block, its newline and a blank line in front of the user's text.
-  while (text[after] === "\n" && after - (e + MANAGED_END.length) < 2) after++;
-  return text.slice(0, s) + text.slice(after);
+  for (let i = 0; i < 2; i++) {
+    if (text.startsWith("\r\n", after)) after += 2;
+    else if (text[after] === "\n") after += 1;
+    else break;
+  }
+  return text.slice(0, at.start) + text.slice(after);
 }
 
 /**
@@ -329,11 +571,130 @@ async function unmergeJsonFile(file: string, keys: string[], originals: Record<s
   await fs.writeFile(file, JSON.stringify(current, null, 2) + "\n");
 }
 
+/** Removes a regular file strictly inside `root`, refusing symlinks so a linked `.bot/` can't delete external files. */
+async function removeInsideFile(root: string, relPath: string): Promise<void> {
+  try {
+    const target = await assertInside(root, relPath, { allowRoot: false, rejectSymlinks: true, mustExist: true });
+    const info = await fs.lstat(target);
+    if (info.isFile()) await fs.unlink(target);
+  } catch {
+    // Missing, directory, or symlink escape: leave alone.
+  }
+}
+
+/**
+ * Removes or unmerges mirrored instruction files in one child dir or worktree.
+ * Re-checks containment, directory identity, current git tracking state, and managed-block ownership
+ * so user edits, user replacements, and newly git-tracked files are never deleted.
+ * Returns `{ cleaned: true }` when cleanup succeeded or the directory is gone, and `{ cleaned: false }`
+ * when a transient or safety error prevented verifying/cleaning the directory (so callers retain records).
+ */
+export async function undoMirrorDir(
+  adoptionPath: string,
+  mirror: AdoptedMirror,
+  git: Git = runGit,
+): Promise<{ cleaned: boolean }> {
+  const dirExists = await fs.lstat(mirror.dir).then(() => true, (error) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    return null;
+  });
+  if (dirExists === false) return { cleaned: true };
+  if (dirExists === null) return { cleaned: false };
+
+  let verified: VerifiedMirrorDir | null;
+  try {
+    verified = await inspectAllowedMirrorDir(adoptionPath, mirror.dir, git);
+  } catch {
+    return { cleaned: false };
+  }
+  if (!verified) return { cleaned: false };
+
+  // Always inspect current git state (a non-git folder may have been initialized into a repo later).
+  let currentGit: AdoptedBot["git"];
+  try {
+    currentGit = await gitRepo(verified.dir, git);
+  } catch {
+    return { cleaned: false };
+  }
+  let tracked = new Set<string>();
+  if (currentGit) {
+    try {
+      tracked = await trackedPaths(verified.dir, [CLAUDE_FILE, CODEX_FILE], git);
+    } catch {
+      // Fail closed if git can't answer whether a mirrored file is currently tracked.
+      return { cleaned: false };
+    }
+  }
+
+  let allCleaned = true;
+  for (const file of mirror.files) {
+    if (file.path !== CLAUDE_FILE && file.path !== CODEX_FILE) continue;
+    if (file.mode === "skipped" || tracked.has(file.path)) continue;
+    let handle: fs.FileHandle | undefined;
+    try {
+      await assertMirrorDirUnchanged(verified);
+      const full = path.join(verified.dir, file.path);
+      const beforeStat = await fs.lstat(full).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      });
+      if (!beforeStat || beforeStat.isSymbolicLink() || !beforeStat.isFile()) continue;
+      const openFlags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+      handle = await fs.open(full, openFlags);
+      const openedStat = await handle.stat();
+      if (!openedStat.isFile() || openedStat.dev !== beforeStat.dev || openedStat.ino !== beforeStat.ino) {
+        allCleaned = false;
+        continue;
+      }
+      const text = await handle.readFile({ encoding: "utf8" });
+      await handle.close();
+      handle = undefined;
+      // Only touch files that actually contain Threebot's managed block; a user replacement stays untouched.
+      if (!locateManaged(text, undefined, { allowFencedTail: false })) continue;
+      const rest = stripManaged(text);
+      await assertMirrorDirUnchanged(verified);
+      const afterStat = await fs.lstat(full).catch(() => null);
+      if (!afterStat || afterStat.isSymbolicLink() || !afterStat.isFile() || afterStat.dev !== beforeStat.dev || afterStat.ino !== beforeStat.ino) {
+        allCleaned = false;
+        continue;
+      }
+      if (file.mode === "created" && rest.trim() === "") {
+        await fs.rm(full, { force: true });
+      } else if (rest !== text) {
+        // Preserves user-authored notes in both `merged` files and `created` files the user later edited.
+        await writeMirrorFileSafe(verified, file.path, rest);
+      }
+    } catch {
+      allCleaned = false;
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  }
+  return { cleaned: allCleaned };
+}
+
 /**
  * Takes away everything adoption added to the project folder, except `.bot/` (the caller archives it):
- * the Bot's files, its part of merged files, its folders if they are empty, and its exclude lines.
+ * the Bot's files, its part of merged files, its folders if they are empty, mirrored thread files, and its exclude lines.
+ * Cleans mirrored directories first; when `strictMirrors` is true (used by release), aborts before touching
+ * root files or exclude blocks if any mirror directory could not be verified/cleaned.
  */
-export async function undoAdoptionFiles(entry: AdoptedBot) {
+export async function undoAdoptionFiles(
+  entry: AdoptedBot,
+  git: Git = runGit,
+  options: { strictMirrors?: boolean } = {},
+) {
+  const uncleanedMirrors: AdoptedMirror[] = [];
+  for (const mirror of entry.mirrors ?? []) {
+    const result = await undoMirrorDir(entry.path, mirror, git);
+    if (!result.cleaned) uncleanedMirrors.push(mirror);
+  }
+  if (options.strictMirrors && uncleanedMirrors.length > 0) {
+    throw failure(
+      `Couldn't verify or clean mirrored instructions in ${uncleanedMirrors.map((m) => m.dir).join(", ")}. Release was stopped so nothing is left exposed in git; try again once git and disk access recover.`,
+      409,
+    );
+  }
   for (const file of entry.files) {
     const full = path.join(entry.path, file.path);
     if (file.mode === "created") await fs.rm(full, { force: true });
@@ -348,9 +709,18 @@ export async function undoAdoptionFiles(entry: AdoptedBot) {
     }
   }
   // It holds the Bot's bearer, which must not end up in the archive.
-  for (const file of [BRIDGE_CONFIG, `${BRIDGE_CONFIG}.tmp`]) await fs.rm(path.join(entry.path, file), { force: true });
+  for (const file of [BRIDGE_CONFIG, `${BRIDGE_CONFIG}.tmp`, T3_MANAGED_MCP_FILE, `${T3_MANAGED_MCP_FILE}.tmp`]) {
+    await removeInsideFile(entry.path, file);
+  }
   for (const folder of entry.createdDirs) await fs.rmdir(path.join(entry.path, folder)).catch(() => {});
   if (entry.git) await removeExcludeBlock(entry.git.exclude, entry.slug);
+  const allMirrorExcludes = new Set<string>();
+  if (entry.git) allMirrorExcludes.add(entry.git.exclude);
+  for (const mirror of entry.mirrors ?? []) {
+    if (mirror.git) allMirrorExcludes.add(mirror.git.exclude);
+  }
+  // Keep `:mirrors` excludes for any uncleaned mirrors so they never leak into `git status`; remove all others.
+  await syncMirrorExcludes(entry.slug, uncleanedMirrors, allMirrorExcludes);
 }
 
 /** Moves the Bot's own folder (profile, memory, library) to `.botapp/adopted-archive/`, never deleting it. */
@@ -370,6 +740,54 @@ export async function archiveAdoptedData(botsRoot: string, entry: AdoptedBot, no
 }
 
 export async function updateAdopted(botsRoot: string, entry: AdoptedBot) {
-  const bots = await readAdopted(botsRoot);
-  await writeAdopted(botsRoot, bots.map((bot) => bot.slug === entry.slug ? entry : bot));
+  await withFileLock(adoptedRegistryFile(botsRoot), async () => {
+    const bots = await readAdopted(botsRoot);
+    await writeAdopted(botsRoot, bots.map((bot) => bot.slug === entry.slug ? entry : bot));
+  });
+}
+
+/**
+ * Atomically checks mirror destination exclusivity across all adopted Bots and persists `nextMirrors`
+ * under the `adopted.json` registry lock, preventing concurrent Bots from claiming the same directory.
+ */
+export async function claimAdoptedMirrors(
+  botsRoot: string,
+  slug: string,
+  nextMirrors: AdoptedMirror[],
+): Promise<{ claimed: AdoptedMirror[]; conflicts: string[] }> {
+  return withFileLock(adoptedRegistryFile(botsRoot), async () => {
+    const bots = await readAdopted(botsRoot);
+    const others = bots.filter((bot) => bot.slug !== slug);
+    const otherPaths = new Set<string>();
+    for (const other of others) {
+      otherPaths.add(path.resolve(other.path));
+      const realOther = await fs.realpath(other.path).catch(() => null);
+      if (realOther) otherPaths.add(path.resolve(realOther));
+      for (const mirror of other.mirrors ?? []) otherPaths.add(path.resolve(mirror.dir));
+    }
+    const isTaken = (dir: string) => {
+      if (isPathInside(botsRoot, dir, { allowRoot: true })) return true;
+      for (const taken of otherPaths) {
+        if (samePath(taken, dir)) return true;
+      }
+      return false;
+    };
+    const claimed: AdoptedMirror[] = [];
+    const conflicts: string[] = [];
+    for (const mirror of nextMirrors) {
+      if (isTaken(mirror.dir)) conflicts.push(mirror.dir);
+      else claimed.push(mirror);
+    }
+    const updated = bots.map((bot) => {
+      if (bot.slug !== slug) return bot;
+      const next = { ...bot };
+      if (claimed.length) next.mirrors = claimed;
+      else delete next.mirrors;
+      return next;
+    });
+    if (JSON.stringify(updated) !== JSON.stringify(bots)) {
+      await writeAdopted(botsRoot, updated);
+    }
+    return { claimed, conflicts };
+  });
 }

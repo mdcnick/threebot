@@ -91,3 +91,31 @@ test("roomCards needs the member's Bot and thread data", () => {
   assert.deepEqual(roomCards(room, threadData, {}), []);
   assert.deepEqual(roomCards(null, threadData, { beta: bot("beta", "Beta") }), []);
 });
+
+test("roomCards surfaces pending async message-mode questions and drops them once answered or dismissed", () => {
+  const room = { members: [member("beta", "thread-beta")] };
+  const bots = { beta: bot("beta", "Beta") };
+  const pendingReq: RuntimeRequest = { id: "req-async", kind: "user_input", status: "pending", responseCapability: { type: "message" } };
+  const asyncQuestion = item({ id: "q-async", type: "user_input_request", status: "completed", responseMode: "message", requestId: "req-async" });
+
+  const open = roomCards(room, { "thread-beta": { items: { q: asyncQuestion }, requests: { "req-async": pendingReq } } }, bots);
+  assert.equal(open.length, 1);
+  assert.equal(open[0].entry.kind, "question");
+  assert.equal(open[0].entry.id, "q-async");
+
+  const answered = roomCards(room, {
+    "thread-beta": {
+      items: { q: { ...asyncQuestion, questionAnswer: { requestId: "req-async", answers: { a: "yes" } } } },
+      requests: { "req-async": { ...pendingReq, status: "resolved" } },
+    },
+  }, bots);
+  assert.deepEqual(answered, []);
+
+  const dismissed = roomCards(room, {
+    "thread-beta": {
+      items: { q: { ...asyncQuestion, status: "cancelled" } },
+      requests: { "req-async": { ...pendingReq, status: "resolved" } },
+    },
+  }, bots);
+  assert.deepEqual(dismissed, []);
+});

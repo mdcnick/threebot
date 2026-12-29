@@ -13,7 +13,7 @@ export const MENTION_FOCUS = "focus-visible:outline-2 focus-visible:outline-offs
 
 export function BotMention({ bot, exchange = false, muted = false }: { bot: Bot; exchange?: boolean; muted?: boolean }) {
   return <button type="button" className={`bot-mention inline-flex max-w-full items-baseline gap-1 whitespace-nowrap rounded-md align-baseline font-medium hover:bg-hover hover:underline ${MENTION_FOCUS}`} style={muted ? undefined : { color: botTextColor(bot.color) }} onClick={() => exchange ? openExchange(botReferenceKey(bot)) : select(botReferenceKey(bot))} aria-label={exchange ? `Open exchange with ${bot.name}` : `Open ${bot.name}'s chat`}>
-    <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={14} className="self-center" /><span className="truncate">{bot.name}</span>
+    <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={14} className="self-center" /><span className="truncate">{bot.name}</span>
   </button>;
 }
 
@@ -27,7 +27,9 @@ export function BotLink({ href, children, node, ...rest }: ComponentPropsWithout
   const slug = href?.startsWith("bot:") ? href.slice(4) : null;
   const bot = slug ? Object.values(bots).find((candidate) => candidate.slug === slug) : null;
   if (bot) return <BotMention bot={bot} />;
-  return <a {...rest} href={href}>{children}</a>;
+  // A Bot that isn't here (renamed, deleted) is its name; `bot:` is no address to open.
+  if (slug !== null) return <>{children}</>;
+  return <a {...rest} className="md-link" href={href}>{children}</a>;
 }
 
 /**
@@ -41,7 +43,7 @@ export function BotEvent({ bots, count, last }: { bots: Bot[]; count: number; la
   if (bots.length === 1) {
     const peer = botMainThreadKey(first);
     return <div className="flex justify-center py-2"><button type="button" onClick={() => openExchange(botReferenceKey(first))} aria-label={`Open ${messages} with ${first.name}`} className={`flex min-h-11 items-center gap-2 rounded-full px-3 text-[12.5px] text-muted hover:bg-hover ${MENTION_FOCUS}`}>
-      <Avatar shape={first.shape} color={first.color} picture={first.avatarImage} petdex={first.avatarPetdex} size={20} /><span>{messages} with {first.name}</span>
+      <Avatar shape={first.shape} color={first.color} picture={first.avatarImage} petdex={first.avatarPetdex} animation={first.avatarAnimation} size={20} /><span>{messages} with {first.name}</span>
       {peer && last && <HandoffState compact id={last.id} recipient={last.direction === "sent" ? peer : last.threadId} sender={last.direction === "sent" ? threadTarget(last.threadId).threadId : first.mainThreadId!} />}
       <ChevronRight size={15} aria-hidden="true" />
     </button></div>;

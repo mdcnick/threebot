@@ -7,6 +7,8 @@
 <meta name="description" content="Threebot is an open-source, self-hosted personal AI agents app built on T3 Code. Think Grok Bot, on your own machine and the AI subscriptions you already pay for." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
+<meta name="google-site-verification" content="Kn0xrl7pFbAYy3NZLUPVzDrbXQvQJNoNC6C_GlqFyYA" />
+<meta name="msvalidate.01" content="425AE3493216E58E9ABF371E92E89836" />
 <link rel="canonical" href="https://threebot.dev/" />
 <link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
 <link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
@@ -35,7 +37,7 @@
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
       "installUrl": "https://threebot.dev/#install",
-      "softwareVersion": "0.1.43",
+      "softwareVersion": "0.1.68",
       "codeRepository": "https://github.com/swk-tools/threebot",
       "programmingLanguage": "TypeScript",
       "license": "https://opensource.org/licenses/MIT",
@@ -53,7 +55,7 @@
         "Standing instructions and a per-Bot Skills inspector",
         "Scheduled routines with inline editing and run history",
         "Encrypted Vault: Bots fill website logins without seeing the password",
-        "Connected apps through Executor (Gmail, Calendar, GitHub, Linear, Slack, Notion, Stripe) and MCP servers",
+        "Connected apps via MCP servers (GitHub, Linear, Slack, Notion, Stripe and more) plus optional Executor (Labs) for Gmail and Calendar",
         "Installable phone and desktop PWA with push notifications and approvals",
         "Rooms: group chats with several Bots",
         "Multi-machine: Bots start T3 threads and subagents on machines linked in T3 Code",
@@ -93,7 +95,7 @@
           "name": "Do I need another subscription?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. Your Bots run on the provider you already use with T3 Code, or on your own local models. Threebot has no account of its own."
+            "text": "No. Your Bots run on the Claude, ChatGPT (Codex), Gemini or other subscriptions you already use with T3 Code, so there's no per-token API bill, or on your own local models. Threebot has no account of its own."
           }
         },
         {
@@ -119,12 +121,21 @@
             "@type": "Answer",
             "text": "Yes. Ask a Bot for a routine that reads your repository each weekday and lists merged pull requests, new issues, failed CI runs and releases. It only reads, uses your own GitHub sign-in, and ends quiet days with (pass) so you get no notification. Guide: https://threebot.dev/docs/github-daily-digest/"
           }
+        },
+        {
+          "@type": "Question",
+          "name": "Can Bots run scheduled routines 24/7 on a Mac mini or home server?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Install Threebot on an always-on Mac mini, Linux home server or a Linux VM on TrueNAS, and it runs as a background service. Routines run in their own conversation, a gate script skips quiet runs for zero tokens, and push alerts reach your phone only when there's news."
+          }
         }
       ]
     }
   ]
 }
 </script>
+<link rel="stylesheet" href="/welcome/img/stats-charts.css" />
 <script>document.documentElement.classList.add("js");</script>
 <style>
 @font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
@@ -579,7 +590,19 @@ img.pi { border-radius: 4px; }
 .vs-links a { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 16px; border-radius: 999px; background: #ffffff0a; box-shadow: inset 0 0 0 1px var(--line-2); color: var(--fg); transition: background .2s; }
 .vs-links a:hover { background: #ffffff17; }
 
-/* 06 · Roadmap preview strip */
+/* 06 · Open Telemetry: the public stats chart (drawn by /welcome/img/stats-charts.js) */
+.pulse-card { padding: clamp(22px, 3vw, 34px); border-radius: 24px; background: linear-gradient(180deg, #14121f, var(--card) 60%); box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 #ffffff0d; }
+.pulse-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px 24px; margin-bottom: 18px; }
+.pulse-head .eyebrow { margin-bottom: 12px; }
+.pulse-head .eyebrow::before { background: var(--done); box-shadow: 0 0 10px var(--done); }
+.pulse-head h2 { font-size: clamp(26px, 3.2vw, 40px); }
+.pulse-head p { max-width: 58ch; margin-top: 10px; font-size: 16px; color: var(--muted); text-wrap: pretty; }
+.pulse-optin { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px; margin-top: 20px; padding: 14px 18px; border-radius: 14px; background: linear-gradient(90deg, #00c97214, #a97efe14); box-shadow: inset 0 0 0 1px var(--line-2); font-size: 14px; color: var(--muted); }
+.pulse-optin b { font-weight: 500; color: var(--fg); }
+.pulse-optin span { position: relative; padding-left: 17px; }
+.pulse-optin span::before { content: ""; position: absolute; left: 0; top: .55em; width: 7px; height: 7px; border-radius: 50%; background: var(--done); box-shadow: 0 0 10px var(--done); }
+
+/* 07 · Roadmap preview strip */
 .rm-strip { padding: clamp(24px, 3.4vw, 40px); background: radial-gradient(60% 70% at 15% 0%, #a97efe14, transparent 65%), radial-gradient(50% 60% at 90% 100%, #00c9720e, transparent 65%), linear-gradient(180deg, #14121f, var(--card) 60%); }
 .rm-strip-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px 24px; padding-bottom: 24px; border-bottom: 1px solid var(--line); }
 .rm-strip-head .eyebrow { margin-bottom: 12px; }
@@ -598,6 +621,9 @@ img.pi { border-radius: 4px; }
 .rm-mini code { font: 400 12.5px var(--mono); color: var(--fg); }
 .rm-tag { flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font: 500 11px/1 var(--mono); white-space: nowrap; }
 .rm-tag.soon { background: #a97efe1f; color: #d3bdff; box-shadow: inset 0 0 0 1px #a97efe44; }
+.rm-tag.help { background: #f5b9421c; color: #ffd984; box-shadow: inset 0 0 0 1px #f5b94248; transition: background .15s; }
+.rm-tag.help:hover { background: #f5b9422e; }
+.rm-mini p a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 .rm-tag.ver { background: #00c9721a; color: #7aeab5; box-shadow: inset 0 0 0 1px #00c97240; transition: background .15s; }
 .rm-tag.ver:hover { background: #00c9722e; }
 
@@ -791,6 +817,7 @@ footer span { max-width: 620px; }
       <a href="#compare" class="opt">Compare</a>
       <a href="#film" class="opt">Film</a>
       <a href="https://threebot.dev/catalog/">Catalog</a>
+      <a href="https://threebot.dev/stats/">Stats</a>
       <a href="https://threebot.dev/roadmap/">Roadmap</a>
       <a href="https://threebot.dev/docs/">Docs</a>
     </div>
@@ -803,7 +830,7 @@ footer span { max-width: 620px; }
   <header class="hero" id="top">
     <div class="horizon" aria-hidden="true"></div>
     <div class="wrap">
-      <a class="badge blur-in" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener" data-release><span class="dot" aria-hidden="true"></span><b data-release-name>Threebot 0.1.43</b><span>is out</span><i aria-hidden="true">&#8599;</i></a>
+      <a class="badge blur-in" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener" data-release><span class="dot" aria-hidden="true"></span><b data-release-name>Threebot 0.1.68</b><span>is out</span><i aria-hidden="true">&#8599;</i></a>
       <div class="orb">
         <i class="halo" aria-hidden="true"></i>
         <div class="tilt">
@@ -827,7 +854,7 @@ footer span { max-width: 620px; }
           <button type="button" role="tab" data-os="src" aria-selected="false" tabindex="-1">From source</button></div>
           <a class="doc" href="https://threebot.dev/docs/#install">Install guide &rarr;</a>
         </div>
-        <a class="exe" data-exe href="https://github.com/swk-tools/threebot/releases/download/v0.1.43/Threebot-Setup-0.1.43.exe" rel="noopener" hidden><svg aria-hidden="true"><use href="#i-dl"/></svg>Download Threebot for Windows <span>(.exe)</span></a>
+        <a class="exe" data-exe href="https://github.com/swk-tools/threebot/releases/download/v0.1.68/Threebot-Setup-0.1.68.exe" rel="noopener" hidden><svg aria-hidden="true"><use href="#i-dl"/></svg>Download Threebot for Windows <span>(.exe)</span></a>
         <div class="line" role="tabpanel" aria-label="Install command">
           <span class="ps" aria-hidden="true">$</span>
           <code data-cmd>curl -fsSL https://threebot.dev/install.sh | sh</code>
@@ -1057,7 +1084,7 @@ footer span { max-width: 620px; }
         <article class="card b-apps reveal">
           <div class="txt">
             <h3>Connect your apps</h3>
-            <p>Gmail, Calendar, GitHub, Linear, Slack, Notion, Stripe: connect the ones a Bot should work with. Powered by Executor.</p>
+            <p>GitHub, Linear, Slack, Notion, Stripe and more via built-in MCP servers — plus optional Gmail &amp; Calendar through Executor (Labs) or custom MCP.</p>
             <a class="catalog-link" href="https://threebot.dev/catalog/">Browse the Catalog: 18 MCP connectors &amp; 14 Bot templates <span aria-hidden="true">&rarr;</span></a>
           </div>
           <div class="scene" role="img" aria-label="GitHub, Slack, Linear, Notion, Stripe and Gmail going round a Bot">
@@ -1113,14 +1140,16 @@ footer span { max-width: 620px; }
       </div>
       <div class="compare reveal d1">
         <table>
-          <thead><tr><th scope="col"><span class="sr">What</span></th><th scope="col" class="us"><span><img src="/welcome/img/mark.webp" width="22" height="22" alt="" loading="lazy" />Threebot <small class="ver">v0.1.43</small></span></th><th scope="col">Typical hosted agent</th></tr></thead>
+          <thead><tr><th scope="col"><span class="sr">What</span></th><th scope="col" class="us"><span><img src="/welcome/img/mark.webp" width="22" height="22" alt="" loading="lazy" />Threebot <small class="ver">v0.1.68</small></span></th><th scope="col">Typical hosted agent</th></tr></thead>
           <tbody>
             <tr><th scope="row">Where it runs</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>Self-hosted on your own machine or server</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>Someone else's cloud</em></span></td></tr>
             <tr><th scope="row">Setup</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>One command or a Windows <code>.exe</code>, then a 1&ndash;3 step first run</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>Another account, app and bill</em></span></td></tr>
             <tr><th scope="row">AI</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>Your own AI subscriptions or local models, $0 markup</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>Another subscription, on their models</em></span></td></tr>
             <tr><th scope="row">Memory</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>Local Markdown files you own, read and edit</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>Kept in their database</em></span></td></tr>
-            <tr><th scope="row">Agent harness</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>Real T3 Code threads, subagents, browser, MCP tools, and skills synced across harnesses</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>A closed, proprietary runtime</em></span></td></tr>
+            <tr><th scope="row">Agent harness</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>Real T3 Code threads, subagents, MCP tools, a browser you can watch beside chat, and skills synced across harnesses with per-Bot switches</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>A closed, proprietary runtime</em></span></td></tr>
             <tr><th scope="row">Apps</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>One Settings &rarr; Apps, plus a public catalog of 18 brand-logo connectors and Bot templates</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>Their own integration list</em></span></td></tr>
+            <tr><th scope="row">You stay in control</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>Review and edit a message before a Bot sends it to another Bot, email or SMS, and revert to before one of your messages where the provider supports it</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>Whatever their app allows</em></span></td></tr>
+            <tr><th scope="row">Updates</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>SHA-256-verified one-click updates, Windows <code>.exe</code> included; macOS and Linux installs roll back automatically if a new build fails to start. Opt-in Nightly every 4 hours</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>Changed for you, on their schedule</em></span></td></tr>
             <tr><th scope="row">Make it yours</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>Open VSX themes, live HTML &amp; Mermaid visuals, Usage Dashboard, 8 languages</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>Their app, their look</em></span></td></tr>
             <tr><th scope="row">Source</th><td class="us"><span><svg aria-hidden="true"><use href="#i-check"/></svg><em>MIT open source. Fork it, read it, change it</em></span></td><td class="them"><span><svg aria-hidden="true"><use href="#i-x"/></svg><em>Closed source</em></span></td></tr>
           </tbody>
@@ -1130,13 +1159,57 @@ footer span { max-width: 620px; }
     </div>
   </section>
 
+  <section class="sec" id="pulse">
+    <div class="wrap">
+      <div class="pulse-card reveal" data-pulse>
+        <div class="pulse-head">
+          <div>
+            <span class="eyebrow">06 · Open Telemetry</span>
+            <h2>Real usage, in the open. <span class="dim">Every lab welcome.</span></h2>
+            <p>Each day&rsquo;s split across AI labs and platforms, from self-hosted installs that opted in to anonymous usage stats. Threebot runs on every model family and OS, not one vendor&rsquo;s.</p>
+          </div>
+          <a class="btn ghost sm" href="https://threebot.dev/stats/">Explore full stats &rarr;</a>
+        </div>
+        <div class="slop-toolbar">
+          <div class="slop-switch" data-tabs="view" role="group" aria-label="Breakdown">
+            <button type="button" class="active" data-view="labs">AI Labs</button>
+            <button type="button" data-view="os">OS</button>
+            <button type="button" data-view="arch">Architecture</button>
+          </div>
+          <div class="slop-switch right" data-tabs="range" role="group" aria-label="Date range">
+            <button type="button" data-range="30">30 days</button>
+            <button type="button" class="active" data-range="14">14 days</button>
+            <button type="button" data-range="7">7 days</button>
+          </div>
+          <span class="slop-sep" aria-hidden="true"></span>
+          <div class="slop-switch" data-tabs="style" role="group" aria-label="Chart style">
+            <button type="button" class="active" data-style="area">Area</button>
+            <button type="button" data-style="bar">Bars</button>
+          </div>
+        </div>
+        <div class="slop-context"><span data-context-left>Daily share of total tokens (input + output)</span><span class="mono" data-context-right></span></div>
+        <div class="slop-body">
+          <div class="slop-chart-wrap">
+            <svg class="slop-svg" data-chart style="height:285px" tabindex="0" role="img" aria-label="Daily share per AI lab, operating system or CPU architecture. Use the left and right arrow keys to read each day."></svg>
+            <div class="slop-tt" data-tooltip hidden></div>
+          </div>
+          <div class="slop-rank-panel" data-ranks></div>
+        </div>
+        <div class="pulse-optin">
+          <span><b>Off by default.</b> No prompts, no IP addresses, no accounts. Turn it on in <b>Settings &rarr; General &rarr; Privacy</b> to add your lab mix.</span>
+          <a class="btn ghost sm" href="https://threebot.dev/stats/#payload">Inspect the exact payload &rarr;</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="sec" id="roadmap">
     <div class="wrap">
       <div class="card rm-strip reveal">
         <div class="rm-strip-head">
           <div>
-            <span class="eyebrow">06 · Roadmap</span>
-            <h2>Built in the open. <span class="dim">Shipped every week.</span></h2>
+            <span class="eyebrow">07 · Roadmap</span>
+            <h2>Built in the open. <span class="dim">Nightlies every 4 hours.</span></h2>
           </div>
           <a class="btn ghost sm" href="https://threebot.dev/roadmap/">View full roadmap &rarr;</a>
         </div>
@@ -1145,34 +1218,41 @@ footer span { max-width: 620px; }
             <div class="rm-col-title soon"><i aria-hidden="true"></i>Coming Soon&trade;</div>
             <ul class="rm-mini-list">
               <li class="rm-mini">
+                <div class="rm-mini-top"><b>Topics: several named conversations per Bot</b><span class="rm-tag soon">Soon&trade;</span></div>
+                <p>Separate, named T3 threads per Bot sharing instructions, memory and tools. Greenlit proposal by <a href="https://github.com/juavazmor" rel="noopener">@juavazmor</a> (<a href="https://github.com/swk-tools/threebot/issues/443" rel="noopener">#443</a>).</p>
+              </li>
+              <li class="rm-mini">
                 <div class="rm-mini-top"><b>Sandboxed desktop per Bot</b><span class="rm-tag soon">Soon&trade;</span></div>
-                <p>Watch a Bot work or take control on its own sandboxed desktop, locally or on a linked machine.</p>
+                <p>Watch a Bot work or take control on its own desktop, with one shared VM or one per Bot on small VPS hosts (<a href="https://github.com/swk-tools/threebot/issues/37" rel="noopener">#37</a>).</p>
               </li>
               <li class="rm-mini">
-                <div class="rm-mini-top"><b>Multi-machine phase 2 &amp; remote project Bots</b><span class="rm-tag soon">Soon&trade;</span></div>
-                <p>One Threebot spanning all linked machines, including making a Bot from a remote project.</p>
+                <div class="rm-mini-top"><b>Standalone Hermes gateway client</b><span class="rm-tag soon">Soon&trade;</span></div>
+                <p>A GUI for your existing Hermes gateways with zero T3 Code, in progress in <a href="https://github.com/swk-tools/threebot/pull/316" rel="noopener">#316</a>. <a href="https://threebot.dev/hermes/">Try it early</a>.</p>
               </li>
               <li class="rm-mini">
-                <div class="rm-mini-top"><b>1Password as an optional Vault source</b><span class="rm-tag soon">Soon&trade;</span></div>
-                <p>Read logins from a dedicated 1Password vault through a service account alongside local Vault.</p>
+                <div class="rm-mini-top"><b>Compact read-only Bot Details overview</b><span class="rm-tag soon">Soon&trade;</span></div>
+                <p>Task status, skills, memory and MCP scope at a glance in Bot Details (<a href="https://github.com/swk-tools/threebot/issues/335" rel="noopener">#335</a>), with more ways to contribute on <a href="https://github.com/swk-tools/threebot/labels/help%20wanted" rel="noopener">help wanted</a>.</p>
               </li>
             </ul>
           </div>
           <div>
             <div class="rm-col-title done"><i aria-hidden="true"></i>Recently shipped</div>
             <ul class="rm-mini-list">
+              <!-- The newest releases, generated from release-notes/v*.md by scripts/sync-docs.mts. -->
+              <!-- sync:recent-releases:start -->
               <li class="rm-mini">
-                <div class="rm-mini-top"><b>Threebot 0.1.43 — One Settings layout &amp; calmer chat</b><a class="rm-tag ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.43" rel="noopener">v0.1.43</a></div>
-                <p>Dec 10, 2026 · Unified Settings on desktop &amp; phone, a quieter usage-stats ask, a simpler context meter, and browser shortcuts kept for regular tabs.</p>
+                <div class="rm-mini-top"><b>Threebot 0.1.68 — Open tasks you can read on a phone</b><a class="rm-tag ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.68" rel="noopener">v0.1.68</a></div>
+                <p>Dec 28, 2026 · On phones and in narrow panels, a Bot&#39;s open tasks show their full title with the buttons underneath, under an Open tasks heading that says how many there are.</p>
               </li>
               <li class="rm-mini">
-                <div class="rm-mini-top"><b>Threebot 0.1.42 — Settings &rarr; Apps, public Catalog &amp; 1-command install</b><a class="rm-tag ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.42" rel="noopener">v0.1.42</a></div>
-                <p>Dec 10, 2026 · One Apps screen, <code>threebot.dev/catalog</code> with 18 brand logos, <code>.bot/skills/</code> sync across harnesses, and a 1&ndash;3 step first run.</p>
+                <div class="rm-mini-top"><b>Threebot 0.1.67 — A gateway that stays up, a Bot list that shows sooner &amp; an honest word on sandboxing</b><a class="rm-tag ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.67" rel="noopener">v0.1.67</a></div>
+                <p>Dec 27, 2026 · Bad requests and dropped connections no longer stop Threebot, the Bot list shows before the chat has loaded, videos your browser can&#39;t play say so, and Threebot now warns that THREEBOT_SANDBOX_MODE never isolated Bots.</p>
               </li>
               <li class="rm-mini">
-                <div class="rm-mini-top"><b>Threebot 0.1.41 — Standalone Setup, Catalog, Themes, Viz &amp; 8 Languages</b><a class="rm-tag ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.41" rel="noopener">v0.1.41</a></div>
-                <p>Dec 10, 2026 · Curated MCP Store &amp; Templates, T3-parity visuals, Usage Dashboard, Open VSX themes, fallback/gate routines, and 8 languages.</p>
+                <div class="rm-mini-top"><b>Threebot 0.1.66 — Listen follows your voice settings, drafts stay put &amp; updates download less</b><a class="rm-tag ver" href="https://github.com/swk-tools/threebot/releases/tag/v0.1.66" rel="noopener">v0.1.66</a></div>
+                <p>Dec 26, 2026 · Hear long replies to the end in your saved voice with the right bubble highlighted, keep a separate draft for each linked thread, stop live dictation without it hanging on a dead connection, and download less with each update.</p>
               </li>
+              <!-- sync:recent-releases:end -->
             </ul>
           </div>
         </div>
@@ -1193,11 +1273,12 @@ footer span { max-width: 620px; }
         <details open><summary><h3>Is Threebot a Grok Bot alternative?</h3></summary><p>Think Grok Bot, except you self-host Threebot on your own machine or server, own all your Markdown memory and files locally, and use the AI subscriptions or local models you already have in T3 Code (Claude, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, Ollama, and more). Threebot is free, MIT-licensed open source, and an alternative to Grok Bot and hosted personal AI assistants. <a href="https://threebot.dev/vs/grok-bot/">Threebot vs Grok Bot &rarr;</a></p></details>
         <details><summary><h3>Is Threebot an OpenClaw alternative?</h3></summary><p>Both are open-source personal AI agents you host yourself. OpenClaw runs its own gateway and agent runtime; Threebot has none of its own: every Bot is a real T3 Code thread, so it uses T3 Code's providers, subagents, browser, secure requests and linked machines, and you can open any Bot in T3 Code and keep going. <a href="https://threebot.dev/vs/openclaw/">Threebot vs OpenClaw &rarr;</a></p></details>
         <details><summary><h3>How is it different from T3 Code?</h3></summary><p>T3 Code is where threads run. Threebot sits on top of it and keeps things small: one or two Bots for each part of your life, each with its own thread, running the others.</p></details>
-        <details><summary><h3>Do I need another subscription?</h3></summary><p>No. Your Bots run on the provider you already use with T3 Code, or on your own local models. Threebot has no account of its own.</p></details>
+        <details><summary><h3>Do I need another subscription?</h3></summary><p>No. Your Bots run on the Claude, ChatGPT (Codex), Gemini or other subscriptions you already use with T3 Code, so there's no per-token API bill, or on your own local models. Threebot has no account of its own. <a href="https://threebot.dev/docs/existing-subscriptions/">How it works &rarr;</a></p></details>
         <details><summary><h3>Where does it run?</h3></summary><p>On your own machine or server. Your Bots, their memory and your saved logins all stay there. Nothing is hosted for you.</p></details>
-        <details><summary><h3>How do I install Threebot?</h3></summary><p>On macOS or Linux run <code>curl -fsSL https://threebot.dev/install.sh | sh</code>. On Windows, download <a href="https://github.com/swk-tools/threebot/releases/download/v0.1.43/Threebot-Setup-0.1.43.exe" rel="noopener" data-exe-link>Threebot-Setup.exe</a> or run <code>irm https://threebot.dev/install.ps1 | iex</code> in PowerShell. The installer fetches Node.js and T3 Code if they're missing, starts Threebot and opens it in your browser.</p></details>
+        <details><summary><h3>How do I install Threebot?</h3></summary><p>On macOS or Linux run <code>curl -fsSL https://threebot.dev/install.sh | sh</code>. On Windows, download <a href="https://github.com/swk-tools/threebot/releases/download/v0.1.68/Threebot-Setup-0.1.68.exe" rel="noopener" data-exe-link>Threebot-Setup.exe</a> or run <code>irm https://threebot.dev/install.ps1 | iex</code> in PowerShell. The installer fetches Node.js and T3 Code if they're missing, starts Threebot and opens it in your browser.</p></details>
         <details><summary><h3>Can I use T3 Code from my phone?</h3></summary><p>Yes. Threebot runs next to T3 Code on your computer and serves a phone app for your Bots over Tailscale, a Cloudflare link or your own domain. Scan the QR code from <b>Get Threebot for mobile</b>, add it to your Home Screen and turn on push notifications. <a href="https://threebot.dev/docs/phone-access/">Phone guide &rarr;</a></p></details>
         <details><summary><h3>Can a Bot send me a daily GitHub repo digest?</h3></summary><p>Yes. Ask a Bot for a routine that reads your repository each weekday and lists merged pull requests, new issues, failed CI runs and releases. It only reads, uses your own GitHub sign-in, and ends quiet days with <code>(pass)</code> so you get no notification. <a href="https://threebot.dev/docs/github-daily-digest/">Copy the prompt &rarr;</a></p></details>
+        <details><summary><h3>Can Bots run scheduled routines 24/7 on a Mac mini or home server?</h3></summary><p>Yes. Install Threebot on an always-on Mac mini, Linux home server or a Linux VM on TrueNAS, and it runs as a background service. Routines run in their own conversation, a gate script skips quiet runs for zero tokens, and push alerts reach your phone only when there's news. <a href="https://threebot.dev/docs/home-server-routines/">Set it up &rarr;</a></p></details>
         <details><summary><h3>Can I use it?</h3></summary><p>Yes, if you run T3 Code. It's free and open source: install it with the one-line installer at the top of this page, or from the <a href="https://github.com/swk-tools/threebot" rel="noopener">repository</a>. Settings then gets it onto your phone through Tailscale or a Cloudflare link in one click.</p></details>
         <details><summary><h3>Is this made by the T3 Code team?</h3></summary><p>No. Threebot is an independent project built on T3 Code. It isn't affiliated with or endorsed by its team.</p></details>
       </div>
@@ -1227,7 +1308,7 @@ footer span { max-width: 620px; }
             <button type="button" role="tab" data-os="src" aria-selected="false" tabindex="-1">From source</button></div>
             <a class="doc" href="https://threebot.dev/docs/#install">Install guide &rarr;</a>
           </div>
-          <a class="exe" data-exe href="https://github.com/swk-tools/threebot/releases/download/v0.1.43/Threebot-Setup-0.1.43.exe" rel="noopener" hidden><svg aria-hidden="true"><use href="#i-dl"/></svg>Download Threebot for Windows <span>(.exe)</span></a>
+          <a class="exe" data-exe href="https://github.com/swk-tools/threebot/releases/download/v0.1.68/Threebot-Setup-0.1.68.exe" rel="noopener" hidden><svg aria-hidden="true"><use href="#i-dl"/></svg>Download Threebot for Windows <span>(.exe)</span></a>
           <div class="line" role="tabpanel" aria-label="Install command">
             <span class="ps" aria-hidden="true">$</span>
             <code data-cmd>curl -fsSL https://threebot.dev/install.sh | sh</code>
@@ -1242,7 +1323,7 @@ footer span { max-width: 620px; }
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>), and isn't affiliated with its team. Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. · <a href="https://threebot.dev/catalog/">Catalog</a> · <a href="https://threebot.dev/roadmap/">Roadmap</a> · <a href="https://threebot.dev/docs/">Docs</a> · <a href="https://threebot.dev/vs/grok-bot/">vs Grok Bot</a> · <a href="https://threebot.dev/vs/openclaw/">vs OpenClaw</a> · <a href="https://threebot.dev/hermes/">For Hermes</a> · <a href="https://threebot.dev/llms.txt">llms.txt</a> · <a href="https://threebot.dev/llms-full.txt">llms-full.txt</a> · <a href="https://github.com/swk-tools/threebot/blob/main/LICENSE" rel="noopener">MIT License</a> This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
+  <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>), and isn't affiliated with its team. Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. · <a href="https://threebot.dev/catalog/">Catalog</a> · <a href="https://threebot.dev/stats/">Stats</a> · <a href="https://threebot.dev/roadmap/">Roadmap</a> · <a href="https://threebot.dev/docs/">Docs</a> · <a href="https://threebot.dev/vs/grok-bot/">vs Grok Bot</a> · <a href="https://threebot.dev/vs/openclaw/">vs OpenClaw</a> · <a href="https://threebot.dev/hermes/">For Hermes</a> · <a href="https://threebot.dev/llms.txt">llms.txt</a> · <a href="https://threebot.dev/llms-full.txt">llms-full.txt</a> · <a href="https://github.com/swk-tools/threebot/blob/main/LICENSE" rel="noopener">MIT License</a> This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span>Screenshots use sample data. <a href="#film">At Home</a> by Jaime Nistal features <a href="https://www.youtube.com/watch?v=mimgWuGJKqE">“Out of My Mind” by Ye</a>.</span>
 </footer>
 
@@ -1711,6 +1792,40 @@ footer span { max-width: 620px; }
 })();
 </script>
 <script src="/welcome/img/ball.js" defer></script>
+<script src="/welcome/img/stats-charts.js"></script>
+<script>
+// 06 · Open Telemetry: the same chart as threebot.dev/stats/, from the aggregate this site publishes.
+(() => {
+  const S = window.ThreebotStats, root = document.querySelector("[data-pulse]");
+  if (!S || !root) return;
+  const panel = S.createPanel({
+    svg: root.querySelector("[data-chart]"), tooltip: root.querySelector("[data-tooltip]"), ranks: root.querySelector("[data-ranks]"),
+    contextLeft: root.querySelector("[data-context-left]"), contextRight: root.querySelector("[data-context-right]"), height: 285,
+  });
+  const view = { kind: "labs", range: 14, style: "area" };
+  let data = S.clean(null);
+  const draw = () => {
+    const labs = view.kind === "labs";
+    const rows = S.inRange(labs ? data.days : data.platformDays, view.range, data.latestDay).map((d) => ({ day: d.day, values: labs ? d.tokens : d[view.kind] }));
+    panel.update({
+      rows, style: view.style, metric: labs ? "tokens" : null, partialDay: data.partialDay,
+      series: labs ? S.LAB_SERIES : view.kind === "os" ? S.OS_SERIES : S.ARCH_SERIES,
+      context: (labs ? "Daily share of total tokens (input + output)" : `Daily share of opted-in installs by ${view.kind === "os" ? "operating system" : "CPU architecture"}`) + (data.partialDay ? " · latest day still being counted" : ""),
+    });
+  };
+  for (const tabs of root.querySelectorAll("[data-tabs]")) {
+    S.bindTabs(tabs, (d) => {
+      if (d.view) view.kind = d.view;
+      if (d.range) view.range = Number(d.range);
+      if (d.style) view.style = d.style;
+      draw();
+    });
+  }
+  draw();
+  // Only threebot.dev publishes the numbers; a self-hosted copy of this page shows the empty chart.
+  S.load().then((next) => { data = next; draw(); });
+})();
+</script>
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

@@ -292,6 +292,19 @@ test("lazy loader falls back to en immediately while chunk loads, prevents race 
   assert.equal(document.getElementById("save")?.textContent, "Save");
 });
 
+test("a language file that can't load is reported once, to whoever asked for it", async (t) => {
+  const original = LOCALE_LOADERS.fr;
+  (LOCALE_LOADERS as Record<string, unknown>).fr = async () => { throw new Error("offline"); };
+  t.after(() => { (LOCALE_LOADERS as Record<string, unknown>).fr = original; });
+  const unhandled: unknown[] = [];
+  const listen = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", listen);
+  t.after(() => { process.off("unhandledRejection", listen); });
+  await assert.rejects(loadLocaleCatalog("fr"), /offline/);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(unhandled, []);
+});
+
 test("default LOCALE_LOADERS map wires all 7 non-English locales as separate lazy chunks", async () => {
   const nonEnglish = SUPPORTED_LOCALES.filter((code) => code !== "en");
   assert.deepEqual(Object.keys(LOCALE_LOADERS).sort(), [...nonEnglish].sort());
@@ -307,6 +320,7 @@ test("default LOCALE_LOADERS map wires all 7 non-English locales as separate laz
   for (const locale of SUPPORTED_LOCALES) {
     const catalog = await loadLocaleCatalog(locale);
     assert.equal(typeof catalog, "object");
+    assert.deepEqual(validateCatalog(locale, catalog).issues, [], `${locale} has every key and placeholder`);
   }
 });
 

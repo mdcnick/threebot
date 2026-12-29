@@ -99,7 +99,13 @@ test("Details reads no skill folder until Skills opens, and the page takes the f
   assert.equal(Boolean(mobileTrigger()), true, "the mobile entry sits with the other pages");
   assert.equal(Boolean(desktopTrigger()), true);
   assert.ok(desktopTrigger()!.className.includes("min-h-11"), "the row keeps a 44px target");
-  assert.match(desktopTrigger()!.textContent ?? "", /SkillsView skills/);
+  assert.equal(host.querySelector(".details-skills h3")?.textContent, "Skills");
+  assert.equal(desktopTrigger()!.textContent, "View skills");
+  for (const tab of host.querySelectorAll('.details-tabs [role="tab"]')) {
+    assert.equal(tab.getAttribute("aria-label"), tab.textContent);
+    assert.equal(tab.title, tab.textContent);
+    assert.equal(tab.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+  }
 
   await click(desktopTrigger()); await settle();
   assert.equal(skillRequests().length, 1);

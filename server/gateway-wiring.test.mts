@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it, after } from "node:test";
 import { fileURLToPath } from "node:url";
-import { WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
+import { tokenForBot } from "./bot-token.mts";
 import { createPushStore } from "./push.mts";
 import { createGatewaySecretMasker } from "./secret-mask.mts";
 
@@ -56,7 +57,10 @@ async function startGateway(env: Record<string, string>) {
       PATH: process.env.PATH,
       SystemRoot: process.env.SystemRoot,
       ComSpec: process.env.ComSpec,
-      USERPROFILE: process.env.USERPROFILE,
+      // Without a HOME, Node falls back to the account's real one, and the gateway points the
+      // developer's own ~/.gemini/config/mcp_config.json at this checkout.
+      HOME: env.THREEBOT_HOME,
+      USERPROFILE: env.THREEBOT_HOME,
       TEMP: process.env.TEMP,
       TMP: process.env.TMP,
       NODE_OPTIONS: "",
@@ -104,6 +108,27 @@ async function startGateway(env: Record<string, string>) {
       }
     },
   };
+}
+
+/** The raw usage_limits answer of a running gateway for one bearer. */
+async function usageLimitsResult(url: string, token: string, args: Record<string, unknown> = {}) {
+  const res = await fetch(`${url}/mcp/bot`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "usage_limits", arguments: args } }),
+  });
+  assert.equal(res.status, 200);
+  return ((await res.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
+}
+
+/** What a Bot gets from usage_limits with its own bearer; the gateway's shared one is refused. */
+async function callUsageLimits(url: string, sharedToken: string, slug: string, args: Record<string, unknown> = {}) {
+  const refused = await usageLimitsResult(url, sharedToken, args);
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0]!.text, /Bot's own MCP credentials/u);
+  const result = await usageLimitsResult(url, tokenForBot(sharedToken, slug), args);
+  assert.ok(!result.isError, result.content[0]!.text);
+  return JSON.parse(result.content[0]!.text);
 }
 
 describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => {
@@ -251,6 +276,39 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     });
     assert.equal(badLocale.status, 400);
 
+    const badStatusBar = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ iosStatusBarStyle: "translucent-ish" }),
+    });
+    assert.equal(badStatusBar.status, 400);
+    assert.equal((await api("/api/settings")).json.iosStatusBarStyle, "default");
+    const statusBar = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ iosStatusBarStyle: "black-translucent" }),
+    });
+    assert.equal(statusBar.status, 200);
+    assert.equal(statusBar.json.iosStatusBarStyle, "black-translucent");
+
+    assert.equal((await api("/api/settings")).json.showChatLimits, false);
+    const badChatLimits = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ showChatLimits: "yes" }),
+    });
+    assert.equal(badChatLimits.status, 400);
+    const enableChatLimits = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ showChatLimits: true }),
+    });
+    assert.equal(enableChatLimits.status, 200);
+    assert.equal(enableChatLimits.json.showChatLimits, true);
+    assert.equal((await api("/api/settings")).json.showChatLimits, true);
+    const disableChatLimits = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ showChatLimits: false }),
+    });
+    assert.equal(disableChatLimits.status, 200);
+    assert.equal(disableChatLimits.json.showChatLimits, false);
+
     // Restore locale to "en"
     await api("/api/settings", { method: "PUT", body: JSON.stringify({ locale: "en" }) });
 
@@ -327,12 +385,17 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     const slug = createdBot.json.slug as string;
     assert.equal(slug, "atlas");
 
-    // Verify AGENTS.md includes docsBotInstructionsSection
+    // Verify AGENTS.md includes docsBotInstructionsSection and Open tasks instructions
     const agentsMd = await fs.readFile(path.join(botsRoot, slug, "AGENTS.md"), "utf8");
     assert.match(agentsMd, /## Threebot documentation/);
     assert.match(agentsMd, /threebot_docs/);
+    assert.match(agentsMd, /## Open tasks/);
+    assert.match(agentsMd, /open_tasks_save/);
+    assert.match(agentsMd, /open_tasks_list/);
+    assert.match(agentsMd, /routine_handoff_send/);
+    assert.match(agentsMd, /routine_handoff_reply/);
 
-    // Extract per-bot workspace token from .mcp.json and verify threebot_docs MCP tool over /mcp/bot
+    // Extract per-bot workspace token from .mcp.json and verify threebot_docs + open_tasks_* MCP tools over /mcp/bot
     const mcpJson = JSON.parse(await fs.readFile(path.join(botsRoot, slug, ".mcp.json"), "utf8"));
     const botAuthHeader = mcpJson.mcpServers.bot.headers.Authorization as string;
     assert.ok(botAuthHeader.startsWith("Bearer "));
@@ -345,6 +408,76 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     assert.equal(mcpList.status, 200);
     const mcpListJson = (await mcpList.json()) as { result: { tools: Array<{ name: string }> } };
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "threebot_docs"), "threebot_docs tool must be exposed on /mcp/bot");
+    assert.ok(mcpListJson.result.tools.some((t) => t.name === "usage_limits"), "usage_limits tool must be exposed on /mcp/bot");
+    assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_list"), "open_tasks_list tool must be exposed on /mcp/bot");
+    assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_save"), "open_tasks_save tool must be exposed on /mcp/bot");
+    for (const name of ["routine_handoff_send", "routine_handoff_list", "routine_handoff_reply"]) {
+      assert.ok(mcpListJson.result.tools.some((t) => t.name === name), `${name} tool must be exposed on /mcp/bot`);
+    }
+    // Routine handoffs: gateway-owned, read through the authenticated route, empty for a new Bot.
+    const handoffsEmpty = await api(`/api/routine-handoffs?bot=${slug}`);
+    assert.equal(handoffsEmpty.status, 200);
+    assert.deepEqual(handoffsEmpty.json.handoffs, []);
+    assert.equal((await api(`/api/routine-handoffs?bot=${slug}`, { method: "POST", body: "{}" })).status, 405);
+
+    // Verify open-tasks MCP rejects legacy shared bearer token on /mcp/bot
+    const legacyOpenTasksCall = await fetch(`${gateway.url}/mcp/bot`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${BOT_MCP_TOKEN}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "open_tasks_list", arguments: { threadId: "missing" } } }),
+    });
+    assert.equal(legacyOpenTasksCall.status, 200);
+    const legacyOpenTasksJson = (await legacyOpenTasksCall.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.equal(legacyOpenTasksJson.result.isError, true);
+    assert.match(legacyOpenTasksJson.result.content[0]!.text, /Bot's own MCP credentials/u);
+
+    // Verify open-tasks HTTP routes through the live gateway (GET + PATCH + cross-origin guard)
+    const openTasksEmpty = await api(`/api/bots/${slug}/open-tasks`);
+    assert.equal(openTasksEmpty.status, 200);
+    assert.deepEqual(openTasksEmpty.json.tasks, []);
+
+    const crossSitePatch = await fetch(`${gateway.url}/api/bots/${slug}/open-tasks/demo`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", origin: "https://evil.example" },
+      body: JSON.stringify({ status: "done" }),
+    });
+    assert.equal(crossSitePatch.status, 403);
+
+    // Ensure open-tasks storage is gateway-owned under THREEBOT_HOME/open-tasks (instance-bound), never in bot workspace `.bot/`
+    const openTasksEmptyCheck = await api(`/api/bots/${slug}/open-tasks`);
+    assert.equal(openTasksEmptyCheck.status, 200);
+    assert.deepEqual(openTasksEmptyCheck.json.tasks, []);
+    await assert.rejects(() => fs.stat(path.join(botsRoot, slug, ".bot", "open-tasks.json")));
+
+    // Deleting a Bot rotates its instance id & clears any gateway open-tasks file so recreating the same slug never sees stale tasks
+    const tempBotRes = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "Temp Open Tasks" }) });
+    assert.equal(tempBotRes.status, 200);
+    const tempSlug = tempBotRes.json.slug as string;
+    const legacyTasksFile = path.join(rootDir, "open-tasks", `${tempSlug}.json`);
+    await fs.mkdir(path.dirname(legacyTasksFile), { recursive: true });
+    await fs.writeFile(
+      legacyTasksFile,
+      JSON.stringify({
+        version: 1,
+        tasks: [
+          {
+            id: "task-temp-cleanup-11223344",
+            title: "Should vanish on delete",
+            status: "paused",
+            createdAt: "2026-12-15T10:00:00.000Z",
+            updatedAt: "2026-12-15T10:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    const delTemp = await api(`/api/bots/${tempSlug}`, { method: "DELETE" });
+    assert.equal(delTemp.status, 200);
+    await assert.rejects(() => fs.stat(legacyTasksFile), "gateway open-tasks file must be removed on Bot deletion");
+    const recreatedTemp = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "Temp Open Tasks" }) });
+    assert.equal(recreatedTemp.status, 200);
+    assert.equal(recreatedTemp.json.slug, tempSlug);
+    assert.deepEqual((await api(`/api/bots/${tempSlug}/open-tasks`)).json.tasks, []);
+    await api(`/api/bots/${tempSlug}`, { method: "DELETE" });
 
     const mcpDocsCall = await fetch(`${gateway.url}/mcp/bot`, {
       method: "POST",
@@ -497,6 +630,10 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     await fs.mkdir(staticDir, { recursive: true });
     await fs.writeFile(path.join(staticDir, "index.html"), "<!doctype html><title>Threebot</title>");
 
+    // A Bot that is already there when the gateway starts, to call its tools with its own bearer.
+    await fs.mkdir(path.join(localBotsRoot, "scout", ".bot"), { recursive: true });
+    await fs.writeFile(path.join(localBotsRoot, "scout", ".bot", "bot.json"), JSON.stringify({ name: "Scout" }));
+
     const T3_TOKEN = "mock_t3_old_token_123456";
     let synthHits = 0;
 
@@ -557,6 +694,13 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
                     { id: "weekly", label: "Weekly", usedPercent: 36, resetsAt: new Date(Date.now() + 3 * 86_400_000).toISOString() },
                   ],
                 },
+              },
+              {
+                instanceId: "codex-main",
+                driver: "codex",
+                displayName: `Codex ${T3_TOKEN}`,
+                enabled: true,
+                usageLimits: { windows: [{ id: "weekly", label: "Weekly", usedPercent: 5 }], externalUsage: { url: "https://usage.example.test/" } },
               },
             ],
             settings: { mcpServers: {} },
@@ -658,9 +802,20 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       const dash = await req("/api/usage/dashboard?lab=claude&days=7");
       assert.equal(dash.status, 200);
       assert.equal(dash.json.activeLab, "anthropic");
-      assert.equal(dash.json.view.hasLimit, true);
-      assert.equal(dash.json.view.limitPercent, 36);
+      assert.equal(dash.json.view.hasLimit, false);
+      assert.equal(dash.json.view.limitPercent, null);
       assert.equal(dash.json.view.costUsd, 1.5);
+      assert.equal(dash.json.providers?.[0]?.id, "claude-main");
+      assert.equal(dash.json.providers?.[0]?.windows?.[0]?.usedPercent, 36);
+
+      // The Bots' usage_limits tool reads the same windows; a T3 without the live RPC is no reason to warn.
+      const limits = await callUsageLimits(gw.url, "old_t3_mcp_token_123456", "scout");
+      assert.deepEqual(limits.providers.map((p: any) => [p.id, p.name, p.windows[0].usedPercent, p.windows[0].remainingPercent]), [
+        ["claude-main", "Claude", 36, 64],
+        ["codex-main", "Codex [REDACTED]", 5, 95],
+      ]);
+      assert.equal(limits.warnings, undefined);
+      assert.doesNotMatch(JSON.stringify(limits), /https?:/);
     } finally {
       await gw.stop();
       for (const ws of wss.clients) ws.terminate();
@@ -807,7 +962,11 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
             setTimeout(() => authStreams.get(msg.payload?.sessionId)?.send({ kind: "done", account: "dev@example.test" }), 25);
             return;
           case "mcpGateway.servers":
-            ok({ enabled: mcpGatewayEnabled, servers: [] });
+            ok({
+              enabled: mcpGatewayEnabled,
+              ...(typeof msg.payload?.projectId === "string" ? { projectId: msg.payload.projectId } : {}),
+              servers: typeof msg.payload?.projectId === "string" ? [{ name: "proj-docs", signIn: "signed-out" }] : [],
+            });
             return;
           case "server.listAcpRegistryProviders":
             ok({ providers: [{ id: "antigravity", name: "Antigravity", description: "Gemini harness", enabled: true, installed: true }] });
@@ -958,6 +1117,10 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       assert.deepEqual((await req("/api/t3/mcp-gateway")).json, { supported: true, enabled: false });
       assert.deepEqual((await req("/api/t3/mcp-gateway", { method: "PUT", body: JSON.stringify({ enabled: true }) })).json, { enabled: true });
       assert.equal(mcpGatewayEnabled, true);
+      const projectGw = await req("/api/mcp/gateway?projectId=project-1");
+      assert.equal(projectGw.status, 200);
+      assert.deepEqual(projectGw.json, { supported: true, enabled: true, projectId: "project-1", servers: [{ name: "proj-docs", signIn: "signed-out" }] });
+      assert.equal((await req("/api/mcp/gateway?projectId=bad%2Fid")).status, 400);
 
       const limitsRes = await req("/api/t3/usage-limits");
       assert.equal(limitsRes.json.supported, true);
@@ -1086,9 +1249,17 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       // 9. Wave 4I Usage Dashboard using t3Ext.usageLimits() + server.getUsageSummary
       const dash = await req("/api/usage/dashboard?lab=all&days=7");
       assert.equal(dash.status, 200);
-      assert.equal(dash.json.view.hasLimit, true);
-      assert.equal(dash.json.view.limitPercent, 45);
+      assert.equal(dash.json.view.hasLimit, false);
+      assert.equal(dash.json.view.limitPercent, null);
       assert.equal(dash.json.view.costUsd, 3.25);
+      assert.equal(dash.json.providers?.[0]?.id, "claude-work");
+      assert.equal(dash.json.providers?.[0]?.windows?.[0]?.usedPercent, 45);
+      assert.equal(dash.json.providers?.[0]?.resetCredits, 2);
+      const limits = await callUsageLimits(gw.url, "new_t3_mcp_token_123456", scoutSlug, { lab: "anthropic", refresh: true });
+      assert.equal(limits.providerCount, 1);
+      assert.equal(limits.providers[0].id, "claude-work");
+      assert.equal(limits.providers[0].windows[0].remainingPercent, 55);
+      assert.equal(limits.providers[0].resetCredits, 2);
     } finally {
       await gw.stop();
       for (const ws of wss.clients) ws.terminate();
@@ -1133,5 +1304,223 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     const parsed = JSON.parse(sentPayloads[0]!);
     assert.ok(!parsed.body.includes(secret), "push payload body must mask known secrets");
     assert.match(parsed.body, /REDACTED/);
+  });
+
+  it("wraps generateLogin and commitPull with wrapVaultWrite in gateway.mts so masking and node-sync run", async () => {
+    const source = await fs.readFile(gatewayScript, "utf8");
+    const block = /const vault = \{[\s\S]*?\n\};/.exec(source)?.[0] ?? "";
+    assert.ok(block, "expected wrapped vault object in server/gateway.mts");
+    for (const method of ["create", "update", "remove", "importItems", "saveLogin", "generateLogin", "commitPull"]) {
+      assert.match(block, new RegExp(`${method}:\\s*wrapVaultWrite\\(vaultStore\\.${method}\\)`), `expected ${method} to be wrapped with wrapVaultWrite`);
+    }
+    assert.match(source, /const wrapVaultWrite[\s\S]*?syncAfter\([\s\S]*?secretMasker\?\.refresh\(\)/, "wrapVaultWrite must trigger nodeSync and secretMasker.refresh()");
+  });
+});
+
+describe("My Browser bridge on the real gateway (Labs)", () => {
+  const ORIGIN = `chrome-extension://${"a".repeat(32)}`;
+  const PASSWORD = "browser-bridge-password";
+
+  async function boot(env: Record<string, string> = {}) {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "threebot-browser-"));
+    const staticDir = path.join(dir, "static");
+    await fs.mkdir(staticDir, { recursive: true });
+    await fs.writeFile(path.join(staticDir, "index.html"), "<!doctype html><title>Threebot</title>");
+    const gw = await startGateway({
+      PORT: "0", HOST: "127.0.0.1", THREEBOT_HOME: dir, BOTS_ROOT: path.join(dir, "bots"), STATIC_DIR: staticDir,
+      VAULT_FILE: path.join(dir, "vault.enc"), VAULT_KEY_FILE: path.join(dir, ".vault-key"),
+      T3_URL: "http://127.0.0.1:1", THREEBOT_REMOTE_ONLY: "1", BOT_PASSWORD: PASSWORD, ...env,
+    });
+    return { gw, done: async () => { await gw.stop(); await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); } };
+  }
+
+  /** The HTTP status a WebSocket upgrade is refused with, or the open socket. */
+  function upgrade(url: string, target: string, origin?: string): Promise<{ status: number; ws: WebSocket }> {
+    const ws = new WebSocket(`${url.replace("http", "ws")}${target}`, origin === undefined ? {} : { origin });
+    return new Promise((resolve, reject) => {
+      ws.once("open", () => resolve({ status: 101, ws }));
+      ws.once("unexpected-response", (_req, res) => { resolve({ status: res.statusCode!, ws }); ws.terminate(); });
+      ws.on("error", reject);
+    });
+  }
+  const status = async (url: string, target: string, origin?: string) => {
+    const answer = await upgrade(url, target, origin);
+    answer.ws.terminate();
+    return answer.status;
+  };
+  const frame = (ws: WebSocket) => new Promise<Record<string, any>>((resolve, reject) => {
+    ws.once("message", (data) => resolve(JSON.parse(String(data))));
+    ws.once("close", (code) => reject(new Error(`closed ${code}`)));
+  });
+
+  it("is off until Labs, needs a session for Settings, and lets only the extension's origin onto its socket", async () => {
+    const { gw, done } = await boot();
+    try {
+      const login = await fetch(`${gw.url}/api/login`, {
+        method: "POST", headers: { "content-type": "application/json", origin: gw.url }, body: JSON.stringify({ password: PASSWORD }),
+      });
+      assert.equal(login.status, 200);
+      const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+      const api = (target: string, init: { method?: string; body?: unknown; origin?: string; session?: boolean } = {}) =>
+        fetch(`${gw.url}${target}`, {
+          method: init.method ?? "GET",
+          headers: { "content-type": "application/json", origin: init.origin ?? gw.url, ...(init.session === false ? {} : { cookie }) },
+          ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+        });
+      const WS = "/api/browser-bridge/ws";
+      const pairingCode = () => api("/api/browser-bridge/pairing-code", { method: "POST", body: {} });
+
+      assert.equal((await api("/api/browser-bridge")).status, 404);
+      assert.equal((await pairingCode()).status, 404);
+      assert.equal(await status(gw.url, WS, ORIGIN), 404);
+
+      assert.equal((await api("/api/settings", { method: "PUT", body: { beta: { myBrowser: true } } })).status, 200);
+      assert.equal((await api("/api/browser-bridge", { session: false })).status, 401);
+      assert.equal((await api("/api/browser-bridge/pairing-code", { method: "POST", body: {}, session: false })).status, 401);
+
+      for (const origin of [gw.url, "https://evil.example", "chrome-extension://abc", undefined]) {
+        assert.equal(await status(gw.url, WS, origin), 403, String(origin));
+      }
+      assert.equal(await status(gw.url, `${WS}?token=x`, ORIGIN), 400);
+
+      // Regression: the extension's origin opens nothing else.
+      assert.equal(await status(gw.url, "/t3/ws", ORIGIN), 403);
+      assert.equal((await api("/api/browser-bridge/pairing-code", { method: "POST", body: {}, origin: ORIGIN })).status, 403);
+      assert.equal((await api("/api/settings", { method: "PUT", body: {}, origin: ORIGIN })).status, 403);
+
+      // Pair and sign in over the real upgrade path, then remove the browser.
+      const issued = await pairingCode();
+      assert.equal(issued.status, 201);
+      assert.equal(issued.headers.get("cache-control"), "no-store");
+      const { code } = await issued.json() as { code: string };
+      const socket = await upgrade(gw.url, WS, ORIGIN);
+      assert.equal(socket.status, 101);
+      socket.ws.send(JSON.stringify({ v: 1, type: "pair", code, label: "Test" }));
+      const paired = await frame(socket.ws);
+      socket.ws.send(JSON.stringify({ v: 1, type: "hello", deviceId: paired.deviceId, token: paired.token, extensionVersion: "1", leases: [] }));
+      assert.equal((await frame(socket.ws)).type, "welcome");
+      const listed = await (await api("/api/browser-bridge")).text();
+      assert.ok(listed.includes(paired.deviceId) && !listed.includes("tokenHash"));
+      const closed = new Promise<number>((resolve) => socket.ws.once("close", resolve));
+      assert.equal((await api(`/api/browser-bridge/devices/${paired.deviceId}`, { method: "DELETE" })).status, 200);
+      assert.equal(await closed, 4403);
+      assert.equal((await api(`/api/browser-bridge/devices/${paired.deviceId}`, { method: "DELETE" })).status, 404);
+    } finally {
+      await done();
+    }
+  });
+
+  /** Calls one `my-browser` tool over HTTP, as a Bot's agent would. */
+  const tool = (url: string, token: string, name = "browser_status", args: object = {}, headers: Record<string, string> = {}) =>
+    fetch(`${url}/mcp/browser`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...headers },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+
+  it("serves a Bot its browser tools: allow it, open a page, block it; nobody else gets in", async () => {
+    const { tokenForBot } = await import("./bot-token.mts");
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "threebot-browser-bots-"));
+    await fs.mkdir(path.join(dir, "ada", ".bot"), { recursive: true });
+    await fs.writeFile(path.join(dir, "ada", ".bot", "bot.json"), JSON.stringify({ name: "Ada", createdAt: new Date().toISOString() }));
+    const master = "m".repeat(40);
+    const { gw, done } = await boot({ BOTS_ROOT: dir, BOT_MCP_TOKEN: master });
+    const events = new AbortController();
+    try {
+      const login = await fetch(`${gw.url}/api/login`, { method: "POST", headers: { "content-type": "application/json", origin: gw.url }, body: JSON.stringify({ password: PASSWORD }) });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+      const api = async (method: string, target: string, body?: unknown) => {
+        const response = await fetch(gw.url + target, { method, headers: { "content-type": "application/json", origin: gw.url, cookie }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+        return { status: response.status, json: await response.json() as any };
+      };
+      const token = tokenForBot(master, "ada")!;
+      const answer = async (response: Promise<Response>) => JSON.parse(((await (await response).json()) as any).result.content[0].text);
+
+      assert.equal((await tool(gw.url, token)).status, 404, "Labs off");
+      // Switching Labs rewrites every Bot, which is what registers or removes the tools.
+      const instructions = path.join(dir, "ada", "AGENTS.md");
+      const rewritten = async (myBrowser: boolean) => {
+        await fs.rm(instructions, { force: true });
+        assert.equal((await api("PUT", "/api/settings", { beta: { myBrowser } })).status, 200);
+        await fs.access(instructions);
+      };
+      await rewritten(true);
+      await rewritten(false);
+      await rewritten(true);
+      assert.equal((await tool(gw.url, master)).status, 403, "the shared token names no Bot");
+      assert.equal((await tool(gw.url, "nope")).status, 401);
+      assert.equal((await tool(gw.url, token, "browser_status", {}, { "x-forwarded-for": "1.2.3.4" })).status, 403);
+
+      const stream = await fetch(`${gw.url}/api/events`, { headers: { cookie }, signal: events.signal });
+      let seen = "";
+      void (async () => { for await (const chunk of stream.body!) seen += Buffer.from(chunk).toString(); })().catch(() => {});
+
+      const { code } = (await api("POST", "/api/browser-bridge/pairing-code", {})).json;
+      const { ws } = await upgrade(gw.url, "/api/browser-bridge/ws", ORIGIN);
+      ws.send(JSON.stringify({ v: 1, type: "pair", code, label: "Test" }));
+      const paired = await frame(ws);
+      ws.send(JSON.stringify({ v: 1, type: "hello", deviceId: paired.deviceId, token: paired.token, extensionVersion: "1", leases: [] }));
+      await frame(ws);
+      assert.equal((await answer(tool(gw.url, token, "browser_open", { url: "https://a.com" }))).code, "bot_not_allowed");
+
+      const permission = `/api/browser-bridge/devices/${paired.deviceId}/bots`;
+      assert.equal((await api("PUT", `${permission}/ada`, { allowed: "yes" })).status, 400);
+      assert.equal((await api("PUT", `${permission}/nobody`, { allowed: true })).status, 404);
+      const allowed = await api("PUT", `${permission}/ada`, { allowed: true });
+      assert.equal(allowed.status, 200);
+      assert.deepEqual(allowed.json.devices[0].allowedBots, ["ada"]);
+      assert.ok("ada" in allowed.json.tools);
+      assert.ok(!/instance|tokenHash/.test(JSON.stringify(allowed.json)));
+      assert.equal((await answer(tool(gw.url, token))).browsers.length, 1);
+
+      // Threebot itself, then a site the user blocks.
+      assert.equal((await answer(tool(gw.url, token, "browser_open", { url: gw.url }))).code, "url_blocked");
+      assert.deepEqual((await api("PUT", "/api/browser-bridge/blocked-hosts", { hosts: ["Bank.com."] })).json.blockedHosts, ["bank.com"]);
+      assert.equal((await api("PUT", "/api/browser-bridge/blocked-hosts", { hosts: ["*.x.com"] })).status, 400);
+      assert.equal((await api("PUT", "/api/browser-bridge/blocked-hosts", { hosts: "x.com" })).status, 400);
+      assert.equal((await answer(tool(gw.url, token, "browser_open", { url: "https://a.bank.com" }))).code, "url_blocked");
+
+      const opening = tool(gw.url, token, "browser_open", { url: "https://a.com" });
+      const command = await frame(ws);
+      assert.equal(command.type, "lease.open");
+      ws.send(JSON.stringify({ v: 1, type: "result", id: command.id, ok: true, lease: { leaseId: command.leaseId, epoch: 1, control: "bot", tabGroupId: 1, tabs: [{ tabId: 5, origin: "https://a.com" }] }, data: { title: "A" } }));
+      assert.equal((await answer(opening)).tab, 5);
+      assert.match(seen, /event: browser\ndata: \{"action":"changed"\}/);
+    } finally {
+      events.abort();
+      await done();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps /mcp/browser local on a landing-only gateway, and only while Labs is on", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "threebot-browser-bots-"));
+    await fs.mkdir(path.join(dir, ".botapp"), { recursive: true });
+    for (const [on, expected] of [[false, 404], [true, 401]] as const) {
+      await fs.writeFile(path.join(dir, ".botapp", "settings.json"), JSON.stringify({ beta: { myBrowser: on } }));
+      const { gw, done } = await boot({ BOTS_ROOT: dir, PUBLIC_LANDING_ONLY: "true" });
+      try {
+        assert.equal((await tool(gw.url, "nope")).status, expected, `Labs ${on}`);
+        assert.equal((await tool(gw.url, "nope", "browser_status", {}, { "cf-ray": "x" })).status, 404);
+      } finally {
+        await done();
+      }
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  // A secondary profile's gateway only starts under its parent, so the wiring is read rather than booted.
+  it("lets a secondary profile's Bots reach /mcp/browser over plain loopback", async () => {
+    const source = await fs.readFile(gatewayScript, "utf8");
+    assert.match(source, /allowLoopbackHost: [^}]*p === "\/mcp\/browser"/);
+  });
+
+  it("does not exist on a landing-only public port", async () => {
+    const { gw, done } = await boot({ PUBLIC_LANDING_ONLY: "true" });
+    try {
+      assert.equal((await fetch(`${gw.url}/api/browser-bridge`)).status, 404);
+      assert.equal(await status(gw.url, "/api/browser-bridge/ws", ORIGIN), 404);
+    } finally {
+      await done();
+    }
   });
 });

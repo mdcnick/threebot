@@ -42,6 +42,8 @@ export function aggregateBotEdges(bots: MapBot[], senders: State["senders"], rec
     const receiver = mainThreadId && receivers[mainThreadId];
     if (!receiver) continue;
     for (const id of Object.values(receiver.messages)) {
+      // A thread's message to itself is no edge, even when two Bot records share that thread (#555).
+      if (id === mainThreadId) continue;
       const from = owner(senders[id] ?? { id })?.slug;
       if (!from || from === to) continue;
       const key = `${from}:${to}`;
@@ -106,6 +108,8 @@ export function createBotMap({ file, bots, threads, readThread, log = () => {} }
   let state: Promise<State> | undefined;
   let pending: Promise<void> | undefined;
   let refreshedAt = 0;
+  /** What is in memory has yet to reach the file: a failed save is tried again by the next refresh. */
+  let unsaved = false;
 
   function load(): Promise<State> {
     return state ??= fs.readFile(file, "utf8").then((raw) => {
@@ -127,7 +131,6 @@ export function createBotMap({ file, bots, threads, readThread, log = () => {} }
     await fs.rm(tmp, { force: true });
     await fs.writeFile(tmp, JSON.stringify(next) + "\n", { mode: 0o600, flag: "wx" });
     await fs.rename(tmp, file);
-    state = Promise.resolve(next);
   }
 
   const visibleBots = async () => (await bots()).filter((bot) => !bot.hidden);
@@ -159,15 +162,23 @@ export function createBotMap({ file, bots, threads, readThread, log = () => {} }
           if (!next.full && next.sequence === previous?.sequence && !Object.keys(next.messages).length) continue;
           const messages = next.full ? next.messages : { ...previous?.messages, ...next.messages };
           const receivers = { ...current.receivers, [threadId]: { sequence: next.sequence, messages } };
-          const updated = { receivers, senders: senderDetails(receivers) };
-          await save(updated);
-          current = updated;
+          current = { receivers, senders: senderDetails(receivers) };
+          // On the map at once; written once, after the last thread, since the file holds every thread.
+          state = Promise.resolve(current);
+          unsaved = true;
         } catch (error) {
           log(`Bot Map could not refresh thread ${threadId}`, error);
         }
       }
       const senders = senderDetails(current.receivers);
-      if (JSON.stringify(senders) !== JSON.stringify(current.senders)) await save({ ...current, senders });
+      if (JSON.stringify(senders) !== JSON.stringify(current.senders)) {
+        current = { ...current, senders };
+        state = Promise.resolve(current);
+        unsaved = true;
+      }
+      if (!unsaved) return;
+      await save(current);
+      unsaved = false;
     })().catch((error) => log("Bot Map refresh failed", error)).finally(() => {
       refreshedAt = Date.now();
       pending = undefined;

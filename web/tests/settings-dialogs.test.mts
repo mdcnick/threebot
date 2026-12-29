@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, afterEach, beforeEach, test } from "node:test";
 import { Window } from "happy-dom";
+import postcss from "postcss";
+import { compositeOver, contrastRatio, parseHexColor, withAlpha } from "../src/lib/color.ts";
 import { buildOnce, domWindow, entryChunk, readBundledCss } from "./support.mts";
 import { MessageChannel } from "node:worker_threads";
 import avatarConfig from "../../shared/avatar-config.json" with { type: "json" };
@@ -92,6 +94,56 @@ const input = async (el, value) => act(async () => {
   el.dispatchEvent(new window.Event("input", { bubbles: true })); el.dispatchEvent(new window.Event("change", { bubbles: true }));
 });
 const select = async (label, value) => act(async () => { const el = labeled<HTMLSelectElement>(label); el.value = value; el.dispatchEvent(new window.Event("change", { bubbles: true })); });
+
+test("disabled Create follows the palette and stays readable on desktop and mobile", async () => {
+  const css = postcss.parse(await readBundledCss(new URL("../src/index.css", import.meta.url)));
+  const declarations = (selector: string) => {
+    const values: Record<string, string> = {};
+    css.walkRules(selector, rule => {
+      rule.walkDecls(decl => { values[decl.prop] = decl.value; });
+    });
+    return values;
+  };
+  assert.equal(declarations(".dark [data-bot-modal]")["--fg"], undefined, "keep the palette foreground");
+  const disabled = declarations(".new-bot-sheet .dialog-footer > button:disabled");
+  assert.equal(disabled.opacity, "1");
+  assert.equal(disabled.background, "var(--bg-active)");
+  const mix = disabled.color.match(/^color-mix\(in srgb, var\(--fg\) (\d+)%, transparent\)$/);
+  assert.ok(mix, "disabled text uses the palette foreground");
+  for (const mode of ["light", "dark"]) {
+    for (const palette of ["grokbot", "midnight", "amoled", "graphite", "t3"]) {
+      const selector = `[data-palette="${palette}"]`;
+      const tokens = { ...declarations(":root"), ...declarations(selector) };
+      if (mode === "dark") Object.assign(tokens, declarations(".dark"), declarations(".dark" + selector));
+      const text = withAlpha(parseHexColor(tokens["--fg"])!, Number(mix[1]) / 100);
+      for (const surface of ["--bg-elevated", "--bg-details"]) {
+        const fill = compositeOver(parseHexColor(tokens["--bg-active"])!, parseHexColor(tokens[surface])!);
+        assert.ok(contrastRatio(text, fill) >= 4.5, `${mode} ${palette} on ${surface}`);
+      }
+    }
+  }
+});
+
+test("Settings announces loading and exposes named sections when ready", async () => {
+  useApp.setState({ settings: null, settingsPane: "general" });
+  await render();
+  assert.equal(document.querySelector('[role="status"]')?.textContent, "Loading…");
+  await act(async () => useApp.setState({ settings }));
+  assert.ok([...document.querySelectorAll("h2")].some(heading => heading.textContent === "GitHub issue feedback"));
+});
+
+test("Settings search restores keyboard focus after clearing an empty result", async () => {
+  await render();
+  const search = labeled<HTMLInputElement>("Search settings")!;
+  await input(search, "no-such-pane");
+  assert.equal(document.querySelector('[role="status"]')?.textContent, "No matching settings");
+  const clear = labeled("Clear search")!;
+  clear.focus();
+  await click(clear);
+  assert.equal(search.value, "");
+  assert.ok(document.activeElement === search);
+  assert.ok(document.querySelector(".settings-home-row"));
+});
 
 for (const [label, pane] of [["General", "general"], ["Voice", "voice"], ["Permissions", "permissions"], ["Notifications", "notifications"], ["Vault", "vault"], ["Updates", "updates"]]) test(`${label} opens its category and Back returns to overview`, async () => {
   await render();
@@ -270,7 +322,11 @@ test("Appearance is one calm pane: a single mode and color-theme picker, no wall
     // Seeded from the account until this device saves its own preferences.
     assert.equal(labeled("Theme").querySelector('[aria-checked="true"]').textContent, "Light");
     assert.equal(labeled<HTMLSelectElement>("Color theme").value, "palette:ember");
-    assert.deepEqual([...dialog.querySelectorAll(".settings-group > div:first-child:not(.settings-card)")].map((el) => el.textContent), ["Chat", "This device", "Typography", "Advanced"]);
+    assert.deepEqual([...dialog.querySelectorAll(".settings-group > h2")].map((el) => el.textContent), ["Chat", "This device", "iPhone Home Screen", "Typography", "Advanced"]);
+    assert.equal(labeled<HTMLSelectElement>("Status bar style").value, "default");
+    await select("Status bar style", "black-translucent");
+    assert.equal(settings.iosStatusBarStyle, "black-translucent");
+    assert.equal(labeled<HTMLSelectElement>("Status bar style").value, "black-translucent");
     await select("Color theme", "palette:ocean");
     assert.equal(settings.palette, "ocean");
     assert.equal(JSON.parse(localStorage.getItem("threebot.themePreferences.v1")).activeThemeId, "ocean");
@@ -390,6 +446,24 @@ test("Machines → This computer and Updates report metadata and retry a genuine
   assert.match(document.body.textContent, /Test computer/); assert.doesNotMatch(document.body.textContent, /T3 Code 1.2.3/, "T3 Code's version shows once, under Updates");
   await click(button("Access & system"));
   await click(button("Updates", document.querySelector("nav"))); assert.match(document.body.textContent, /Server 1.2.3 · protocol 2/);
+  // The channel comes with GET /api/system; the gateway has no GET /api/updates/channel to ask.
+  assert.ok(requests.some((r) => r.url.startsWith("/api/system")));
+  assert.ok(!requests.some((r) => r.url.startsWith("/api/updates/channel") && (r.method ?? "GET") === "GET"));
+});
+
+test("Vault announces empty and filtered results and returns focus when search is cleared", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  await render();
+  const status = () => document.querySelector('.vault-pane [role="status"]')?.textContent ?? "";
+  assert.match(status(), /Nothing saved yet/);
+  const search = labeled<HTMLInputElement>("Search Vault")!;
+  await input(search, "missing");
+  assert.match(status(), /No matches/);
+  const clear = labeled("Clear search")!;
+  clear.focus();
+  await click(clear);
+  assert.ok(document.activeElement === search);
+  assert.match(status(), /Nothing saved yet/);
 });
 
 test("Vault retries, exposes supported types and saves a nested contact", async () => {
@@ -402,6 +476,51 @@ test("Vault retries, exposes supported types and saves a nested contact", async 
   const sheet = [...document.querySelectorAll('[role="dialog"]')].at(-1);
   await input([...sheet.querySelectorAll("label")].find((el) => el.textContent === "Full name").querySelector("input"), "Example person"); assert.equal(button("Save contact info", sheet).disabled, true); await input([...sheet.querySelectorAll("label")].find((el) => el.querySelector('input[type="email"]')).querySelector("input"), "person@example.com"); await click(button("Save contact info", sheet));
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 1); assert.equal(useApp.getState().vault[0].name, "Example person"); assert.ok(document.activeElement === trigger, "closing the contact form restores focus to New item");
+});
+
+test("Vault pulls a 1Password vault through the saved connection and reports what it read", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  const source = { id: "1password", vaultId: "vault-work", vaultName: "Work", lastPullAt: null };
+  handleRequest = async (url, init) => {
+    if (url === "/api/vault") return Response.json({ items: [] });
+    if (url === "/api/vault/sources") return Response.json({ onepassword: source });
+    if (url === "/api/vault/1password/vaults") return Response.json({ vaults: [{ id: "vault-work", name: "Work" }] });
+    if (url === "/api/vault/1password/pull") return Response.json({ added: 2, updated: 1, skipped: 0, ignored: 3, source: { ...source, lastPullAt: "2026-12-19T10:00:00.000Z" } });
+    throw new Error(`Unexpected request: ${url}`);
+  };
+  await render();
+  await click(button("New item"));
+  await click(button("Pull from 1Password…"));
+  assert.match(document.body.textContent, /Connected to Work/);
+  await click(button("List vaults"));
+  assert.equal(labeled<HTMLSelectElement>("1Password vault").value, "vault-work", "one vault is picked for you");
+  await click(button("Pull"));
+  assert.match(document.body.textContent, /2 added, 1 updated/);
+  assert.match(document.body.textContent, /3 items Threebot doesn't keep/);
+  assert.ok(!requests.some((request) => JSON.stringify(request).includes("ops_")), "the panel sends a token only when one is pasted");
+  assert.deepEqual(requests.filter((request) => request.url === "/api/vault/1password/pull").map((request) => JSON.parse(request.body)), [{ vaultId: "vault-work", vaultName: "Work" }]);
+  assert.ok(!requests.some((request) => request.url === "/api/vault/sources/1password"), "listing vaults previews, it never saves");
+});
+
+test("Vault's List vaults is a preview: two vaults need a pick before Pull", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  handleRequest = async (url) => {
+    if (url === "/api/vault") return Response.json({ items: [] });
+    if (url === "/api/vault/sources") return Response.json({ onepassword: null });
+    if (url === "/api/vault/1password/vaults") return Response.json({ vaults: [{ id: "vault-work", name: "Work" }, { id: "vault-home", name: "Home" }] });
+    throw new Error(`Unexpected request: ${url}`);
+  };
+  await render();
+  await click(button("New item"));
+  await click(button("Pull from 1Password…"));
+  const sheet = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+  await input(sheet.querySelector('input[type="password"]'), "ops_PASTEDTOKEN0123456789abcdef");
+  await click(button("List vaults"));
+  assert.equal(labeled<HTMLSelectElement>("1Password vault").value, "", "two vaults: nothing is picked for you");
+  assert.equal(button("Pull").disabled, true, "Pull waits for a pick");
+  await select("1Password vault", "vault-home");
+  assert.equal(button("Pull").disabled, false);
+  assert.ok(!requests.some((request) => request.url === "/api/vault/sources/1password"), "the token is saved by Pull, not by listing");
 });
 
 test("Modal portals outside transformed parents, traps focus and closes only the nested layer", async () => {
@@ -1079,7 +1198,7 @@ test("profile avatar Done publishes the confirmed choice and keeps failures retr
   assert.equal(useApp.getState().bots.example.color, "teal"); assert.equal(button("Done").disabled, false);
   fail = false; await click(button("Done"));
   assert.equal(closes, 1); assert.equal(useApp.getState().bots.example.color, "blue");
-  assert.deepEqual(requests.filter(request => request.method === "PUT").map(request => JSON.parse(request.body)), [{ shape: "sphere", color: "blue", avatarImage: null, avatarPetdex: null }, { shape: "sphere", color: "blue", avatarImage: null, avatarPetdex: null }]);
+  assert.deepEqual(requests.filter(request => request.method === "PUT").map(request => JSON.parse(request.body)), [{ shape: "sphere", color: "blue", avatarImage: null, avatarPetdex: null, avatarAnimation: null }, { shape: "sphere", color: "blue", avatarImage: null, avatarPetdex: null, avatarAnimation: null }]);
 });
 
 // Three drawn looks with distinct bodies, so the preview's outline says which one it shows.
@@ -1257,12 +1376,68 @@ test("a T3 Code that can't manage MCP servers still shows its hosted apps", asyn
   assert.deepEqual([...document.querySelectorAll("[data-app]")].map((card) => card.getAttribute("data-app")), ["gmail"], "only hosted apps can be connected here");
 });
 
+test("Vault generates only on save, with explicit site rules and no secret in the browser", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  const login = { id: "generated", type: "login", title: "example.test", domain: "example.test", hasPassword: true, botCanRead: false };
+  const defaultRequest = handleRequest;
+  handleRequest = (url, init) => url === "/api/vault/generate" ? Response.json(login) : defaultRequest(url, init);
+  await render(); await click(button("New item")); await click(button("Login"));
+  const field = (name: string) => document.querySelector<HTMLInputElement>(`.vault-field-${name} input`);
+  const writes = () => requests.filter(request => request.method === "POST");
+  await click(button("Generate password"));
+  assert.equal(button("Generate and save").disabled, true);
+  assert.equal(field("password"), null);
+  assert.equal(labeled("API token or key"), null);
+  assert.equal(button("Add website"), undefined);
+  assert.equal(field("length").value, "20");
+  await input(field("website"), "https://example.test");
+  await input(field("username-or-email"), "new-user");
+  await input(field("length"), "11");
+  assert.equal(button("Save").disabled, true);
+  await input(field("length"), "16");
+  await input(field("allowed-symbols"), "");
+  assert.equal(writes().length, 0);
+  await click(button("Generate and save"));
+  assert.deepEqual(writes().map(req => [req.url, JSON.parse(req.body)]), [
+    ["/api/vault/generate", { website: "https://example.test", username: "new-user", hints: "", length: 16, symbols: "" }],
+  ]);
+  assert.deepEqual(useApp.getState().vault, [login]);
+  assert.ok(!requests.some(req => req.url.includes("reveal=")));
+  await click(document.querySelector(".vault-items button"));
+  await click(button("Edit"));
+  assert.equal(button("Generate password"), undefined);
+});
+
+test("Vault preserves typed passwords and keeps conflicts open without retrying", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  const defaultRequest = handleRequest;
+  handleRequest = (url, init) => url === "/api/vault/generate"
+    ? Response.json({ error: "Already saved" }, { status: 409 }) : defaultRequest(url, init);
+  await render(); await click(button("New item")); await click(button("Login"));
+  const password = document.querySelector(".vault-field-password input");
+  await input(password, "typed-fixture");
+  assert.equal(button("Generate password"), undefined);
+  await input(password, "");
+  await click(button("Generate password"));
+  await click(button("Enter a password instead"));
+  assert.ok(document.querySelector(".vault-field-password input"));
+  await input(document.querySelector(".vault-field-website input"), "example.test");
+  await input(document.querySelector(".vault-field-username-or-email input"), "new-user");
+  await click(button("Generate password"));
+  await click(button("Save"));
+  assert.ok(button("Generate and save"));
+  assert.equal(document.querySelector<HTMLInputElement>(".vault-field-username-or-email input").value, "new-user");
+  assert.deepEqual(requests.filter(req => req.method === "POST").map(req => req.url), ["/api/vault/generate"]);
+  assert.deepEqual(useApp.getState().vault, []);
+});
+
 test("Vault token toggle edits the form without submitting it", async () => {
   useApp.setState({ settingsPane: "vault" }); await render(); await click(button("New item")); await click(button("Login"));
   const sheet = [...document.querySelectorAll('[role="dialog"]')].at(-1);
   const website = [...sheet.querySelectorAll("label")].find((el) => el.textContent.startsWith("Website")).querySelector("input");
   await input(website, "https://example.test"); await click(labeled("API token or key"));
   assert.equal(labeled("API token or key").getAttribute("aria-checked"), "true");
+  assert.equal(button("Generate password"), undefined);
   assert.equal(requests.filter((request) => request.method === "POST").length, 0);
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 2);
   await key(labeled("API token or key"), "Escape");
@@ -1659,4 +1834,189 @@ test("New Bot saves chosen and new sections, and the sidebar menu toggles Bot Cr
   await click(button("Remove Bot Creator"));
   assert.equal(host.querySelectorAll(".pinned-bot").length, 2);
   assert.deepEqual(requests.filter(({ url }) => url === "/api/bots/beta").map(({ body }) => JSON.parse(body)), [{ creator: true }, { creator: false }]);
+});
+
+test("GitHub issue feedback lives in General, not Labs, and Updates names the user's report a pending release fixes", async (t) => {
+  Object.defineProperty(globalThis, "location", { configurable: true, value: window.location });
+  t.after(() => { delete (globalThis as { location?: unknown }).location; });
+  window.happyDOM.setWindowSize({ width: 1200, height: 900 });
+  settings = { ...settings, githubFeedback: "ask" };
+  useApp.setState({ settings });
+  const base = handleRequest;
+  handleRequest = async (url, init) => {
+    if (url.startsWith("/api/feedback?") || url === "/api/feedback") return Response.json({ mode: settings.githubFeedback, repo: "swk-tools/threebot", gh: { installed: false, authenticated: false, login: null }, proposals: [] });
+    if (url === "/api/feedback/shipped") return Response.json({ version: "0.1.55", environment: {}, shipped: [], pendingUpdate: { version: "0.1.56", matchingIssues: [{ id: "p1", issueNumber: 359, title: "Quick Tunnel link goes stale", issueUrl: "https://github.com/swk-tools/threebot/issues/359" }] } });
+    if (url.startsWith("/api/system")) return Response.json({ version: "0.1.55", platform: "linux", installed: true, service: true, installKind: "runtime", canUpdate: true, canAutoUpdate: true, updateAvailable: true, latest: { version: "0.1.56", url: "https://github.com/swk-tools/threebot/releases/tag/v0.1.56", notes: "Fixes #359", publishedAt: null }, current: null, error: null, checkedAt: null, auto: false, channel: "stable" });
+    if (url === "/api/updates/channel") return Response.json({ channel: "stable" });
+    return base(url, init);
+  };
+  useApp.setState({ settingsPane: "general" }); await render();
+  await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const control = labeled<HTMLSelectElement>("Flag Threebot issues to GitHub");
+  assert.ok(control, "the GitHub feedback control is in General");
+  assert.equal(control.value, "ask");
+  assert.match(document.body.textContent, /GitHub issue feedback/);
+  assert.doesNotMatch(document.body.textContent, /Labs/, "no Labs badge on a default-on setting");
+  await select("Flag Threebot issues to GitHub", "background");
+  assert.equal(settings.githubFeedback, "background");
+
+  useApp.setState({ settingsPane: "beta" }); await render();
+  assert.equal(labeled("Flag Threebot issues to GitHub"), null, "Labs no longer carries it");
+
+  useApp.setState({ settingsPane: "updates" }); await render();
+  await act(async () => { for (let i = 0; i < 8; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const note = document.querySelector("[data-update-includes-report]");
+  assert.ok(note, "Includes your report note");
+  assert.match(note.textContent, /Includes your report #359/);
+  assert.equal(note.querySelector("a")?.getAttribute("href"), "https://github.com/swk-tools/threebot/issues/359");
+});
+
+test("Settings Bots, New Bot and Settings search expose the agents importer directly on the Hermes tab", async () => {
+  window.happyDOM.setWindowSize({ width: 1200, height: 900 });
+  const base = handleRequest;
+  handleRequest = async (url, init) => {
+    if (url === "/api/bots") return Response.json({ bots: [] });
+    if (url === "/api/bot-identities") return Response.json({ bots: [] });
+    if (url.startsWith("/api/t3/features")) return Response.json({ features: { agentMcpServers: "supported", agentSessions: "supported" } });
+    if (url === "/api/import/workspace/preview") return Response.json({ preview: { source: "hermes", root: "/home/me/.hermes", bots: [], skipped: [] } });
+    return base(url, init);
+  };
+
+  // Searching "hermes" in Settings surfaces Bots and Apps panes.
+  useApp.setState({ settingsPane: "general", bots: {}, settings });
+  await render();
+  const search = document.querySelector<HTMLInputElement>(".settings-nav input");
+  assert.ok(search, "Settings sidebar search input");
+  await input(search, "hermes");
+  const navText = document.querySelector(".settings-nav")?.textContent ?? "";
+  assert.match(navText, /Bots/);
+  assert.match(navText, /Apps/);
+
+  // Settings → Bots offers Import from agents, opens on Hermes, and restores focus on close.
+  useApp.setState({ settingsPane: "bots", bots: {}, settings });
+  await render();
+  const botsImport = document.querySelector<HTMLButtonElement>(".settings-import-agents");
+  assert.ok(botsImport, "Settings → Bots exposes the agents importer row");
+  assert.match(botsImport.textContent ?? "", /Import from agents/);
+  await click(botsImport);
+  await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(document.querySelector('[role="tab"][data-tab="hermes"]')?.getAttribute("aria-selected"), "true", "opens straight on the Hermes tab");
+  const closeImport = [...document.querySelectorAll<HTMLButtonElement>(".import-workspace-modal button")].find((el) => el.getAttribute("aria-label") === "Close");
+  assert.ok(closeImport);
+  await click(closeImport);
+  await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(document.activeElement === botsImport, true, "closing returns focus to the Settings → Bots row");
+
+  // NewBotDialog also exposes Import from agents beside Import Bot… and opens on Hermes.
+  useApp.setState({ dialog: "new-bot" });
+  await render(h(NewBotDialog));
+  const newBotImport = button("Import from agents");
+  assert.ok(newBotImport, "NewBotDialog exposes Import from agents");
+  await click(newBotImport);
+  await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(document.querySelector('[role="tab"][data-tab="hermes"]')?.getAttribute("aria-selected"), "true", "NewBotDialog opens straight on the Hermes tab");
+  const closeNewBotImport = [...document.querySelectorAll<HTMLButtonElement>(".import-workspace-modal button")].find((el) => el.getAttribute("aria-label") === "Close");
+  assert.ok(closeNewBotImport);
+  await click(closeNewBotImport);
+  await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(document.activeElement === newBotImport, true, "closing returns focus to NewBotDialog's Import from agents button");
+  assert.equal(useApp.getState().dialog, "new-bot", "closing without importing keeps New Bot open");
+
+  // Importing a Bot from New Bot finishes the job and closes the form behind the dialog too.
+  handleRequest = async (url, init) => {
+    if (url === "/api/bots") return Response.json({ bots: [] });
+    if (url === "/api/bot-identities") return Response.json({ bots: [] });
+    if (url.startsWith("/api/t3/features")) return Response.json({ features: { agentMcpServers: "supported", agentSessions: "supported" } });
+    if (url === "/api/import/workspace/preview") return Response.json({ preview: { source: "hermes", root: "/home/me/.hermes", bots: [{ key: "profiles/sena", name: "sena", instructions: "You are Sena.", memory: [], skills: [], color: null, skipped: [], skippedMemory: 0, skippedSkills: 0 }], skipped: [] } });
+    if (url === "/api/import/workspace") return Response.json({ imported: [{ key: "profiles/sena", slug: "sena", name: "sena", instructions: true, memory: 0, skills: 0, skippedMemory: 0, skippedSkills: 0, skipped: [] }], notImported: [], failed: [], skipped: [] });
+    return base(url, init);
+  };
+  await click(newBotImport);
+  await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const importBot = button("Import 1 Bot");
+  assert.ok(importBot, "the Hermes preview offers importing the Bot it found");
+  await click(importBot);
+  await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.match(document.querySelector(".import-workspace-modal")?.textContent ?? "", /Import complete/);
+  await click(button("Close"));
+  await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(useApp.getState().dialog === null, true, "a finished import closes New Bot instead of leaving the form open behind it");
+  assert.equal(document.querySelector(".import-workspace-modal") === null, true, "the importer closes with it");
+  useApp.setState({ dialog: null });
+});
+
+test("Vault collects new accounts for Apple Passwords, preserves confirmation across close, and guards post-download edits", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  window.sessionStorage.removeItem("bot.vault.apple.downloaded");
+  let on = false;
+  let waiting: { id: string; title: string; username: string; updatedAt: string; problem?: string }[] = [
+    { id: "a", title: "Jobs", username: "me", updatedAt: "2026-12-23T10:00:00.000Z" },
+    { id: "b", title: "Bank", username: "me", updatedAt: "2026-12-23T10:00:00.000Z" },
+    { id: "t", title: "Key", username: "me", updatedAt: "2026-12-23T10:00:00.000Z", problem: "API token" },
+  ];
+  const donePayloads: { ids?: string[]; items?: { id: string; updatedAt?: string }[] }[] = [];
+  let staleAppleResponse = false;
+  handleRequest = async (url, init) => {
+    if (url === "/api/vault") return Response.json({ items: [] });
+    if (url === "/api/vault/apple" && init?.method === "PUT") { on = JSON.parse(init.body).on; return Response.json({ ok: true }); }
+    if (url === "/api/vault/apple") {
+      if (staleAppleResponse) return Response.json({ ok: true });
+      return Response.json({ on, waiting: on ? waiting : [] });
+    }
+    if (url === "/api/vault/apple/export") {
+      const payload = JSON.parse(init.body);
+      assert.deepEqual(payload.ids, ["a", "b"]);
+      assert.deepEqual(payload.items, [
+        { id: "a", updatedAt: "2026-12-23T10:00:00.000Z" },
+        { id: "b", updatedAt: "2026-12-23T10:00:00.000Z" },
+      ]);
+      waiting = [...waiting, { id: "late", title: "Late", username: "me", updatedAt: "2026-12-23T10:01:00.000Z" }];
+      return new Response("csv", { headers: { "content-type": "text/csv" } });
+    }
+    if (url === "/api/vault/apple/done") {
+      const payload = JSON.parse(init.body);
+      donePayloads.push(payload);
+      const targets: { id: string; updatedAt?: string }[] = payload.items ?? (payload.ids ?? []).map((id: string) => ({ id }));
+      waiting = waiting.filter((item) => !targets.some((target) => target.id === item.id && (target.updatedAt === undefined || target.updatedAt === item.updatedAt)));
+      return Response.json({ ok: true });
+    }
+    throw new Error("Unexpected route " + url);
+  };
+  const original = window.HTMLAnchorElement.prototype.click;
+  let file = "";
+  window.HTMLAnchorElement.prototype.click = function () { file = this.download; };
+  try {
+    await render();
+    await click(document.querySelector('[role="switch"][aria-labelledby="apple-passwords"]'));
+    assert.match(document.body.textContent, /2 waiting/);
+    assert.match(document.body.textContent, /import them into Apple Passwords/i);
+    assert.doesNotMatch(document.body.textContent, /on your Mac/i);
+    assert.match(document.body.textContent, /Key can’t be imported: API token/);
+    assert.ok(!button("I imported them"), "nothing to confirm before a download");
+
+    await click(button("Download"));
+    assert.equal(file, "new-accounts-for-apple-passwords.csv");
+    assert.ok(button("I imported them"), "confirmation button appears after download");
+
+    // Simulate closing and reopening Settings after login "b" was edited post-download.
+    waiting = waiting.map((item) => item.id === "b" ? { ...item, updatedAt: "2026-12-23T10:02:00.000Z" } : item);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render();
+    assert.ok(button("I imported them"), "I imported them survives closing and reopening Settings");
+
+    // Confirming clears only unchanged downloaded item "a"; edited "b" and newly added "late" stay waiting.
+    await click(button("I imported them"));
+    assert.deepEqual(donePayloads, [{ ids: ["a"], items: [{ id: "a", updatedAt: "2026-12-23T10:00:00.000Z" }] }]);
+    assert.match(document.body.textContent, /2 waiting/);
+    assert.ok(!button("I imported them"), "confirmation resets once the downloaded snapshot is cleared");
+
+    // A malformed post-action refresh (older gateway) does not crash or corrupt the waiting list.
+    staleAppleResponse = true;
+    await click(button("Dismiss"));
+    assert.match(document.body.textContent, /2 waiting/);
+  } finally {
+    window.HTMLAnchorElement.prototype.click = original;
+    window.sessionStorage.removeItem("bot.vault.apple.downloaded");
+  }
 });

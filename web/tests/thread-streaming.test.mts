@@ -10,9 +10,9 @@ globalThis.window = { setInterval() {}, clearInterval() {}, setTimeout: () => 0,
 globalThis.document = { addEventListener() {}, visibilityState: 'visible' } as unknown as Document;
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
-const bundle = await buildOnce({ configFile: false, logLevel: 'silent', plugins: [{ name: 'thread-streaming', resolveId: (id) => id.endsWith('virtual:thread-streaming') ? '\0thread-streaming' : undefined, load: (id) => id === '\0thread-streaming' ? `export * from ${JSON.stringify(src + 'store.ts')}; export { PREFETCH_HOLD_MS, flushCache } from ${JSON.stringify(src + 'store/threadsSlice.ts')}; export { prefetchIntent, HOVER_INTENT_MS } from ${JSON.stringify(src + 'lib/prefetchIntent.ts')}; export { t3 } from ${JSON.stringify(src + 'lib/t3.ts')}; export { api } from ${JSON.stringify(src + 'lib/api.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:thread-streaming', write: false } });
+const bundle = await buildOnce({ configFile: false, logLevel: 'silent', plugins: [{ name: 'thread-streaming', resolveId: (id) => id.endsWith('virtual:thread-streaming') ? '\0thread-streaming' : undefined, load: (id) => id === '\0thread-streaming' ? `export * from ${JSON.stringify(src + 'store.ts')}; export { PREFETCH_HOLD_MS, flushCache } from ${JSON.stringify(src + 'store/threadsSlice.ts')}; export { readView } from ${JSON.stringify(src + 'lib/threadCache.ts')}; export { prefetchIntent, HOVER_INTENT_MS } from ${JSON.stringify(src + 'lib/prefetchIntent.ts')}; export { t3 } from ${JSON.stringify(src + 'lib/t3.ts')}; export { api } from ${JSON.stringify(src + 'lib/api.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:thread-streaming', write: false } });
 const app = await import(`data:text/javascript;base64,${Buffer.from(entryChunk(bundle).code).toString('base64')}`);
-const { useApp, t3, api, watchThread, prefetchBotThread, flushThreadItems, prefetchIntent, HOVER_INTENT_MS, PREFETCH_HOLD_MS } = app;
+const { useApp, t3, api, watchThread, prefetchBotThread, flushThreadItems, readView, prefetchIntent, HOVER_INTENT_MS, PREFETCH_HOLD_MS } = app;
 
 const streams = new Map<string, { receive: (it: unknown) => void; cancelled: boolean; fail: (error: Error) => void }>();
 let opened: string[] = [];
@@ -200,4 +200,81 @@ test('a prefetch skips linked-only machines and fails quietly; an opened chat st
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(useApp.getState().toast, 'chat stream broke', 'an opened chat still says so');
   stop();
+});
+
+test('synchronized clears stale state and flushes replayed async question events in either arrival order', () => {
+  let stop = watchThread('root');
+  streams.get('root')!.receive(snapshot([]));
+  // Simulate cached/stale state before a sequence-based reconnect replay.
+  useApp.setState((s: { threadData: Record<string, Record<string, unknown>> }) => ({
+    threadData: { ...s.threadData, root: { ...s.threadData.root, stale: true } },
+  }));
+  stop();
+
+  stop = watchThread('root');
+  // Order 1: turn-item.updated arrives before runtime-request.updated during replay.
+  streams.get('root')!.receive({
+    kind: 'event',
+    sequence: 2,
+    event: { type: 'turn-item.updated', payload: { id: 'q1', threadId: 'root', runId: 'run-1', type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-1', ordinal: 2, updatedAt: '2026-01-01T00:00:01Z' } },
+  });
+  streams.get('root')!.receive({
+    kind: 'event',
+    sequence: 3,
+    event: { type: 'runtime-request.updated', payload: { id: 'req-1', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } } },
+  });
+  // Order 2: runtime-request.updated arrives before turn-item.updated, followed by synchronized.
+  streams.get('root')!.receive({
+    kind: 'event',
+    sequence: 4,
+    event: { type: 'runtime-request.updated', payload: { id: 'req-2', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } } },
+  });
+  streams.get('root')!.receive({
+    kind: 'event',
+    sequence: 5,
+    event: { type: 'turn-item.updated', payload: { id: 'q2', threadId: 'root', runId: 'run-1', type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-2', ordinal: 3, updatedAt: '2026-01-01T00:00:02Z' } },
+  });
+  streams.get('root')!.receive({ kind: 'synchronized' });
+
+  const data = useApp.getState().threadData.root;
+  assert.equal(data.loaded, true);
+  assert.equal(data.loadError, false);
+  assert.equal(data.stale, false, 'synchronized marks replayed thread live');
+  assert.equal(data.items.q1?.requestId, 'req-1');
+  assert.equal(data.items.q2?.requestId, 'req-2');
+  assert.equal(data.requests['req-1']?.status, 'pending');
+  assert.equal(data.requests['req-2']?.status, 'pending');
+  stop();
+});
+
+test('saved bounded view persists and restores offWindowItemIds across cache hydration', async () => {
+  const stop = watchThread('cached-offwindow');
+  streams.get('cached-offwindow')!.receive({
+    kind: 'snapshot',
+    snapshotSequence: 10,
+    historyCursor: 'c1',
+    hasMoreHistory: true,
+    projection: {
+      thread: shell('cached-offwindow'),
+      visibleTurnItems: [{ item: { id: 'm3', runId: 'run-3', ordinal: 3, type: 'assistant_message', status: 'completed', text: 'Recent' } }],
+      turnItems: [{ id: 'q1', runId: 'run-1', ordinal: 1, type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-1' }],
+      runtimeRequests: [{ id: 'req-1', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } }],
+      runs: [{ id: 'run-1', ordinal: 1, status: 'completed' }, { id: 'run-3', ordinal: 3, status: 'running' }],
+      subagents: [],
+    },
+  });
+  app.flushCache();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const saved = await readView('cached-offwindow');
+  assert.deepEqual(saved?.offWindowItemIds, ['q1']);
+  stop();
+
+  // Reopen with empty in-memory threadData so hydrateThread paints from cache.
+  useApp.setState({ threadData: {} });
+  const stop2 = watchThread('cached-offwindow');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const hydrated = useApp.getState().threadData['cached-offwindow'];
+  assert.equal(hydrated?.stale, true);
+  assert.deepEqual(hydrated?.offWindowItemIds, ['q1']);
+  stop2();
 });

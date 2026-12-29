@@ -150,7 +150,10 @@ test("the real composer renders mobile tap protection while retaining each threa
   assert.match(main, /<textarea[^>]*readOnly=""[^>]*>A saved main draft<\/textarea>/);
   assert.match(child, /<textarea[^>]*readOnly=""[^>]*>A saved child draft<\/textarea>/);
   assert.match(main, /enterkeyhint="enter"/i);
-  assert.ok(queries.every((query) => query === MOBILE_CHAT_QUERY));
+  // Tap protection reads the chat query; the stacked action row reads the shared layout breakpoint.
+  const layoutQuery = "(max-width: 760px), (pointer: coarse) and (max-width: 1024px)";
+  assert.ok(queries.includes(MOBILE_CHAT_QUERY));
+  assert.ok(queries.every((query) => query === MOBILE_CHAT_QUERY || query === layoutQuery));
   assert.match(MOBILE_CHAT_QUERY, /max-width: 760px/);
   assert.match(MOBILE_CHAT_QUERY, /pointer: coarse/);
   globalThis.window = { matchMedia: () => ({ matches: false }) as MediaQueryList } as Partial<BrowserWindow> as BrowserWindow;

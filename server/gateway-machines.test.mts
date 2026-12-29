@@ -9,8 +9,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { gatewayInvocation } from "../scripts/fixture.mts";
 import { startFakeT3 } from "../scripts/fixture-t3.mts";
 import { createDatabase } from "./db.mts";
+import { primaryNodeAddress } from "./gateway-cluster.mts";
 import { createRooms } from "./rooms.mts";
 import { T3Client } from "./t3rpc.mts";
+import { withTimeout } from "./timeout.mts";
 import { createVault } from "./vault.mts";
 
 async function home(t: TestContext) {
@@ -26,24 +28,44 @@ async function start(root: string, extra: Record<string, string> = {}) {
   const child = spawn(command, args, { env: { ...env, T3_TOKEN: "", ...extra }, stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   child.stderr.on("data", (chunk) => { log += chunk; });
-  const exited = once(child, "exit");
+  const closed = once(child, "close");
   const stop = async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    child.kill();
-    await exited;
+    const running = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+    try {
+      if (running()) child.kill();
+      try {
+        await withTimeout(closed, 5000, "Gateway fixture did not close");
+      } catch (error) {
+        if (!running()) throw error;
+        child.kill("SIGKILL");
+        await withTimeout(closed, 5000, "Gateway fixture did not close after SIGKILL");
+      }
+    } finally {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+    }
   };
-  const url = await new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => { child.kill(); reject(new Error(log)); }, 10_000);
-    exited.then(() => { clearTimeout(timer); reject(new Error(log)); }, reject);
+  const listening = new Promise<string>((resolve) => {
     child.stdout.on("data", (chunk) => {
       log += chunk;
       const match = /bot gateway on (http:\/\/[^ ]+)/.exec(log);
-      if (match) { clearTimeout(timer); resolve(match[1]); }
+      if (match) resolve(match[1]);
     });
   });
+  let url: string;
+  try {
+    url = await withTimeout(Promise.race([
+      listening, closed.then(() => { throw new Error("Gateway fixture exited before listening"); }),
+    ]), 10_000, "Gateway fixture did not start listening");
+  } catch (error) {
+    // Even startup failures must release the pipes and filesystem handles before home() runs.
+    await stop().catch(() => {});
+    throw new Error(log || "Could not start the gateway fixture", { cause: error });
+  }
   async function request(route: string, method = "GET", data?: unknown) {
     const response = await fetch(url + route, {
-      method, headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
+      method, headers: { "content-type": "application/json", connection: "close" }, signal: AbortSignal.timeout(10_000),
       body: data === undefined ? undefined : JSON.stringify(data),
     });
     const body = await response.json();
@@ -122,6 +144,51 @@ test("a gateway without a local token reads and maintains Bots on their paired T
   }
 });
 
+for (const [access, primaryUrl] of [["private", "https://192.168.10.11:9443"], ["public", "https://1.1.1.1:9443"]]) {
+  test(`cluster status and join-code advertise the configured ${access} HTTPS origin`, async (t) => {
+    const root = await home(t);
+    const node = await start(root, { APP_URL: primaryUrl + "/app/" });
+    try {
+      const status = await node.request("/api/cluster/status");
+      assert.equal(status.enabled, true);
+      assert.deepEqual(status.peers, []);
+      assert.equal(status.primaryUrl, primaryUrl);
+      assert.equal(status.primaryUrlAccess, access);
+      assert.equal(status.activeJoinCode, null);
+      const invite = await node.request("/api/cluster/join-code", "POST");
+      assert.equal(invite.primaryUrl, primaryUrl);
+      assert.equal(invite.primaryUrlAccess, access);
+      assert.equal(invite.clusterId, status.clusterId);
+      assert.match(invite.code, /^TB-(?:[A-F0-9]{6}-){2}[A-F0-9]{6}$/);
+      assert.deepEqual((await node.request("/api/cluster/status")).activeJoinCode, { expiresAt: invite.expiresAt });
+    } finally {
+      // Close SQLite and the child process before home() removes the fixture on Windows.
+      await node.stop();
+    }
+  });
+}
+
+test("the node address uses active per-machine Serve and rejects a shared or inactive address", () => {
+  const url = "https://primary.tail.ts.net:9443";
+  const shared = "https://threebot.tail.ts.net";
+  const service = { url: shared, name: "svc:threebot", enabled: true };
+  assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: true } }, shared), url);
+  assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, shared + "/"), null);
+  assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, "https://threebot.tail.ts.net."), null);
+  assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, "https://primary.tail.ts.net.:9443"), null);
+  assert.equal(primaryNodeAddress({ tailscale: { service: { name: "svc:threebot", enabled: true } } }, shared), null);
+  assert.equal(primaryNodeAddress({ tailscale: { enabled: true, running: false } }, "https://primary.tail.ts.net.:9443"), null);
+  assert.equal(primaryNodeAddress({ tailscale: { fromEnv: true, running: true, dnsName: "primary.tail.ts.net" } }, url), null);
+  const disabled = { tailscale: { enabled: false, running: true, savedServe: { dnsName: "primary.tail.ts.net", httpsPort: 9443 } } };
+  assert.equal(primaryNodeAddress(disabled, "https://primary.tail.ts.net.:9443"), null);
+  assert.equal(primaryNodeAddress(disabled, "https://primary.tail.ts.net:8443"), "https://primary.tail.ts.net:8443");
+  const stopped = { tailscale: { running: false, savedServiceName: "svc:threebot", service: { enabled: false, url: null } } };
+  assert.equal(primaryNodeAddress(stopped, "https://threebot.tail.ts.net."), null);
+  assert.equal(primaryNodeAddress({ tailscale: { running: true, service: { enabled: false, url: shared } } }, shared), null);
+  assert.equal(primaryNodeAddress({ tailscale: { running: false, service: { name: "svc:threebot", enabled: false, url: null } } }, shared), null);
+  assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, "https://private.gateway.example"), "https://private.gateway.example");
+});
+
 test("cluster peers import SQLite snapshots live, debounce local writes and retain them after restart", async (t) => {
   const leftHome = await home(t), rightHome = await home(t);
   const appDir = path.join(leftHome, "bots/.botapp");
@@ -149,7 +216,9 @@ test("cluster peers import SQLite snapshots live, debounce local writes and reta
       await left.request("/api/vault", "POST", { type: "login", website: "https://example.invalid", username: "fixture" });
     }
     assert.equal((await left.request("/api/vault")).items[0].username, "fixture");
-    const { code } = await left.request("/api/cluster/join-code", "POST");
+    assert.equal((await left.request("/api/cluster/status")).primaryUrl, null);
+    const { code, primaryUrl } = await left.request("/api/cluster/join-code", "POST");
+    assert.equal(primaryUrl, null);
     await right.request("/api/cluster/join", "POST", { peerUrl: left.url, code });
     assert.equal((await right.request("/api/projects")).items[0].title, "Original note");
     assert.equal((await right.request("/api/rooms")).rooms[0].name, "Original room");

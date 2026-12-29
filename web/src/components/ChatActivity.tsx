@@ -8,7 +8,7 @@ import { useT, type TranslateFn } from "../i18n";
 import type { Bot } from "../lib/types";
 import "./ChatActivity.css";
 
-type Look = { shape: Bot["shape"]; color: Bot["color"]; picture: Bot["avatarImage"]; petdex: Bot["avatarPetdex"] };
+type Look = { shape: Bot["shape"]; color: Bot["color"]; picture: Bot["avatarImage"]; petdex: Bot["avatarPetdex"]; animation: Bot["avatarAnimation"] };
 
 /** Phases where the run is actually moving; only these animate. */
 const MOVING = new Set<ChatActivity["phase"]>(["preparing", "working", "background"]);
@@ -48,7 +48,7 @@ function WithBackground({ threadId, activity, live, ...look }: Look & { threadId
   return <ActivityLine threadId={threadId} activity={withBackground(activity, background)} {...look} />;
 }
 
-const ActivityLine = memo(function ActivityLine({ threadId, activity, shape, color, picture, petdex }: Look & { threadId: string | null; activity: ChatActivity | null }) {
+const ActivityLine = memo(function ActivityLine({ threadId, activity, shape, color, picture, petdex, animation }: Look & { threadId: string | null; activity: ChatActivity | null }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -81,15 +81,15 @@ const ActivityLine = memo(function ActivityLine({ threadId, activity, shape, col
       >
         {activity.phase === "offline" ? <CloudOff size={16} aria-hidden="true" className="chat-activity-icon" />
           : activity.phase === "catching-up" ? <RefreshCw size={16} aria-hidden="true" className="chat-activity-icon" />
-          : <ActivityAvatar threadId={threadId} status={activity.phase === "waiting-user" ? "waiting" : "working"} shape={shape} color={color} picture={picture} petdex={petdex} size={20} />}
-        <span className={clsx("chat-activity-label", moving && "shimmer-text")}>{summary}</span>
-        <ChevronDown size={13} aria-hidden="true" className={clsx("chat-activity-chevron", open && "is-open")} />
+          : <ActivityAvatar threadId={threadId} status={activity.phase === "waiting-user" ? "waiting" : "working"} shape={shape} color={color} picture={picture} petdex={petdex} animation={animation} size={24} className={moving ? "chat-activity-live" : undefined} />}
+        <span className="chat-activity-label">{summary}</span>
+        <ChevronDown size={16} aria-hidden="true" className={clsx("chat-activity-chevron", open && "is-open")} />
       </button>
       {open && <ActivityDetails id={panelId} activity={activity} />}
     </div>
   );
 }, (previous, next) => previous.threadId === next.threadId && sameActivity(previous.activity, next.activity)
-  && previous.shape === next.shape && previous.color === next.color && previous.picture === next.picture && previous.petdex === next.petdex);
+  && previous.shape === next.shape && previous.color === next.color && previous.picture === next.picture && previous.petdex === next.petdex && previous.animation === next.animation);
 
 function ActivityDetails({ id, activity }: { id: string; activity: ChatActivity }) {
   const t = useT();
@@ -125,33 +125,65 @@ function ActivityDetails({ id, activity }: { id: string; activity: ChatActivity 
             {activity.helpers.map((helper) => (
               <li key={helper.id} data-state="running">
                 <span className="chat-activity-dot" aria-hidden="true" />
-                <span className="min-w-0">
-                  <span className="block truncate">{helper.title ?? t("chat.activity.helperUntitled")}</span>
-                  {helper.progress && <span className="chat-activity-detail">{helper.progress}</span>}
+                <span className="min-w-0 flex-1">
+                  <span className="block chat-activity-step-title">{helper.title ?? t("chat.activity.helperUntitled")}</span>
+                  {helper.progress && <ExpandableDetail text={helper.progress} />}
                 </span>
               </li>
             ))}
           </ul>
         </section>
       )}
-      {activity.background && activity.phase !== "background" && <p>{t("chat.activity.backgroundNote")}</p>}
+      {activity.background && (
+        <section className="chat-activity-background" aria-label={t("chat.activity.background")}>
+          <p className="chat-activity-heading" aria-hidden="true">{t("chat.activity.background")}</p>
+          <p className="chat-activity-background-note">{t("chat.activity.backgroundNote")}</p>
+        </section>
+      )}
     </div>
+  );
+}
+
+const LONG_DETAIL_THRESHOLD = 72;
+
+function ExpandableDetail({ text, mono = false }: { text: string; mono?: boolean }) {
+  const isLong = text.length > LONG_DETAIL_THRESHOLD || text.includes("\n");
+  const [expanded, setExpanded] = useState(false);
+
+  if (!isLong) {
+    return (
+      <span className={clsx("chat-activity-detail", mono && "is-mono")} title={text}>
+        {text}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={clsx("chat-activity-detail", "chat-activity-detail-toggle", expanded && "is-expanded", mono && "is-mono")}
+      aria-expanded={expanded}
+      title={expanded ? undefined : text}
+      onClick={() => setExpanded((value) => !value)}
+    >
+      {text}
+    </button>
   );
 }
 
 function StepRow({ step }: { step: ActivityStep }) {
   const t = useT();
   const state = step.state === "running" ? t("chat.activity.stepRunning") : step.state === "failed" ? t("chat.activity.stepFailed") : t("chat.activity.stepDone");
+  const isMono = step.key === "chat.activity.commands" || step.key === "chat.activity.code" || step.key === "chat.activity.files" || step.key === "chat.activity.file";
   return (
     <li data-state={step.state}>
       <span className="chat-activity-dot" aria-hidden="true" />
-      <span className="min-w-0">
-        <span className="block truncate">
+      <span className="min-w-0 flex-1">
+        <span className="block chat-activity-step-title">
           {t(step.key)}
           {step.count > 1 && <span className="chat-activity-detail-inline"> {t("chat.activity.repeat", { count: step.count })}</span>}
           <span className="sr-only">, {state}</span>
         </span>
-        {step.detail && <span className="chat-activity-detail" title={step.detail}>{step.detail}</span>}
+        {step.detail && <ExpandableDetail text={step.detail} mono={isMono} />}
       </span>
     </li>
   );

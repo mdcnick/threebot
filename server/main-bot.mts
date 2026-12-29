@@ -3,6 +3,12 @@ import path from "node:path";
 import { ADOPTED_DATA, adoptedRegistryFile, readAdopted, type AdoptedBot } from "./adopted-bots.mts";
 import { avatarMaterial, type AvatarMaterialName } from "../shared/avatar-material.mts";
 
+/**
+ * How long after a change a file's stamp (inode, size, times) is not trusted to tell edits apart. Covers
+ * coarse timestamp clocks: about 16 ms on Windows, 2 s on FAT drives and some network shares.
+ */
+export const RACY_STAMP_MS = 2_000;
+
 /** A Bot as the app sees it: its `.bot/bot.json`, with defaults filled in, plus where its folder is. */
 export interface Bot {
   slug: string; workspaceRoot: string; name: string; label: string; shape: string; color: string;
@@ -33,12 +39,21 @@ export interface Bot {
 }
 /** Fields a caller asks to change. It comes from request bodies and provisioning, so nothing is assumed. */
 export type BotPatch = { [key: string]: unknown };
+/** Optimistic placement guard so an in-flight provisioner cannot overwrite a newer failover/move. */
+export type BotExpectedPlacement = { environmentId: string; epoch: number; projectId?: string | null };
+export type BotSaveOptions = { create?: boolean; expectedPlacement?: BotExpectedPlacement };
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Fields the registry works out from where the Bot lives; never written to bot.json. */
 const DERIVED = ["slug", "workspaceRoot", "adopted", "environmentId", "dataDir"] as const;
 const withoutDerived = (value: { [key: string]: unknown }) => Object.fromEntries(Object.entries(value).filter(([key]) => !(DERIVED as readonly string[]).includes(key)));
 const failure = (message: string, status = 409) => Object.assign(new Error(message), { status });
+/** Ephemeral in-flight provisioning reservations: always machine-local regardless of placement state. */
+const RESERVATION_KEYS = new Set(["provisioningMain", "provisioningBrief"]);
+/** Machine-local T3 binding fields for an unplaced local Bot: updating only these must not bump portable sync mtime. */
+const LOCAL_BINDING_KEYS = new Set(["projectId", "mainThreadId", "provisioningMain", "provisioningBrief"]);
+const hasExplicitPlacementMeta = (meta: Record<string, unknown> | undefined) =>
+  typeof meta?.activeEnvironmentId === "string" && meta.activeEnvironmentId.length > 0 && meta.activeEnvironmentId !== "local";
 
 const WINDOWS_RESERVED_SHARED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 /** Slugs a Bot keeps but does not load: the same rules as shared-library slugs, and one place to change them. */
@@ -78,26 +93,35 @@ function metadataProblem(meta: any): string | null {
   return null;
 }
 
-async function writeJson(file: string, value: unknown) {
+async function writeJson(file: string, value: unknown, options?: { preserveMtimeMs?: number }) {
   await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(`${file}.tmp`, JSON.stringify(value, null, 2) + "\n");
-  await fs.rename(`${file}.tmp`, file);
+  const tmp = `${file}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(value, null, 2) + "\n");
+  if (typeof options?.preserveMtimeMs === "number" && Number.isFinite(options.preserveMtimeMs) && options.preserveMtimeMs > 0) {
+    const sec = (Math.floor(options.preserveMtimeMs) + 0.5) / 1000;
+    await fs.utimes(tmp, sec, sec).catch(() => {});
+  }
+  await fs.rename(tmp, file);
 }
 
 /** One writer owns the selection and its compatibility flags, including provisioning writes. */
 export function createMainBotRegistry({
   botsRoot,
   onBotChanged = async () => {},
+  onBeforeLocalBindingWrite,
   archivedProjects = async () => new Set<string>(),
   sanitizePersisted,
 }: {
   botsRoot: string;
-  onBotChanged?: (bot: Bot) => Promise<unknown>;
+  onBotChanged?: (bot: Bot, options?: { localBindingOnly?: boolean }) => Promise<unknown>;
+  /** Called synchronously before a local-binding-only `bot.json` write lands on disk (so fs watchers can filter it). */
+  onBeforeLocalBindingWrite?: (slug: string) => void;
   archivedProjects?: () => Promise<ReadonlySet<string>>;
   /** Optional transform applied before writing `.bot/bot.json` (e.g. stripping gateway-owned policy fields). */
   sanitizePersisted?: (meta: Record<string, unknown>) => Record<string, unknown>;
 }) {
   const selectionFile = path.join(botsRoot, ".botapp", "main-bot.json");
+  const explicitSelectionFile = path.join(botsRoot, ".botapp", ".main-bot-explicit.json");
   let pending: Promise<unknown> = Promise.resolve();
   function exclusive<T>(operation: () => T | Promise<T>): Promise<T> {
     const result = pending.then(operation);
@@ -125,9 +149,17 @@ export function createMainBotRegistry({
     snapshot = null;
     generation++;
   }
+  let racy = 0;
   const stampOf = async (file: string) => {
     try {
       const stat = await fs.stat(file, { bigint: true });
+      // A file changed this recently can change again within the same timestamp tick (Windows
+      // stamps from a clock that moves every ~16 ms) and keep this exact stamp at the same size. Such a stamp
+      // never matches, so the file is read again until it has been still for a while.
+      // A file dated well ahead (a synced copy from a machine whose clock runs fast) is judged by its stamp
+      // alone, or it would never be cached until this clock caught up.
+      const age = Date.now() - Number(stat.mtimeNs / 1_000_000n);
+      if (age > -RACY_STAMP_MS && age < RACY_STAMP_MS) return `racy:${++racy}`;
       return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : `error:${(error as NodeJS.ErrnoException).code}`;
@@ -219,26 +251,49 @@ export function createMainBotRegistry({
     return bots;
   }
 
-  async function persistMetadata(bot: { slug: string; [key: string]: unknown }) {
+  async function persistMetadata(bot: { slug: string; [key: string]: unknown }, options?: { preserveMtimeMs?: number }) {
     invalidate();
     const raw = withoutDerived(bot);
     const persisted = sanitizePersisted ? sanitizePersisted(raw) : raw;
-    try { await writeJson(metadataFile(bot.slug), persisted); }
+    try { await writeJson(metadataFile(bot.slug), persisted, options); }
     finally { invalidate(); }
   }
 
   async function reconcile(preferredCreator?: string) {
     const bots = await loadBots();
-    const selection = await readJson(selectionFile, null);
-    // A persisted choice outranks every legacy/self-written primary flag.
-    const visible = bots.filter((bot) => !bot.hidden);
-    const unavailableMain = typeof selection?.slug === "string" && unreadable.has(selection.slug);
-    const main = unavailableMain ? null : bots.find((bot) => bot.slug === selection?.slug)
-      ?? (selection === null ? visible.find((bot) => bot.primary) : null)
-      ?? visible[0] ?? bots[0] ?? null;
-    if (!unavailableMain && (selection === null || selection.slug !== (main?.slug ?? null))) {
-      await writeJson(selectionFile, { slug: main?.slug ?? null });
+    let selection: { slug: string | null } | null = null;
+    try {
+      const parsed = await readJson(selectionFile, null);
+      if (
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        && (parsed.slug === null || (typeof parsed.slug === "string" && SLUG.test(parsed.slug)))
+      ) {
+        selection = { slug: parsed.slug };
+      }
+    } catch {
+      selection = null;
     }
+    const selectionStat = selection !== null ? await fs.stat(selectionFile).catch(() => null) : null;
+    // A persisted non-empty choice outranks every legacy/self-written primary flag.
+    // A freshly booted node with `{"slug": null}` (or corrupt selection file) has not chosen a Main Bot yet,
+    // so a synced `primary: true` flag is still honored instead of falling back to the first Bot in sort order.
+    const visible = bots.filter((bot) => !bot.hidden);
+    const selectedSlug = selection?.slug ?? null;
+    const unavailableMain = selectedSlug !== null && unreadable.has(selectedSlug);
+    const main = unavailableMain ? null : (selectedSlug ? bots.find((bot) => bot.slug === selectedSlug) : null)
+      ?? (selectedSlug === null ? visible.find((bot) => bot.primary) : null)
+      ?? visible[0] ?? bots[0] ?? null;
+    const autoFallback = !main || !(selection === null && main.primary);
+    const wroteSelection = !unavailableMain && (selection === null || selection.slug !== (main?.slug ?? null));
+    if (wroteSelection) {
+      // Automatic fallback selection uses mtimeMs = 1 so it never outranks a peer's created or explicit
+      // selection arriving mid-sync. Legacy pre-main-bot.json migrations with `primary: true` keep real mtime.
+      await writeJson(selectionFile, { slug: main?.slug ?? null }, autoFallback ? { preserveMtimeMs: 1 } : undefined);
+      await fs.unlink(explicitSelectionFile).catch(() => {});
+    }
+    const provisionalMain = Boolean(
+      main && ((wroteSelection && autoFallback) || (!wroteSelection && selectionStat && Math.floor(selectionStat.mtimeMs) <= 1)),
+    );
     const candidates = bots.filter((bot) => bot.creator && !bot.hidden && bot.slug !== main?.slug);
     const archived = candidates.some((bot) => bot.projectId) ? await archivedProjects() : null;
     const eligible = candidates.filter((bot) => !bot.projectId || !archived?.has(bot.projectId));
@@ -248,23 +303,49 @@ export function createMainBotRegistry({
       const primary = bot.slug === main?.slug;
       const isCreator = bot.slug === creator?.slug;
       if (bot.primary !== primary || bot.creator !== isCreator || (primary && bot.hidden)) {
+        // When `main` is only a provisional fallback (e.g. an empty joining node read by the provisioner before
+        // `.botapp/main-bot.json` arrives), never persist destructive `creator: false` or `hidden: false` writes
+        // onto disk with a fresh mtime that would sync back and erase the source's Creator/visibility state.
+        const preserveProvisionalFields = provisionalMain && primary;
+        const primaryMirrorOnly = (bot.primary !== primary && bot.creator === isCreator && !(primary && bot.hidden)) || preserveProvisionalFields;
+        const prevStat = primaryMirrorOnly ? await fs.stat(metadataFile(bot.slug)).catch(() => null) : null;
+        if (preserveProvisionalFields) {
+          if (bot.primary !== primary) {
+            onBeforeLocalBindingWrite?.(bot.slug);
+            await persistMetadata({ ...bot, primary }, prevStat ? { preserveMtimeMs: prevStat.mtimeMs } : undefined);
+            bot.primary = primary;
+            bot.creator = isCreator;
+            if (primary) bot.hidden = false;
+            await onBotChanged(bot, { localBindingOnly: true });
+          } else {
+            bot.creator = isCreator;
+            if (primary) bot.hidden = false;
+          }
+          continue;
+        }
         bot.primary = primary;
         bot.creator = isCreator;
         if (primary) bot.hidden = false;
-        await persistMetadata(bot);
-        await onBotChanged(bot);
+        if (primaryMirrorOnly) onBeforeLocalBindingWrite?.(bot.slug);
+        await persistMetadata(bot, prevStat ? { preserveMtimeMs: prevStat.mtimeMs } : undefined);
+        await onBotChanged(bot, primaryMirrorOnly ? { localBindingOnly: true } : undefined);
       }
     }
     return bots;
   }
 
-  async function choose(slug: string): Promise<Bot[]> {
+  async function choose(slug: string, options?: { preserveMtimeMs?: number; explicit?: boolean }): Promise<Bot[]> {
     directory(slug);
     const bots = await reconcile();
     const target = bots.find((bot) => bot.slug === slug);
     if (!target) throw failure("Bot not found", 404);
     // Commit the authority first. A restart repairs flags if interrupted afterward.
-    await writeJson(selectionFile, { slug });
+    await writeJson(selectionFile, { slug }, options?.preserveMtimeMs ? { preserveMtimeMs: options.preserveMtimeMs } : undefined);
+    if (options?.explicit === false) {
+      await fs.unlink(explicitSelectionFile).catch(() => {});
+    } else {
+      await writeJson(explicitSelectionFile, { slug }).catch(() => {});
+    }
     if (target.hidden) {
       target.hidden = false;
       await persistMetadata(target);
@@ -296,6 +377,12 @@ export function createMainBotRegistry({
     list,
     /** Forget the cached roster, e.g. when a watcher sees a Bot's files change. */
     invalidate,
+    /** Serialize an external replacement (e.g. node-sync writing `main-bot.json` or `bot.json`) with local writers. */
+    applyExternal: (write: () => Promise<boolean>) => change(async () => {
+      const applied = await write();
+      if (applied) invalidate();
+      return applied;
+    }),
     refreshInstructions: () => change(async () => {
       for (const bot of await reconcile()) await onBotChanged(bot);
     }),
@@ -304,11 +391,21 @@ export function createMainBotRegistry({
       return (await reconcile()).find((bot) => bot.slug === slug) ?? null;
     }),
     select: (slug: string) => change(() => choose(slug)),
-    save: (slug: string, patch: BotPatch, { create = false }: { create?: boolean } = {}) => change(async () => {
+    save: (slug: string, patch: BotPatch, { create = false, expectedPlacement }: BotSaveOptions = {}) => change(async () => {
       directory(slug);
       const bots = await reconcile();
       const current = bots.find((bot) => bot.slug === slug);
       if (!current && !create) throw failure("Bot not found", 404);
+      if (expectedPlacement && current) {
+        const currentEnv = typeof current.activeEnvironmentId === "string" && current.activeEnvironmentId ? current.activeEnvironmentId : "local";
+        const currentEpoch = typeof current.placementEpoch === "number" ? current.placementEpoch : 0;
+        if (currentEnv !== expectedPlacement.environmentId || currentEpoch !== expectedPlacement.epoch) {
+          throw failure("Bot placement changed while provisioning.", 409);
+        }
+        if (expectedPlacement.projectId !== undefined && (current.projectId ?? null) !== (expectedPlacement.projectId ?? null)) {
+          throw failure("Bot project changed while provisioning.", 409);
+        }
+      }
       if ("primary" in patch && typeof patch.primary !== "boolean") throw failure("primary must be a boolean", 400);
       if ("creator" in patch && typeof patch.creator !== "boolean") throw failure("creator must be a boolean", 400);
       if (patch.creator === true && (current?.primary || patch.primary === true)) {
@@ -328,16 +425,112 @@ export function createMainBotRegistry({
         clean.disabledSkills = sanitizeDisabledSkills(clean.disabledSkills);
       }
       if ("material" in clean) clean.material = avatarMaterial(clean.material);
-      const next = { ...current, ...clean, slug, primary: current?.primary ?? false, updatedAt: new Date().toISOString() };
+      const cleanKeys = Object.keys(clean);
+      const isReservationOnly = Boolean(
+        !create
+        && current
+        && requestedMain === undefined
+        && cleanKeys.length > 0
+        && cleanKeys.every((key) => RESERVATION_KEYS.has(key)),
+      );
+      const isLocalBindingOnly = isReservationOnly || Boolean(
+        !create
+        && current
+        && requestedMain === undefined
+        && !hasExplicitPlacementMeta(current)
+        && !hasExplicitPlacementMeta(clean)
+        && cleanKeys.length > 0
+        && cleanKeys.every((key) =>
+          LOCAL_BINDING_KEYS.has(key)
+          || (key === "model" && clean.model === null && (current.model === undefined || current.model === null)),
+        ),
+      );
+      if (isLocalBindingOnly) {
+        const file = metadataFile(slug);
+        const [prevStat, rawOnDisk] = await Promise.all([
+          fs.stat(file).catch(() => null),
+          readJson(file, null).catch(() => null),
+        ]);
+        const base = rawOnDisk && typeof rawOnDisk === "object" && !Array.isArray(rawOnDisk)
+          ? { ...(rawOnDisk as Record<string, unknown>) }
+          : { ...withoutDerived(current!) };
+        for (const key of cleanKeys) {
+          if (LOCAL_BINDING_KEYS.has(key)) base[key] = clean[key];
+        }
+        const problem = metadataProblem(withoutDerived(base));
+        if (problem) throw failure(problem, 400);
+        onBeforeLocalBindingWrite?.(slug);
+        await persistMetadata({ ...base, slug }, prevStat ? { preserveMtimeMs: prevStat.mtimeMs } : undefined);
+        const updated = await reconcile();
+        const saved = updated.find((bot) => bot.slug === slug)!;
+        await onBotChanged(saved, { localBindingOnly: true });
+        return saved;
+      }
+      const rawBeforeSave = !create ? await readJson(metadataFile(slug), null).catch(() => null) : null;
+      const diskBeforeSave = rawBeforeSave && typeof rawBeforeSave === "object" && !Array.isArray(rawBeforeSave)
+        ? rawBeforeSave as Record<string, unknown>
+        : null;
+      const nowIso = new Date().toISOString();
+      const next = { ...current, ...clean, slug, primary: current?.primary ?? false, updatedAt: nowIso };
+      // When a placed Bot's project or main thread binding changes without an explicit `placements` patch,
+      // keep `placements[activeEnvironmentId]` and its `updatedAt` timestamp in sync so peer sync can
+      // distinguish newer binding updates from profile-only edits even while an active host is offline.
+      const activeEnv = typeof next.activeEnvironmentId === "string" && next.activeEnvironmentId && next.activeEnvironmentId !== "local"
+        ? next.activeEnvironmentId
+        : null;
+      const bindingChanged = Boolean(
+        activeEnv
+        && !("placements" in clean)
+        && (
+          ("projectId" in clean && clean.projectId !== current?.projectId)
+          || ("mainThreadId" in clean && clean.mainThreadId !== current?.mainThreadId)
+        ),
+      );
+      if (bindingChanged && activeEnv && next.projectId && next.mainThreadId) {
+        const existingPlacements = next.placements && typeof next.placements === "object" && !Array.isArray(next.placements)
+          ? { ...(next.placements as Record<string, Record<string, unknown>>) }
+          : {};
+        const prevEntry = existingPlacements[activeEnv] && typeof existingPlacements[activeEnv] === "object"
+          ? existingPlacements[activeEnv]
+          : {};
+        existingPlacements[activeEnv] = {
+          ...prevEntry,
+          environmentId: activeEnv,
+          projectId: next.projectId,
+          mainThreadId: next.mainThreadId,
+          role: typeof prevEntry.role === "string" ? prevEntry.role : "active",
+          updatedAt: nowIso,
+        };
+        next.placements = existingPlacements as Bot["placements"];
+      }
+      // If `reconcile()` masked `creator` or `hidden` in memory for a provisional fallback Main Bot without
+      // persisting it, an unrelated save (e.g. clearing `instructionsSeed`) must not flush those masked flags to disk.
+      if (diskBeforeSave && requestedMain !== true) {
+        if (!("creator" in clean) && typeof diskBeforeSave.creator === "boolean" && diskBeforeSave.creator !== current?.creator) {
+          next.creator = diskBeforeSave.creator;
+        }
+        if (!("hidden" in clean) && typeof diskBeforeSave.hidden === "boolean" && diskBeforeSave.hidden !== current?.hidden) {
+          next.hidden = diskBeforeSave.hidden;
+        }
+      }
       if (requestedMain === true) next.hidden = false;
       // A new still without a new sheet means the pet is gone, or the animation would disagree with the picture.
       const stored: Record<string, unknown> = { ...current };
       if (stored.avatarPetdex && "avatarImage" in clean && !("avatarPetdex" in clean) && clean.avatarImage !== stored.avatarImage) Object.assign(next, { avatarPetdex: null });
+      // The same for the animation: a new still without a new animation would play over the wrong picture.
+      if (stored.avatarAnimation && "avatarImage" in clean && !("avatarAnimation" in clean) && clean.avatarImage !== stored.avatarImage) Object.assign(next, { avatarAnimation: null });
       // The loader skips a record with the wrong field types, so never write one.
       const problem = metadataProblem(withoutDerived(next));
       if (problem) throw failure(problem, 400);
       await persistMetadata(next);
-      const updated = requestedMain === true ? await choose(slug) : await reconcile(patch.creator === true ? slug : undefined);
+      // Creating the first Bot on a node establishes it as Main Bot at mtimeMs = 2 (outranking an empty replica's
+      // automatic `reconcile()` fallback at mtimeMs = 1 while yielding to explicit `select()` choices and to a
+      // primary's Main Bot during `joinPeer`, even if additional Bots are created locally before joining).
+      const updated = requestedMain === true
+        ? await choose(slug)
+        : (create && bots.length === 0)
+          ? await choose(slug, { preserveMtimeMs: 2, explicit: false })
+          : await reconcile(patch.creator === true ? slug : undefined);
       // Just written, so the reload has it.
       const saved = updated.find((bot) => bot.slug === slug)!;
       await onBotChanged(saved);

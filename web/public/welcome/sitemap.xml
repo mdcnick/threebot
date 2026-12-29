@@ -16,12 +16,27 @@
     <priority>0.9</priority>
   </url>
   <url>
+    <loc>https://threebot.dev/stats/</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
     <loc>https://threebot.dev/docs/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://threebot.dev/docs/migrate-from-hermes/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://threebot.dev/docs/existing-subscriptions/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://threebot.dev/docs/multi-provider-fallback/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
@@ -41,6 +56,11 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://threebot.dev/docs/remote-connections/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://threebot.dev/docs/routines/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
@@ -52,6 +72,11 @@
   </url>
   <url>
     <loc>https://threebot.dev/docs/themes/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://threebot.dev/docs/bot-avatars/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
@@ -71,6 +96,16 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://threebot.dev/docs/connected-apps/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://threebot.dev/docs/home-server-routines/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://threebot.dev/docs/self-hosting/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
@@ -82,6 +117,11 @@
   </url>
   <url>
     <loc>https://threebot.dev/docs/sandbox/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://threebot.dev/docs/vault/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
