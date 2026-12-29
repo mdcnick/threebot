@@ -80,8 +80,9 @@ export function orderPinnedAddresses(addresses: readonly Pinned[]): Pinned[] {
 /** The address to connect to, checked first. Throws a fixed message, never the address. */
 export async function pinAddress(url: URL): Promise<Pinned> {
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  // Refuse metadata names before DNS: a resolver can answer them with a public or benchmark address.
+  if (blockedAddress(host)) throw new Error("That address is a link-local or metadata endpoint.");
   if (net.isIP(host)) {
-    if (blockedAddress(host)) throw new Error("That address is a link-local or metadata endpoint.");
     return { address: host, family: net.isIP(host) };
   }
   let addresses: { address: string; family: number }[];

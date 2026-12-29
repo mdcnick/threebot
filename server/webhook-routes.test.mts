@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { test } from "node:test";
+import { createDatabase } from "./db.mts";
 import { createWebhookRoutes } from "./routes/webhooks.mts";
 
 async function trigger(id: string, { token = "", signedIn = false } = {}) {
   const ran: string[] = [];
   const audit: unknown[] = [];
   let answer: { status: number; body: unknown } | undefined;
+  const db = createDatabase(":memory:");
   const { handle } = createWebhookRoutes({
+    db,
+    getBot: async () => null,
+    dispatch: async () => null,
     webhookToken: "hook-token",
     authed: async () => signedIn,
     runRoutine: async (routineId) => { ran.push(routineId); },
@@ -16,6 +21,7 @@ async function trigger(id: string, { token = "", signedIn = false } = {}) {
   });
   const req = { method: "POST", headers: token ? { authorization: `Bearer ${token}` } : {} } as IncomingMessage;
   assert.equal(await handle(req, {} as ServerResponse, new URL(`/api/webhooks/${id}`, "http://x")), true);
+  db.close();
   return { ...answer, ran, audit };
 }
 
