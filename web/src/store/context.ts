@@ -67,6 +67,8 @@ function readRoomSeen(): Record<string, string> {
 export type State = {
   runtimeFeatures: RuntimeFeatures;
   snoozePresets: SnoozePreset[];
+  /** T3's default model for new threads (`server.getConfig().settings.defaultModelSelection`). */
+  t3DefaultModel: ModelSelection | null;
   /** T3's backup for new threads when the default model is out of usage. */
   fallbackModel: ModelSelection | null;
   /** The side chat open beside its parent conversation. */
@@ -186,6 +188,7 @@ const savedDetails = localStorage.getItem("bot.details") !== "0";
 export const useApp = create<State>(() => ({
   runtimeFeatures: { shellOlderSettled: false, threadFind: false, threadResumeCompletionMarker: false, sideChats: false, threadForceStop: false, voiceTranscription: false, freshContext: false, scheduledTaskThreadModes: false, scheduledTaskGateScripts: false, htmlPreviewTheme: false },
   snoozePresets: [],
+  t3DefaultModel: null,
   fallbackModel: null,
   sideChat: null,
   sideChatReady: false,

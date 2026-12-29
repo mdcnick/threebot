@@ -100,8 +100,9 @@ const bundle = await buildOnce({
               peekCachedProviderLimits,
             } from ${JSON.stringify(`${src}lib/usageApi.ts`)};
             export { peekProviderData, watchProviderDataForScope } from ${JSON.stringify(`${src}lib/providerData.ts`)};
+            export { buildTraitsTriggerDisplay, REASONING_SELECT_DESCRIPTOR_IDS } from ${JSON.stringify(`${src}lib/modelTraits.ts`)};
             export { environmentT3, t3, threadKey } from ${JSON.stringify(`${src}lib/t3.ts`)};
-            export { useApp } from ${JSON.stringify(`${src}store.ts`)};
+            export { applyServerConfig, defaultModel, useApp } from ${JSON.stringify(`${src}store.ts`)};
             export { I18nProvider } from ${JSON.stringify(`${src}i18n/index.tsx`)};
           `
           : undefined,
@@ -141,9 +142,13 @@ const {
   peekCachedProviderLimits,
   peekProviderData,
   watchProviderDataForScope,
+  buildTraitsTriggerDisplay,
+  REASONING_SELECT_DESCRIPTOR_IDS,
   environmentT3,
   t3,
   threadKey,
+  applyServerConfig,
+  defaultModel,
   useApp,
   I18nProvider,
 } = await import(pathToFileURL(entryFile).href);
@@ -1440,4 +1445,88 @@ test("ProviderTabStrip updates overflow flags when quota width changes without a
   });
   assert.equal(nav.hasAttribute("data-overflow-right"), false);
   assert.equal(Boolean(nav.querySelector('[data-tab-scroll="right"]')), false);
+});
+
+test("modelTraits recognizes thought_level as reasoning and speed Fast/Ultrafast as speedLabel", () => {
+  assert.equal(REASONING_SELECT_DESCRIPTOR_IDS.has("thought_level"), true);
+  const descriptors = [
+    {
+      id: "thought_level",
+      label: "Thought level",
+      type: "select" as const,
+      currentValue: "high",
+      options: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+      ],
+    },
+    {
+      id: "speed",
+      label: "Speed",
+      type: "select" as const,
+      currentValue: "fast",
+      options: [
+        { id: "normal", label: "Normal", isDefault: true },
+        { id: "fast", label: "Fast" },
+        { id: "ultrafast", label: "Ultrafast" },
+      ],
+    },
+  ];
+  const fast = buildTraitsTriggerDisplay({ driver: "acpRegistry", descriptors });
+  assert.equal(fast.speedLabel, "Fast");
+  assert.equal(fast.label, "High Fast");
+
+  const ultrafast = buildTraitsTriggerDisplay({
+    driver: "acpRegistry",
+    descriptors: [descriptors[0], { ...descriptors[1], currentValue: "ultrafast" }],
+  });
+  assert.equal(ultrafast.speedLabel, "Ultrafast");
+  assert.equal(ultrafast.label, "High Ultrafast");
+
+  const normal = buildTraitsTriggerDisplay({
+    driver: "acpRegistry",
+    descriptors: [descriptors[0], { ...descriptors[1], currentValue: "normal" }],
+  });
+  assert.equal(normal.speedLabel, null);
+  assert.equal(normal.label, "High");
+});
+
+test("defaultModel returns null with no ready providers, prefers ready t3DefaultModel over hardcoded defaults, and falls back to first ready provider", () => {
+  useApp.setState({ settings: null, providers: [], allProviders: [], t3DefaultModel: null });
+  assert.equal(defaultModel(), null);
+
+  const claude = {
+    instanceId: "claudeAgent",
+    driver: "claudeAgent",
+    displayName: "Claude",
+    enabled: true,
+    status: "ready",
+    models: [{ slug: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+  };
+  const fx = {
+    instanceId: "fx",
+    driver: "fx",
+    displayName: "Fx",
+    enabled: true,
+    status: "ready",
+    models: [{ slug: "fx-pro", name: "Fx Pro", isDefault: true }],
+  };
+  applyServerConfig({
+    providers: [claude, fx],
+    settings: { defaultModelSelection: { instanceId: "fx", model: "fx-pro" } },
+  });
+  assert.deepEqual(defaultModel(), { instanceId: "fx", model: "fx-pro" });
+
+  // Unavailable t3DefaultModel falls back to hardcoded Claude default, then first ready provider.
+  applyServerConfig({
+    providers: [claude, fx],
+    settings: { defaultModelSelection: { instanceId: "missing", model: "none" } },
+  });
+  assert.equal(defaultModel()?.instanceId, "claudeAgent");
+
+  applyServerConfig({
+    providers: [fx],
+    settings: { defaultModelSelection: { instanceId: "missing", model: "none" } },
+  });
+  assert.deepEqual(defaultModel(), { instanceId: "fx", model: "fx-pro" });
 });

@@ -252,6 +252,7 @@ export function ProviderConnect({
           : clsx("rounded-2xl border bg-card p-3.5", signedIn ? "border-[color:var(--success,#3fa45b)]/55" : "border-line"),
       )}
       data-provider={provider.id}
+      data-instance-id={instanceId}
     >
       <div className="flex items-center gap-3.5">
         <div
@@ -364,6 +365,13 @@ export function ProviderConnect({
   );
 }
 
+type AccountRow = {
+  key: string;
+  provider: AccountProvider;
+  /** Set when a row maps to one specific T3 instance (e.g. an `acpRegistry` agent) rather than a whole driver. */
+  instanceId?: string;
+};
+
 /** Claude and Codex up front, everything else folded under "Other accounts". */
 export function ProviderAccountList({
   onConnected,
@@ -374,26 +382,79 @@ export function ProviderAccountList({
   connectedIds?: ReadonlySet<string>;
   variant?: "card" | "grouped";
 }) {
-  const [others, setOthers] = useState(false);
+  const [othersOverride, setOthersOverride] = useState<boolean | null>(null);
   const storeProviders = useProviderAccounts();
-  const readyByDriver = useMemo(() => {
-    const map = new Map<string, Provider[]>();
+  const { readyByDriver, readyByInstance } = useMemo(() => {
+    const byDriver = new Map<string, Provider[]>();
+    const byInstance = new Map<string, Provider[]>();
     for (const p of storeProviders) {
       if (!p.enabled || p.status !== "ready") continue;
-      for (const key of [p.driver, p.instanceId]) {
-        if (!key) continue;
-        const list = map.get(key) ?? [];
+      if (p.instanceId) {
+        const list = byInstance.get(p.instanceId) ?? [];
         if (!list.includes(p)) list.push(p);
-        map.set(key, list);
+        byInstance.set(p.instanceId, list);
+      }
+      if (p.driver) {
+        const list = byDriver.get(p.driver) ?? [];
+        if (!list.includes(p)) list.push(p);
+        byDriver.set(p.driver, list);
       }
     }
-    return map;
+    return { readyByDriver: byDriver, readyByInstance: byInstance };
   }, [storeProviders]);
 
+  const otherAccounts = useMemo(() => {
+    const seenDrivers = new Set<string>([...FEATURED_ACCOUNTS.map((p) => p.id), ...OTHER_ACCOUNTS.map((p) => p.id)]);
+    const seenInstances = new Set<string>();
+    const rows: AccountRow[] = OTHER_ACCOUNTS.map((provider) => ({ key: provider.id, provider }));
+    for (const p of storeProviders) {
+      const driver = p.driver || p.instanceId;
+      if (!driver) continue;
+      if (driver === "acpRegistry") {
+        if (!p.instanceId || seenInstances.has(p.instanceId)) continue;
+        seenInstances.add(p.instanceId);
+        rows.push({
+          key: p.instanceId,
+          instanceId: p.instanceId,
+          provider: { id: driver, name: p.displayName || p.instanceId, blurb: "ACP Registry agent." },
+        });
+        continue;
+      }
+      if (seenDrivers.has(driver)) continue;
+      seenDrivers.add(driver);
+      rows.push({
+        key: driver,
+        provider: { id: driver, name: p.displayName || driver, blurb: "" },
+      });
+    }
+    return rows;
+  }, [storeProviders]);
+
+  const rowState = (row: AccountRow) => {
+    if (row.instanceId) {
+      const matched = readyByInstance.get(row.instanceId) ?? [];
+      return {
+        matched,
+        alreadyConnected: Boolean(connectedIds?.has(row.instanceId) || matched.length > 0),
+        instanceId: row.instanceId,
+      };
+    }
+    const matched = readyByDriver.get(row.provider.id) ?? [];
+    return {
+      matched,
+      alreadyConnected: Boolean(connectedIds?.has(row.provider.id) || matched.length > 0),
+      instanceId: signInInstanceFor(row.provider.id, storeProviders),
+    };
+  };
+
   const otherReadyCount = useMemo(
-    () => OTHER_ACCOUNTS.filter((p) => connectedIds?.has(p.id) || (readyByDriver.get(p.id)?.length ?? 0) > 0).length,
-    [connectedIds, readyByDriver],
+    () => otherAccounts.filter((row) => {
+      if (row.instanceId) return Boolean(connectedIds?.has(row.instanceId) || (readyByInstance.get(row.instanceId)?.length ?? 0) > 0);
+      return Boolean(connectedIds?.has(row.provider.id) || (readyByDriver.get(row.provider.id)?.length ?? 0) > 0);
+    }).length,
+    [connectedIds, otherAccounts, readyByDriver, readyByInstance],
   );
+  const others = othersOverride ?? otherReadyCount > 0;
 
   if (variant === "grouped") {
     return (
@@ -419,7 +480,7 @@ export function ProviderAccountList({
             type="button"
             aria-expanded={others}
             aria-label="Other accounts"
-            onClick={() => setOthers(!others)}
+            onClick={() => setOthersOverride(!others)}
             className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-[13px] font-medium text-muted transition-colors hover:bg-hover/40 hover:text-fg"
           >
             <span className="flex items-center gap-1.5">
@@ -434,15 +495,15 @@ export function ProviderAccountList({
           </button>
           {others && (
             <div className="divide-y divide-line border-t border-line">
-              {OTHER_ACCOUNTS.map((provider) => {
-                const matched = readyByDriver.get(provider.id) ?? [];
+              {otherAccounts.map((row) => {
+                const { matched, alreadyConnected, instanceId } = rowState(row);
                 return (
                   <ProviderConnect
-                    key={provider.id}
-                    provider={provider}
-                    instanceId={signInInstanceFor(provider.id, storeProviders)}
+                    key={row.key}
+                    provider={row.provider}
+                    instanceId={instanceId}
                     variant="row"
-                    alreadyConnected={connectedIds?.has(provider.id) || matched.length > 0}
+                    alreadyConnected={alreadyConnected}
                     matchedProviders={matched}
                     onConnected={onConnected}
                     compact
@@ -475,7 +536,7 @@ export function ProviderAccountList({
         type="button"
         aria-expanded={others}
         aria-label="Other accounts"
-        onClick={() => setOthers(!others)}
+        onClick={() => setOthersOverride(!others)}
         className="flex items-center gap-1.5 pt-1 text-[13px] font-medium text-muted hover:text-fg"
       >
         {others ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
@@ -484,14 +545,14 @@ export function ProviderAccountList({
       </button>
       {others && (
         <div className="space-y-2">
-          {OTHER_ACCOUNTS.map((provider) => {
-            const matched = readyByDriver.get(provider.id) ?? [];
+          {otherAccounts.map((row) => {
+            const { matched, alreadyConnected, instanceId } = rowState(row);
             return (
               <ProviderConnect
-                key={provider.id}
-                provider={provider}
-                instanceId={signInInstanceFor(provider.id, storeProviders)}
-                alreadyConnected={connectedIds?.has(provider.id) || matched.length > 0}
+                key={row.key}
+                provider={row.provider}
+                instanceId={instanceId}
+                alreadyConnected={alreadyConnected}
                 matchedProviders={matched}
                 onConnected={onConnected}
                 compact
@@ -528,7 +589,7 @@ export function AddProviderButton({ className, onConnected, instanceId, label }:
     const ids = new Set<string>();
     for (const p of providers) {
       if (p.enabled && p.status === "ready") {
-        if (p.driver) ids.add(p.driver);
+        if (p.driver && p.driver !== "acpRegistry") ids.add(p.driver);
         if (p.instanceId) ids.add(p.instanceId);
       }
     }

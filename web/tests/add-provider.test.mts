@@ -390,3 +390,38 @@ test("a failed sign-in offers T3's other methods, and a provider T3 can't sign i
   assert.match(fallback.textContent!, /codex login/);
   await act(async () => root.unmount());
 });
+
+test("ProviderAccountList merges dynamic T3 providers, isolates acpRegistry instances, and auto-expands when other accounts are ready", async () => {
+  const devin = { instanceId: "acpRegistry_devin", driver: "acpRegistry", displayName: "Devin", enabled: true, status: "ready", models: [{ slug: "devin-1", name: "Devin" }] };
+  const otherAcp = { instanceId: "acpRegistry_other", driver: "acpRegistry", displayName: "Other ACP", enabled: true, status: "unavailable", models: [] };
+  const fx = { instanceId: "fx", driver: "fx", displayName: "Fx", enabled: true, status: "ready", models: [{ slug: "fx-1", name: "Fx 1" }] };
+  const muse = { instanceId: "muse", driver: "muse", displayName: "Muse", enabled: true, status: "unavailable", models: [] };
+  useApp.setState({ providers: [devin, fx], allProviders: [devin, otherAcp, fx, muse] });
+  script[START] = [{ body: { supported: true, session: session("signed-in", { kind: "done", account: null }, { provider: "acpRegistry", instanceId: "acpRegistry_other" }) } }];
+
+  const root = await openFor();
+  try {
+    const toggle = button(/Other accounts/);
+    assert.equal(toggle.getAttribute("aria-expanded"), "true", "auto-expands when otherReadyCount > 0");
+    assert.match(toggle.textContent!, /2 connected/, "counts ready Devin and Fx in otherReadyCount");
+
+    const devinCard = document.querySelector('[data-provider="acpRegistry"][data-instance-id="acpRegistry_devin"]')!;
+    const otherAcpCard = document.querySelector('[data-provider="acpRegistry"][data-instance-id="acpRegistry_other"]')!;
+    const fxCard = document.querySelector('[data-provider="fx"]')!;
+    const museCard = document.querySelector('[data-provider="muse"]')!;
+    assert.ok(devinCard && otherAcpCard && fxCard && museCard, "renders dynamic acpRegistry, fx, and muse rows");
+    assert.match(devinCard.textContent!, /Devin/);
+    assert.match(devinCard.textContent!, /Connected/);
+    assert.match(fxCard.textContent!, /Fx/);
+    assert.match(fxCard.textContent!, /Connected/);
+    assert.match(museCard.textContent!, /Muse/);
+    assert.doesNotMatch(museCard.textContent!, /Connected/);
+
+    // Per-instance isolation: ready acpRegistry_devin must NOT mark acpRegistry_other as connected.
+    assert.doesNotMatch(otherAcpCard.textContent!, /Connected/);
+    const connectOther = otherAcpCard.querySelector("button")!;
+    assert.ok(connectOther);
+    await click(connectOther);
+    assert.deepEqual(bodyOf(START), { provider: "acpRegistry", instanceId: "acpRegistry_other", local: false });
+  } finally { await act(async () => root.unmount()); }
+});

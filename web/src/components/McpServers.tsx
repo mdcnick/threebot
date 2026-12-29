@@ -319,6 +319,13 @@ function variablesOf(values: McpServer["env"] = {}): Variable[] {
     : { id: nextVariableId++, name, value: "", secret: true, stored: value.stored });
 }
 
+const botPresets = [
+  { label: "Composio.dev", name: "composio", url: "",
+    hint: "In Composio, select only the accounts and tools this Bot needs. Paste the generated, scoped MCP URL without credentials. If Composio requires an API key, mark the specified header Secret before entering the key. OAuth only works if T3 supports sign-in for this Bot." },
+  { label: "Treg.to", name: "treg", url: "https://treg.to/mcp/",
+    hint: "Treg requires OAuth. Saving does not sign you in. If T3 cannot offer sign-in for this Bot, the connection will not work. Review permissions and spending limits before you authorize paid actions." },
+];
+
 /** `environmentId` and `machine` name a paired machine whose T3 takes the server; `targets` are the Bots it can be switched for. */
 export function ServerEditor({ name: existing, icon, initialName, server, taken, list, reload, projectId, botName, environmentId, machine, targets, note, onClose, onSaved }: {
   name: string | null; icon?: string; initialName?: string; note?: string; server?: McpServer; taken: string[]; list?: McpList; reload?: () => Promise<void>; projectId?: string; botName?: string;
@@ -327,6 +334,9 @@ export function ServerEditor({ name: existing, icon, initialName, server, taken,
   const [name, setName] = useState(existing ?? initialName ?? "");
   const [kind, setKind] = useState<"http" | "stdio">(server?.command !== undefined ? "stdio" : "http");
   const [url, setUrl] = useState(server?.url ?? "");
+  const [preset, setPreset] = useState<typeof botPresets[number] | null>(null);
+  const urlInput = useRef<HTMLInputElement>(null);
+  const hintId = useId();
   const [command, setCommand] = useState(server?.command ?? "");
   const [args, setArgs] = useState((server?.args ?? []).join("\n"));
   const [variables, setVariables] = useState<Variable[]>(() => variablesOf(server?.command !== undefined ? server.env : server?.headers));
@@ -338,6 +348,10 @@ export function ServerEditor({ name: existing, icon, initialName, server, taken,
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState("");
+  const canPrefill = projectId && !existing && !server && kind === "http" && !name && !url
+    && !variables.length && !oauth && !clientId && !clientSecret.value;
+  const showHint = preset && kind === "http" && name && (!preset.url || url === preset.url);
+  useEffect(() => { if (preset) urlInput.current?.focus(); }, [preset]);
   // What stopped a save: a check that couldn't reach the server, or one that needs its sign-in. Both keep
   // "Save anyway" next to the message, because saving an offline or not-yet-signed-in server is still allowed.
   const [problem, setProblem] = useState<{ tone: "error" | "sign-in"; text: string; saveAnyway?: boolean } | null>(null);
@@ -413,15 +427,22 @@ export function ServerEditor({ name: existing, icon, initialName, server, taken,
   return <Modal onClose={() => { if (!busy && !checking) onClose(); }} title={existing ? <ServerTitle icon={icon} command={server?.command !== undefined}>{machine ? `${existing} on ${machine}` : existing}</ServerTitle> : projectId ? `Add a server for ${botName}` : machine ? `Add an MCP server on ${machine}` : "Add an MCP server"} className="w-[min(560px,94vw)]">
     <form className="dialog-body flex flex-1 flex-col gap-4 p-4 sm:p-5" onSubmit={(e) => { e.preventDefault(); if (ready && !busy && !checking) void save(); }}>
       <fieldset disabled={busy || checking} className="contents">
+      {canPrefill && <fieldset className="flex flex-wrap gap-2">
+        <legend className="mb-1.5 text-[13px]">Optional presets</legend>
+        {botPresets.map((option) => <Pill key={option.name} type="button" variant="soft" className="min-h-12" onClick={() => {
+          setPreset(option); setName(option.name); setUrl(option.url);
+        }}>{option.label}</Pill>)}
+      </fieldset>}
       {!existing && <Field label="Name" hint={nameError || "The name your Bots know it by."} error={Boolean(nameError)}>
-        <input autoFocus value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="work-docs" autoCapitalize="off" autoCorrect="off" spellCheck={false} className="settings-input w-full" />
+        <input autoFocus value={name} onChange={(e) => { setName(e.target.value.trim()); if (!e.target.value.trim()) setPreset(null); }} placeholder="work-docs" autoCapitalize="off" autoCorrect="off" spellCheck={false} className="settings-input w-full" />
       </Field>}
       <div role="radiogroup" aria-label="Server type" className="flex gap-1 rounded-full bg-card p-1 text-[13px]">
         {([["http", "URL"], ["stdio", "Command"]] as const).map(([value, text]) => <button key={value} type="button" role="radio" aria-checked={kind === value}
           onClick={() => { if (value !== kind) { setKind(value); setVariables([]); } }} className={`h-8 flex-1 rounded-full ${kind === value ? "bg-elevated shadow-sm" : "text-muted"}`}>{text}</button>)}
       </div>
       {note && <p className="rounded-2xl bg-card px-3.5 py-3 text-[12.5px] leading-5 text-muted">{note}</p>}
-      {kind === "http" ? <Field label="URL"><input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" inputMode="url" autoCapitalize="off" spellCheck={false} className="settings-input w-full" /></Field>
+      {showHint && <p id={hintId} className="rounded-2xl bg-card px-3.5 py-3 text-[12.5px] leading-5 text-muted">{preset.hint}</p>}
+      {kind === "http" ? <Field label="URL"><input ref={urlInput} aria-describedby={showHint ? hintId : undefined} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" inputMode="url" autoCapitalize="off" spellCheck={false} className="settings-input w-full" /></Field>
         : <>
           <Field label="Command"><input value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx" autoCapitalize="off" spellCheck={false} className="settings-input w-full" /></Field>
           <Field label="Arguments" hint="One per line."><textarea value={args} onChange={(e) => setArgs(e.target.value)} rows={3} placeholder={"-y\nexample-mcp"} spellCheck={false} className="settings-input w-full py-2 font-mono text-[13px]" /></Field>

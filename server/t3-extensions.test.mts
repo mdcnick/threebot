@@ -8,6 +8,7 @@ import {
 import {
   GATE_SCRIPT_EXAMPLE, GATE_TIMEOUT_SECONDS, MAX_FALLBACK_MODELS, normalizeFallbackModels, normalizeGate, normalizeRoutineAdvanced,
 } from "../shared/routine-advanced.mts";
+import { providerDriverDisplayName } from "../shared/usage.mts";
 import {
   cleanTags, createProviderAuthSessions, createT3ExtendedRpc, providerAuthTransition, providerCliFallback, readAuthStep, readUsageLimit, safeUrl,
   type ProviderAuthSession, type ProviderAuthStep, type T3Call,
@@ -313,4 +314,27 @@ test("read aloud: T3's voice with timings when it has one, the browser's otherwi
   assert.equal((await post(base, "/api/read-aloud", { text: "" })).status, 400);
   assert.equal((await post(base, "/api/read-aloud", { text: "x".repeat(20_001) })).status, 413);
   assert.deepEqual(readTimings([{ start: -1, end: 2 }, null, { startSeconds: 1, endSeconds: 2, charOffset: 4 }]), [{ start: 1, end: 2, text: "", offset: 4 }]);
+});
+
+test("acpRegistry.list caches Missing key schema defects as unsupported and /api/t3/acp-registry answers 200 supported: false", async (t) => {
+  let calls = 0;
+  const call: T3Call = async (tag) => {
+    calls++;
+    assert.equal(tag, "server.listAcpRegistryProviders");
+    throw Object.assign(new Error('defect: "Missing key at providers"'), {
+      cause: [{ _tag: "Die", defect: "Missing key" }],
+    });
+  };
+  const rpc = createT3ExtendedRpc({ call });
+  await assert.rejects(rpc.acpRegistry.list(), (error: unknown) => isFeatureUnsupported(error) && error.feature === "acpRegistry");
+  assert.equal(rpc.cache.get("acpRegistry"), "unsupported");
+  assert.equal(calls, 1);
+
+  const routes = createT3ExtensionRoutes({ rpc, auth: createProviderAuthSessions({ rpc }), send, readBody, requireJson });
+  const base = await serve(t, routes.handle);
+  const res = await fetch(base + "/api/t3/acp-registry");
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { supported: false, feature: "acpRegistry", providers: null });
+  assert.equal(calls, 1, "cached unsupported state avoids calling T3 again");
+  assert.equal(providerDriverDisplayName("acpRegistry"), "ACP Registry");
 });

@@ -565,9 +565,31 @@ export function createT3ExtendedRpc(options: T3ExtendedRpcOptions) {
     },
   };
 
+  const hasMissingKeyDefect = (error: unknown, depth = 0): boolean => {
+    if (depth > 6 || error === null || error === undefined) return false;
+    if (typeof error === "string") return /Missing key/i.test(error);
+    if (Array.isArray(error)) return error.some((item) => hasMissingKeyDefect(item, depth + 1));
+    if (typeof error !== "object") return false;
+    const record = error as Record<string, unknown>;
+    if (typeof record.message === "string" && /Missing key/i.test(record.message)) return true;
+    for (const key of ["error", "cause", "defect", "body"] as const) {
+      if (key in record && hasMissingKeyDefect(record[key], depth + 1)) return true;
+    }
+    return false;
+  };
+
   const acpRegistry = {
     async list(): Promise<AcpRegistryProvider[]> {
-      const value = await guarded<unknown>("acpRegistry", "server.listAcpRegistryProviders");
+      let value: unknown;
+      try {
+        value = await guarded<unknown>("acpRegistry", "server.listAcpRegistryProviders");
+      } catch (error) {
+        if (hasMissingKeyDefect(error)) {
+          cache.set("acpRegistry", "unsupported");
+          throw new T3FeatureUnsupportedError("acpRegistry");
+        }
+        throw error;
+      }
       return list(value, "providers").flatMap((raw): AcpRegistryProvider[] => isRecord(raw) && str(raw.id)
         ? [{ id: str(raw.id, 120), name: str(raw.name, 120) || str(raw.id, 120), description: str(raw.description, 500), enabled: raw.enabled === true, installed: raw.installed === true }]
         : []);

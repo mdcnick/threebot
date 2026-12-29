@@ -3,12 +3,28 @@ import clsx from "clsx";
 import { ArrowLeft } from "lucide-react";
 import { api, type BotMapEdge } from "../lib/api";
 import { botColor } from "../lib/character";
-import type { Bot } from "../lib/types";
+import type { Bot, Machine } from "../lib/types";
 import { archivedInT3, select, useApp } from "../store";
 import { botRole, comparePinnedBots } from "../lib/botRoles";
 import { Avatar } from "./Avatar";
 
 type Point = { x: number; y: number };
+
+function machineStatus(machine?: Machine) {
+  switch (machine?.status) {
+    case "asleep": return "Asleep";
+    case "expired": return "Expired";
+    case "unreachable": return "Offline";
+    case "online":
+      switch (machine.route) {
+        case "local": return "Local (online)";
+        case "linked": return "Linked (online)";
+        case "direct": return "Direct (online)";
+        case "none": return "No T3 route";
+      }
+  }
+  return "Unknown";
+}
 
 function connectionPath(from: Point | undefined, to: Point | undefined) {
   if (!from || !to) return;
@@ -21,6 +37,7 @@ function connectionPath(from: Point | undefined, to: Point | undefined) {
 
 export function BotMap({ narrow, onBack }: { narrow: boolean; onBack: () => void }) {
   const roster = useApp((s) => s.bots);
+  const machines = useApp((s) => s.machines);
   const projects = useApp((s) => s.projects);
   const sections = useApp((s) => s.settings?.sections);
   const [edges, setEdges] = useState<BotMapEdge[]>([]);
@@ -95,10 +112,12 @@ export function BotMap({ narrow, onBack }: { narrow: boolean; onBack: () => void
     observer.observe(element);
     for (const panel of element.querySelectorAll("section")) observer.observe(panel);
     return () => observer.disconnect();
-  }, [active, narrow, roster, projects, sections]);
+  }, [active, narrow, roster, projects, sections, machines]);
 
   const node = (bot: Bot) => {
     const count = counts.get(bot.slug)!;
+    const id = bot.activeEnvironmentId ?? bot.environmentId;
+    const machine = machines?.find((m) => id === "local" ? m.local : m.environmentId === id);
     return <button key={bot.slug} type="button" aria-pressed={selected === bot.slug}
       className={clsx("relative z-10 flex w-24 flex-col items-center gap-1 rounded-xl px-1 py-2 text-center transition-opacity focus-visible:outline-2 focus-visible:outline-accent",
         active && !related.has(bot.slug) && "opacity-25")}
@@ -112,6 +131,9 @@ export function BotMap({ narrow, onBack }: { narrow: boolean; onBack: () => void
         <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={leads.includes(bot) ? 46 : 36} role={botRole(bot)} still />
       </span>
       <span className="text-xs leading-4">{bot.name}</span>
+      <span className="w-full text-[11px] leading-4 [overflow-wrap:anywhere]">
+        {machine?.label || id || "Machine"} <span className="block text-muted">{machineStatus(machine)}</span>
+      </span>
       <span className="text-[11px] text-muted">{count.out} out · {count.in} in</span>
     </button>;
   };
@@ -124,6 +146,18 @@ export function BotMap({ narrow, onBack }: { narrow: boolean; onBack: () => void
       <h1 className="text-lg font-semibold">Map</h1>
     </header>
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 py-5">
+      <section aria-label="T3 machines" className="mx-auto mb-5 max-w-[1200px]">
+        <h2 className="mb-2 text-sm font-medium">T3 machines</h2>
+        {machines?.length ? <ul className="flex flex-wrap gap-2">
+          {machines.map((machine) => (
+            <li key={machine.environmentId} className="max-w-full rounded-lg border border-line px-2 py-1 text-xs [overflow-wrap:anywhere]">
+              {machine.label || machine.environmentId} <span className={machine.status === "online" && ["local", "direct", "linked"].includes(machine.route) ? "text-success" : "text-muted"}>
+                {machineStatus(machine)}
+              </span>
+            </li>
+          ))}
+        </ul> : <p className="text-xs text-muted">Machine status unknown.</p>}
+      </section>
       <p className="mx-auto mb-5 max-w-[1200px] text-sm text-muted">
         {visible.length ? "Hover or tap a Bot to see its message connections. Click, or tap again, to open it." : "No Bots to show."}
       </p>
@@ -135,7 +169,7 @@ export function BotMap({ narrow, onBack }: { narrow: boolean; onBack: () => void
           fill="none" stroke={botColor(active.color)} strokeOpacity={0.8} strokeLinecap="round">
           {connections.map(({ from, to, count }) => <path key={`${from}:${to}`} d={connectionPath(positions.get(from), positions.get(to))} strokeWidth={count ? Math.min(7, 1 + count / 3) : 1} strokeDasharray={count ? undefined : "4 5"} />)}
         </svg>}
-        {leads.length > 0 && <div className="mb-5 flex justify-center gap-10">{leads.map(node)}</div>}
+        {leads.length > 0 && <div className="mb-5 flex flex-wrap justify-center gap-10">{leads.map(node)}</div>}
         <div className={clsx("grid gap-4", narrow ? "grid-cols-1" : "grid-cols-[repeat(auto-fit,minmax(min(100%,190px),1fr))]")}>
           {[...groups].filter(([, bots]) => bots.length > 0).map(([name, bots]) =>
             <section key={name ?? ""} aria-label={name ?? "Unassigned"} className="rounded-xl border border-dashed border-line-strong p-3">
