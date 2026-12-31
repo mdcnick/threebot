@@ -676,8 +676,10 @@ const authRoutes = createAuthRoutes({
 });
 const webhookRoutes = createWebhookRoutes({
   webhookSecret: process.env.THREEBOT_WEBHOOK_SECRET || undefined,
+  webhookSecrets: process.env.THREEBOT_WEBHOOK_SECRETS,
   db, getBot: botWorkspace.getBot, dispatch: environmentPool.dispatch,
   webhookToken: process.env.THREEBOT_WEBHOOK_TOKEN?.trim() || undefined,
+  webhookTokens: process.env.THREEBOT_WEBHOOK_TOKENS,
   authed: auth.authed, runRoutine: (id) => t3Adapter.call("scheduledTasks.runNow", { id }), recordAudit, send,
 });
 const botMessageRoutes = createBotMessageRoutes({

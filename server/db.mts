@@ -491,6 +491,11 @@ export function createDatabase(dbPath: string) {
     return db.prepare(`${sessionQuery} thread_id=?`).get(slug, threadId) as BotApiSession | undefined;
   }
 
+  function countBotApiSessions(slug: string) {
+    const row = db.prepare("SELECT COUNT(*) AS count FROM bot_api_sessions WHERE bot_slug=?").get(slug) as { count: number };
+    return row.count;
+  }
+
   function insertBotApiSession(input: Omit<BotApiSession, "createdAt" | "updatedAt">) {
     const { botSlug, sessionId, threadId, environmentId } = input;
     const now = Date.now();
@@ -541,7 +546,7 @@ export function createDatabase(dbPath: string) {
   }
 
   return {
-    botApiSession, botApiThread, insertBotApiSession, touchBotApiSession,
+    botApiSession, botApiThread, countBotApiSessions, insertBotApiSession, touchBotApiSession,
     webhookDelivery, claimWebhook, finishWebhook,
     raw: db,
     transaction,

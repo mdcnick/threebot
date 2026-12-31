@@ -6,6 +6,7 @@ import type { AuditInput, ThreebotDb } from "../db.mts";
 import type { Bot } from "../main-bot.mts";
 import type { EnvironmentPool } from "../environment-pool.mts";
 import { readPayload, SLUG_RE } from "../gateway-http.mts";
+import { parseScopedCredentials } from "./scoped-credentials.mts";
 
 function formatPayload(raw: Buffer, fallbackEvent?: string) {
   const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
@@ -28,7 +29,7 @@ function formatPayload(raw: Buffer, fallbackEvent?: string) {
 }
 
 export function createWebhookRoutes({
-  db, getBot, dispatch, webhookSecret, webhookToken,
+  db, getBot, dispatch, webhookSecret, webhookToken, webhookSecrets, webhookTokens,
   authed,
   runRoutine,
   recordAudit,
@@ -39,12 +40,18 @@ export function createWebhookRoutes({
   dispatch: EnvironmentPool["dispatch"];
   webhookSecret?: string;
   webhookToken?: string;
+  webhookSecrets?: string;
+  webhookTokens?: string;
   authed: (req: IncomingMessage) => Promise<boolean>;
   runRoutine: (routineId: string) => Promise<unknown>;
   recordAudit: (entry: AuditInput) => void;
   send: SendFn;
 }) {
   const router = createRouter();
+  const scopedTokens = parseScopedCredentials(webhookTokens?.trim() ?? "");
+  const scopedSecrets = parseScopedCredentials(webhookSecrets?.trim() ?? "");
+  const useScopedTokens = Boolean(webhookTokens?.trim());
+  const useScopedSecrets = Boolean(webhookSecrets?.trim());
 
   const pending = new Map<string, Promise<string | null>>();
 
@@ -60,13 +67,19 @@ export function createWebhookRoutes({
     const signature = req.headers["x-webhook-signature"];
     if (signature === undefined) {
       const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "")?.[1]?.trim();
-      if (!(webhookToken && safeEqual(bearer, webhookToken)) && !(await authed(req))) return denied();
+      const expectedToken = useScopedTokens ? scopedTokens.get(slug) : webhookToken;
+      if (!(expectedToken && safeEqual(bearer, expectedToken)) && !(await authed(req))) return denied();
+    }
+    let hmac: ReturnType<typeof createHmac> | null = null;
+    if (signature !== undefined) {
+      const secret = useScopedSecrets ? scopedSecrets.get(slug) : webhookSecret;
+      if (!secret || typeof signature !== "string" || !/^sha256=[a-fA-F0-9]{64}$/.test(signature)) return denied();
+      hmac = createHmac("sha256", secret);
     }
     const raw = await readPayload(req);
     if (!raw) return send(res, 413, { error: "Payload exceeds 64 KiB" });
-    if (signature !== undefined) {
-      if (!webhookSecret || typeof signature !== "string" || !/^sha256=[a-fA-F0-9]{64}$/.test(signature)) return denied();
-      const digest = createHmac("sha256", webhookSecret).update(raw).digest("hex");
+    if (hmac && typeof signature === "string") {
+      const digest = hmac.update(raw).digest("hex");
       if (!safeEqual(signature.slice(7).toLowerCase(), digest)) return denied();
     }
 
