@@ -13,7 +13,7 @@ import { createWebhookRoutes } from "./routes/webhooks.mts";
 const route = "/api/webhooks/bots/sample";
 const body = '{"text":"Hello"}';
 
-function fixture(t: TestContext, file = ":memory:") {
+function fixture(t: TestContext, file = ":memory:", scoped: { tokens?: string; secrets?: string } = {}) {
   const db = createDatabase(file);
   t.after(() => db.close());
   const secret = randomUUID();
@@ -24,6 +24,7 @@ function fixture(t: TestContext, file = ":memory:") {
   const state = { owner: false, fail: false, result: {} as object, wait: Promise.resolve() };
   const routes = createWebhookRoutes({
     db, webhookToken: token, webhookSecret: secret,
+    webhookTokens: scoped.tokens, webhookSecrets: scoped.secrets,
     authed: async () => state.owner,
     runRoutine: async (id) => routines.push(id),
     recordAudit: db.recordAudit,
@@ -41,11 +42,11 @@ function fixture(t: TestContext, file = ":memory:") {
       };
       return client.dispatch(command);
     },
-    send: (res, status, data) => { Object.assign(res, { status, data }); },
+    send: (res, status, data, headers) => { Object.assign(res, { status, data, headers }); },
   });
   async function post(url = route, raw = body, headers: Record<string, string> = bearer) {
     const req = Object.assign(Readable.from([Buffer.from(raw)]), { method: "POST", url, headers });
-    const res = {} as ServerResponse & { status: number; data: Record<string, unknown> };
+    const res = {} as ServerResponse & { status: number; data: Record<string, unknown>; headers?: Record<string, unknown> };
     assert.ok(await routes.handle(req as unknown as IncomingMessage, res, new URL(url, "http://localhost")));
     return res;
   }
@@ -160,4 +161,65 @@ test("retry after a dispatch error reuses the T3 command ID", async (t) => {
   state.fail = false;
   assert.equal((await post(route, body, headers)).status, 202);
   assert.deepEqual(calls[0], calls[1]);
+});
+
+
+test("blank scoped credential maps keep the shared fallbacks", async (t) => {
+  const { post, bearer, secret } = fixture(t, ":memory:", { tokens: " \t", secrets: " \n" });
+  assert.equal((await post(route, body, bearer)).status, 202);
+  const raw = '{"text":"signed blank fallback"}';
+  const signature = "sha256=" + createHmac("sha256", secret).update(raw).digest("hex");
+  assert.equal((await post(route, raw, { "x-webhook-signature": signature })).status, 202);
+});
+
+test("scoped bearer tokens authorize only their bot while routine webhooks keep the shared token", async (t) => {
+  const sampleToken = randomUUID();
+  const otherToken = randomUUID();
+  const { post, bearer, calls, routines, state } = fixture(t, ":memory:", {
+    tokens: ` sample=${sampleToken}, other=${otherToken} `,
+  });
+  assert.equal((await post(route, body, { authorization: `Bearer ${sampleToken}` })).status, 202);
+  assert.equal((await post(route, body, bearer)).status, 401);
+  assert.equal((await post(route, body, { authorization: `Bearer ${otherToken}` })).status, 401);
+  assert.equal((await post("/api/webhooks/bots/other", body, { authorization: `Bearer ${otherToken}` })).status, 202);
+  state.owner = true;
+  assert.equal((await post(route, body, {})).status, 202);
+  assert.equal((await post("/api/webhooks/task%3Ascoped", "", bearer)).status, 202);
+  assert.deepEqual(routines, ["task:scoped"]);
+  assert.equal(calls.length, 3);
+});
+
+test("a malformed scoped token map never enables the shared bot token", async (t) => {
+  const { post, bearer, calls, routines } = fixture(t, ":memory:", { tokens: "{" });
+  assert.equal((await post(route, body, bearer)).status, 401);
+  assert.equal((await post("/api/webhooks/task%3Amalformed", "", bearer)).status, 202);
+  assert.deepEqual(routines, ["task:malformed"]);
+  assert.equal(calls.length, 0);
+});
+
+test("scoped HMAC secrets authorize exact raw bytes only for their bot", async (t) => {
+  const sampleSecret = randomUUID();
+  const otherSecret = randomUUID();
+  const { post, secret, calls } = fixture(t, ":memory:", {
+    secrets: JSON.stringify({ sample: sampleSecret, other: otherSecret }),
+  });
+  const raw = '{"text":"signed"}\n';
+  const sign = (key: string, value = raw) => "sha256=" + createHmac("sha256", key).update(value).digest("hex");
+  assert.equal((await post(route, raw, { "x-webhook-signature": sign(sampleSecret) })).status, 202);
+  assert.equal((await post("/api/webhooks/bots/other", raw, { "x-webhook-signature": sign(otherSecret) })).status, 202);
+  assert.equal((await post(route, raw, { "x-webhook-signature": sign(otherSecret) })).status, 401);
+  assert.equal((await post(route, raw, { "x-webhook-signature": sign(secret) })).status, 401);
+  assert.equal((await post(route, raw, { "x-webhook-signature": sign(sampleSecret, raw.trim()) })).status, 401);
+  assert.equal(calls.length, 2);
+});
+
+test("signature format and scoped secret existence are checked before reading the body", async (t) => {
+  const sampleSecret = randomUUID();
+  const scopedFixture = fixture(t, ":memory:", { secrets: `sample=${sampleSecret}` });
+  const oversized = body.padEnd(65537);
+  assert.equal((await scopedFixture.post(route, oversized, { "x-webhook-signature": "sha256=zz" })).status, 401);
+
+  const malformedFixture = fixture(t, ":memory:", { secrets: "{" });
+  const sharedDigest = createHmac("sha256", malformedFixture.secret).update(oversized).digest("hex");
+  assert.equal((await malformedFixture.post(route, oversized, { "x-webhook-signature": "sha256=" + sharedDigest })).status, 401);
 });

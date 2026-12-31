@@ -5,11 +5,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import { createDatabase } from "./db.mts";
 import { createBotMessageRoutes } from "./routes/bot-messages.mts";
 
-function fixture(t: TestContext, format = "json", file = ":memory:") {
+function fixture(t: TestContext, format = "json", file = ":memory:", limits: { maxSessionsPerBot?: number; maxConcurrentWaits?: number } = {}) {
   const db = createDatabase(file);
   t.after(() => db.close());
   const a = randomUUID() + "=";
@@ -22,7 +23,7 @@ function fixture(t: TestContext, format = "json", file = ":memory:") {
   const routes = createBotMessageRoutes({
     db, recordAudit: db.recordAudit, authed: async () => state.owner,
     tokens: format === "json" ? JSON.stringify({ a, b }) : format === "pairs" ? ` a=${a}, b=${b} ` : format,
-    token: fallback,
+    token: fallback, maxSessionsPerBot: limits.maxSessionsPerBot, maxConcurrentWaits: limits.maxConcurrentWaits,
     getBot: async slug => slug === "missing" ? null : {
       slug, projectId: "project", workspaceRoot: "/project", name: "Sample", mainThreadId: "main",
       environmentId: "local", activeEnvironmentId: "active",
@@ -47,14 +48,14 @@ function fixture(t: TestContext, format = "json", file = ":memory:") {
         return { runId: state.runId };
       },
     },
-    send: (res, status, data) => { Object.assign(res, { status, data }); },
+    send: (res, status, data, headers) => { Object.assign(res, { status, data, headers }); },
   });
   async function request(method: string, body: unknown, slug = "a", token = a, query = "") {
     const url = `/api/bots/${slug}/messages${query}`;
     const headers = token ? { authorization: "Bearer " + token } : {};
     const raw = typeof body === "string" ? body : JSON.stringify(body);
     const req = Object.assign(Readable.from([Buffer.from(raw)]), { method, url, headers });
-    const res = {} as ServerResponse & { status: number; data: Record<string, unknown> };
+    const res = {} as ServerResponse & { status: number; data: Record<string, unknown>; headers?: Record<string, unknown> };
     assert.ok(await routes.handle(req as unknown as IncomingMessage, res, new URL(url, "http://localhost")));
     return res;
   }
@@ -199,6 +200,71 @@ test("validate paths, body size, identifiers, and bot existence", async t => {
   assert.equal((await get("")).status, 400);
   state.owner = true;
   assert.equal((await post(undefined, "missing", "")).status, 404);
+});
+
+
+test("reject oversized and control-character identifiers while preserving exact valid values", async t => {
+  const { post, get } = fixture(t);
+  const long = "x".repeat(129);
+  for (const value of [long, "bad\nid", "bad\x7fid"]) {
+    assert.equal((await post({ message: "Hi", sessionId: value })).status, 400);
+    assert.equal((await post({ message: "Hi", thread: value })).status, 400);
+    assert.equal((await get("sessionId=" + encodeURIComponent(value))).status, 400);
+    assert.equal((await get("thread=" + encodeURIComponent(value))).status, 400);
+  }
+  const boundary = "s".repeat(128);
+  const created = await post({ message: "Hi", sessionId: boundary });
+  assert.equal(created.status, 202);
+  assert.equal(created.data.sessionId, boundary);
+  assert.equal((await get("sessionId=" + boundary)).status, 200);
+  const spaced = " spaced ";
+  const spacedCreated = await post({ message: "Hi", sessionId: spaced });
+  assert.equal(spacedCreated.status, 202);
+  assert.equal(spacedCreated.data.sessionId, spaced);
+  assert.equal((await get("sessionId=" + encodeURIComponent(spaced))).status, 200);
+});
+
+test("cap new sessions per bot without blocking existing sessions", async t => {
+  const { post, get } = fixture(t, "json", ":memory:", { maxSessionsPerBot: 1 });
+  assert.equal((await post({ message: "Hi", sessionId: "one" })).status, 202);
+  assert.equal((await post({ message: "Again", sessionId: "one" })).status, 202);
+  assert.equal((await get("sessionId=one")).status, 200);
+  const denied = await post({ message: "Hi", sessionId: "two" });
+  assert.equal(denied.status, 429);
+  assert.equal(denied.headers?.["cache-control"], "no-store");
+  assert.equal((await post({ message: "Again", sessionId: "one" })).status, 202);
+});
+
+test("count concurrent new launches toward the session cap", async t => {
+  const { post, launches } = fixture(t, "json", ":memory:", { maxSessionsPerBot: 1 });
+  const results = await Promise.all([
+    post({ message: "Hi", sessionId: "one" }),
+    post({ message: "Hi", sessionId: "two" }),
+  ]);
+  assert.deepEqual(results.map(result => result.status).sort(), [202, 429]);
+  assert.equal(launches.length, 1);
+});
+
+test("cap concurrent waiting posts and release the slot", async t => {
+  const { post, reads, state, commands, launches } = fixture(t, "json", ":memory:", { maxConcurrentWaits: 1 });
+  state.projection = { runs: [{ id: "current", status: "running" }] };
+  const waiting = post({ message: "Hi", sessionId: "wait-one", wait: true, timeoutMs: 1000 });
+  for (let index = 0; index < 20 && reads.length === 0; index += 1) await sleep(5);
+  assert.ok(reads.length > 0);
+  const denied = await post({ message: "Hi", sessionId: "wait-two", wait: true, timeoutMs: 1000 });
+  assert.equal(denied.status, 429);
+  assert.equal(denied.headers?.["cache-control"], "no-store");
+  assert.equal((await post({ message: "Hi", sessionId: "wait-one" })).status, 202);
+  assert.equal((await waiting).status, 202);
+  assert.equal(commands.length, 2);
+  assert.equal(launches.length, 1);
+  state.projection = {
+    runs: [{ id: "current", status: "completed" }],
+    turnItems: [{ id: "reply", type: "assistant_message", runId: "current", status: "completed", text: "Done" }],
+  };
+  const after = await post({ message: "Hi", sessionId: "wait-one", wait: true });
+  assert.equal(after.status, 200);
+  assert.equal(after.data.reply, "Done");
 });
 
 test("persist the session across a database reopen", async t => {

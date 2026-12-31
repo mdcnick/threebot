@@ -11,34 +11,19 @@ import { resolveMemberLaunch, type LaunchDefaults } from "../rooms-threads.mts";
 import { safeEqual } from "../safe-equal.mts";
 import { withTimeout } from "../timeout.mts";
 import { createRouter, type RouteContext, type SendFn } from "./router.mts";
+import { parseScopedCredentials } from "./scoped-credentials.mts";
 
 type ApiBot = Pick<Bot, "slug" | "name" | "projectId" | "workspaceRoot" | "mainThreadId" |
   "environmentId" | "activeEnvironmentId" | "placements"> & { model?: unknown };
+const CONTROL_CHARACTER = /[\x00-\x1f\x7f]/;
+
 type Projection = {
   runs?: { id: string; userMessageId?: string; status: string }[];
   turnItems?: (ReplyItem & { createdAt?: string; startedAt?: string | null })[];
 };
 
-function parseTokens(value: string) {
-  const tokens = new Map<string, string>();
-  if (value.startsWith("{")) {
-    try {
-      for (const [slug, token] of Object.entries(JSON.parse(value))) {
-        if (SLUG_RE.test(slug) && typeof token === "string" && token.trim()) tokens.set(slug, token.trim());
-      }
-    } catch {
-      // A malformed map must not enable the shared token.
-      return new Map<string, string>();
-    }
-  } else {
-    for (const pair of value.split(",")) {
-      const split = pair.indexOf("=");
-      const slug = pair.slice(0, split).trim();
-      const token = pair.slice(split + 1).trim();
-      if (split > 0 && SLUG_RE.test(slug) && token) tokens.set(slug, token);
-    }
-  }
-  return tokens;
+function validIdentifier(value: unknown): value is string {
+  return typeof value === "string" && Boolean(value.trim()) && value.length <= 128 && !CONTROL_CHARACTER.test(value);
 }
 
 function transcript({ turnItems }: Projection) {
@@ -53,6 +38,7 @@ function transcript({ turnItems }: Projection) {
 
 export function createBotMessageRoutes({
   db, getBot, environmentPool, launchDefaults, tokens, token, authed, recordAudit, send,
+  maxSessionsPerBot = 500, maxConcurrentWaits = 20,
 }: {
   db: ThreebotDb;
   getBot: (slug: string) => Promise<ApiBot | null>;
@@ -63,12 +49,18 @@ export function createBotMessageRoutes({
   authed: (req: IncomingMessage) => Promise<boolean>;
   recordAudit: (entry: AuditInput) => void;
   send: SendFn;
+  maxSessionsPerBot?: number;
+  maxConcurrentWaits?: number;
 }) {
   const router = createRouter();
   const path = /^\/api\/bots\/(.*)\/messages$/;
-  const scoped = parseTokens(tokens?.trim() ?? "");
+  const scoped = parseScopedCredentials(tokens?.trim() ?? "");
   const fallback = tokens?.trim() ? undefined : token?.trim();
   const pending = new Map<string, Promise<BotApiSession>>();
+  const pendingSessions = new Map<string, number>();
+  const sessionCap = Math.max(0, Math.floor(maxSessionsPerBot));
+  const waitCap = Math.max(0, Math.floor(maxConcurrentWaits));
+  let activeWaits = 0;
 
   async function launch(bot: ApiBot, sessionId: string) {
     const environmentId = bot.activeEnvironmentId ?? bot.environmentId;
@@ -88,7 +80,15 @@ export function createBotMessageRoutes({
     const key = bot.slug + ":" + sessionId;
     const existing = pending.get(key);
     if (existing) return existing;
-    const task = launch(bot, sessionId).finally(() => pending.delete(key));
+    const pendingCount = pendingSessions.get(bot.slug) ?? 0;
+    if (pendingCount + db.countBotApiSessions(bot.slug) >= sessionCap) return null;
+    pendingSessions.set(bot.slug, pendingCount + 1);
+    const task = launch(bot, sessionId).finally(() => {
+      pending.delete(key);
+      const left = (pendingSessions.get(bot.slug) ?? 1) - 1;
+      if (left) pendingSessions.set(bot.slug, left);
+      else pendingSessions.delete(bot.slug);
+    });
     pending.set(key, task);
     return task;
   }
@@ -127,17 +127,26 @@ export function createBotMessageRoutes({
       }
     }
     const { thread, sessionId, wait, timeoutMs } = input;
-    if ((thread !== undefined && (typeof thread !== "string" || !thread.trim()))
-      || (sessionId !== undefined && (typeof sessionId !== "string" || !sessionId.trim()))
+    if ((thread !== undefined && !validIdentifier(thread))
+      || (sessionId !== undefined && !validIdentifier(sessionId))
       || (!post && !thread && !sessionId)) {
       return respond(400, { error: "Supply a valid thread or sessionId" });
     }
+    const requestedThread = typeof thread === "string" ? thread : undefined;
+    const requestedSessionId = typeof sessionId === "string" ? sessionId : undefined;
     const bot = await getBot(slug);
     if (!bot?.projectId || !bot.workspaceRoot) return respond(404, { error: "Bot not found" });
+    const waiting = post && (wait === true || wait === 1 || wait === "1");
+    if (waiting && activeWaits >= waitCap) return respond(429, { error: "Too many waiting requests" });
+    if (waiting) activeWaits += 1;
     try {
-      let session = thread ? db.botApiThread(slug, thread) : db.botApiSession(slug, sessionId ?? "");
-      if (!session && post && !thread) session = await startSession(bot, sessionId ?? randomUUID());
-      if (!session || (sessionId && session.sessionId !== sessionId) || session.threadId === bot.mainThreadId
+      let session = requestedThread ? db.botApiThread(slug, requestedThread) : db.botApiSession(slug, requestedSessionId ?? "");
+      if (!session && post && !requestedThread) {
+        const started = startSession(bot, requestedSessionId ?? randomUUID());
+        if (!started) return respond(429, { error: "Too many sessions" });
+        session = await started;
+      }
+      if (!session || (requestedSessionId && session.sessionId !== requestedSessionId) || session.threadId === bot.mainThreadId
         || Object.values(bot.placements ?? {}).some(p => p.mainThreadId === session.threadId)) {
         return respond(404, { error: "Session not found" });
       }
@@ -159,7 +168,7 @@ export function createBotMessageRoutes({
       let runId = receipt?.runId ?? null;
       db.touchBotApiSession(session);
       recordAudit({ ...audit, threadId, runId, status: "ok" });
-      if (wait !== true && wait !== 1 && wait !== "1") {
+      if (!waiting) {
         return respond(202, { ok: true, status: "running", ...ids, runId });
       }
 
@@ -188,6 +197,8 @@ export function createBotMessageRoutes({
       return respond(202, { ok: true, status: "running", reply: null, ...ids, runId });
     } catch {
       return respond(502, { error: "Bot request failed" });
+    } finally {
+      if (waiting) activeWaits -= 1;
     }
   }
 
